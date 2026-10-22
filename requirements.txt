@@ -1,0 +1,14 @@
+# Direct dependencies, pinned. Exact transitive versions: requirements.lock.txt
+# (regenerate with: .venv/bin/pip freeze > requirements.lock.txt)
+
+# Experiment tracking client, same version as the server image (infra/mlflow/Dockerfile)
+mlflow==3.17.2
+
+# S3 client for RustFS, same versions as the server image
+boto3==1.43.118
+botocore==1.43.118
+s3transfer==0.19.3
+
+# Data loading; xlrd reads the legacy binary .xls format of the UCI dataset
+pandas==3.0.6
+xlrd==2.0.2
