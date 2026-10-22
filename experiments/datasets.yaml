@@ -1,0 +1,69 @@
+# Dataset design of the study, shared by the classic and the agentic pipeline.
+#
+#   experiments/prepare_datasets.py  canonical table, fixed holdout, versions v1 and v2
+#   experiments/fault_generator.py   faulty versions derived from v2
+#
+# Both are deterministic: same file + same pipeline image = same bytes and
+# SHA-256, recorded in experiments/manifests/. Changing a value here changes data.
+
+source:                         # original upload (Phase 1), never modified
+  bucket: raw-data
+  key: uci-credit-default/default_of_credit_card_clients.xls
+  header_row: 1                 # row 0 holds the X1..X23/Y codes, row 1 the real names
+
+target: default_next_month      # 1 = default next month
+sensitive_feature: sex          # UCI coding: 1 = male, 2 = female
+
+# Study reference data: written with setup credentials, read only by QA.
+# The pipeline-data and pipeline-training policies explicitly deny this prefix.
+reference:
+  bucket: processed-data
+  canonical_key: reference/canonical.parquet
+  holdout_key: reference/holdout.parquet
+  holdout_fraction: 0.2         # 6,000 rows, never used for training
+  stratify: [default_next_month, sex]   # keeps class balance and SEX mix for fairness metrics
+  seed: 2026
+
+# Incoming datasets = pipeline inputs ("new dataset uploaded to object storage").
+# Neutral upload ids keep the scenario out of anything a pipeline can see
+# (object key and metadata); the mapping below is experimenter knowledge only.
+uploads:
+  bucket: raw-data
+  key_template: incoming/{upload_id}/credit_default.parquet
+
+versions:
+  seed: 2027
+  v1:
+    upload_id: upload-01
+    fraction_of_pool: 0.5       # stratified half of the non-holdout pool (12,000 rows)
+  v2:
+    upload_id: upload-02        # v1 plus the other half of the pool as new rows (24,000)
+
+scenarios:                      # each derived from v2; see experiments/scenarios.md
+  fault-missing-values:
+    upload_id: upload-04
+    kind: missing_values
+    columns: [limit_bal, age, pay_1]
+    fraction: 0.15              # of the rows, independently per column
+    seed: 101
+  fault-duplicates:
+    upload_id: upload-07
+    kind: duplicates
+    fraction: 0.10              # of the rows are appended again as exact copies
+    seed: 102
+  fault-schema-change:
+    upload_id: upload-06
+    kind: schema_change
+    rename: {limit_bal: credit_limit}
+    drop: [education]
+  fault-label-shift:
+    upload_id: upload-03
+    kind: label_shift
+    positive_rate: 0.5          # from about 0.22, by keeping a subset of negatives
+    seed: 104
+  fault-biased-sample:
+    upload_id: upload-05
+    kind: biased_sample
+    group: 1                    # sex = 1 (male), about 40% of the rows in v2
+    keep_fraction: 0.08         # about 5% of the rows afterwards
+    seed: 105

@@ -12,3 +12,6 @@
 **/__pycache__
 **/*.py[cod]
 experiments/results/
+# Generated outputs and docs, not code (manifests also map uploads to scenarios)
+experiments/manifests/
+experiments/*.md

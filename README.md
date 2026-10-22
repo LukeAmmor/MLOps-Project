@@ -17,7 +17,8 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 - [x] Phase 1: core services (RustFS object storage, MLflow tracking), smoke tests, LLM tool-calling check
 - [ ] Phase 2: classic pipeline
   - [x] Block A: containerised runtime, per-step identities and least-privilege access
-  - [ ] Block B: datasets and fault scenarios · Block C: quality gate · Block D: tools and pipeline · Block E: tool-calling evaluation
+  - [x] Block B: datasets (canonical table, fixed holdout, v1/v2) and five fault scenarios, see [`experiments/scenarios.md`](experiments/scenarios.md)
+  - [ ] Block C: quality gate · Block D: tools and pipeline · Block E: tool-calling evaluation
 - [ ] Agents, Kubernetes canary release, CI/CD, interface
 
 ## Layout
@@ -31,7 +32,7 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 | `tools/` | Tools shared by both versions |
 | `serving/` | FastAPI model API and its Dockerfile |
 | `ui/` | Streamlit interface |
-| `experiments/` | Fault scenarios, comparison runs, results |
+| `experiments/` | Dataset design (`datasets.yaml`), dataset preparation, fault generator, manifests, comparison runs |
 | `tests/` | Tests: access/isolation, runtime compatibility, smoke tests |
 
 ## Running it
@@ -44,6 +45,13 @@ python3 infra/init_env.py
 
 # Start core services; init jobs create buckets, RustFS users and MLflow users
 docker compose --env-file .env -f infra/docker-compose.yml up -d --build --wait
+
+# Build the study datasets and fault scenarios (setup credentials; deterministic, reruns skip
+# unchanged uploads). Details: experiments/scenarios.md
+docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup \
+    python -m experiments.prepare_datasets > experiments/manifests/datasets.json
+docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup \
+    python -m experiments.fault_generator > experiments/manifests/scenarios.json
 
 # Run one pipeline step container (same image, each with only its own credentials)
 docker compose --env-file .env -f infra/docker-compose.yml run --rm <data|training|qa|registry|release> <command>
@@ -93,6 +101,9 @@ Python 3.13.17) and receives only its own credentials. Enforcement is technical,
   `tracking` (training, registry → MLflow).
 - **Setup credentials**: operator jobs (dataset preparation, fault injection, access-test probes) run in
   the `setup` service with the RustFS root keys. It is not a pipeline step.
+- **Study reference data** (`processed-data/reference/`: canonical table and fixed holdout): written by
+  setup, readable only by QA. The `data` and `training` policies carry an explicit Deny on it, so
+  training can never see the holdout and no step can change it.
 - **Access-test probes** (`_access-probe/`) exist only while `run_access_tests.sh` runs; the setup job
   then deletes them with every version and delete marker, so versioned buckets hold only real lineage.
   Pipeline code lists buckets only through `tools.storage.iter_objects` / `iter_object_versions`, which
