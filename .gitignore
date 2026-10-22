@@ -1,0 +1,41 @@
+# Secrets (only .env.example is committed)
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+
+# Data: lives in RustFS or ~/data, never in git
+/data/
+*.xls
+*.xlsx
+*.csv
+*.parquet
+*.feather
+
+# Model artifacts and local MLflow output
+*.pkl
+*.joblib
+*.onnx
+*.h5
+*.pt
+mlruns/
+mlartifacts/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
