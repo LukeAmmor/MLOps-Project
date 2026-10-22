@@ -24,11 +24,14 @@ x-step-env: &step-env
   OLLAMA_URL: http://host.docker.internal:11434
   OLLAMA_MODEL: qwen3.5:9b
 
-x-step: &step
+x-pipeline-image: &pipeline-image
   image: mlops-pipeline:local
   build:
     context: ..
     dockerfile: infra/pipeline/Dockerfile
+
+x-step: &step
+  <<: *pipeline-image
   profiles: ["pipeline"]  # not started by `up`; run one step at a time with `run`
   depends_on:
     rustfs:
@@ -222,6 +225,30 @@ services:
       PIPELINE_STEP: release
       S3_ACCESS_KEY: pipeline-release
       S3_SECRET_KEY: ${RELEASE_S3_SECRET_KEY:?RELEASE_S3_SECRET_KEY missing, run infra/init_env.py}
+
+  # --- operator jobs (pipeline image, not pipeline steps) ------------------------
+
+  # Setup credentials (RustFS root): dataset preparation, fault injection,
+  # access-test probes. Never used by a pipeline step.
+  setup:
+    <<: *pipeline-image
+    profiles: ["setup"]
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    networks: [storage]
+    environment:
+      S3_ENDPOINT_URL: http://rustfs:9000
+      AWS_DEFAULT_REGION: us-east-1
+      S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY missing, run with --env-file .env}
+      S3_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY missing, run with --env-file .env}
+
+  # Unit tests: no network and no credentials, so they cannot touch real services.
+  unit-tests:
+    <<: *pipeline-image
+    profiles: ["test"]
+    network_mode: none
+    command: ["pytest", "-q"]
 
 networks:
   backend:

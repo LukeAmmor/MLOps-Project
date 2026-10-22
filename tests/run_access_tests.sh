@@ -3,22 +3,37 @@
 # with the stack up (docker compose ... up -d --wait):
 #   tests/run_access_tests.sh
 # 1. static check of the compose file (credentials and networks per step)
-# 2. tests/test_access.py and tests/test_runtime.py inside every step container,
+# 2. probe objects created with setup credentials
+# 3. tests/test_access.py and tests/test_runtime.py inside every step container,
 #    each with only that step's credentials
+# 4. probe objects removed with all their versions, even if a test failed
 set -uo pipefail
 cd "$(dirname "$0")/.."
 COMPOSE=(docker compose --env-file .env -f infra/docker-compose.yml)
+PROBES=("${COMPOSE[@]}" run --rm --no-deps -T setup python -m tests.access_probes)
 
 status=0
 python3 tests/check_compose_isolation.py || status=1
 
-"${COMPOSE[@]}" --profile pipeline build --quiet data
+"${COMPOSE[@]}" --profile pipeline build --quiet data  # one image for steps, setup and unit tests
+
+cleanup_probes() {
+  echo "== probe cleanup"
+  "${PROBES[@]}" cleanup || status=1
+}
+trap 'cleanup_probes; exit 1' INT TERM
+
+echo "== probe setup"
+"${PROBES[@]}" create || status=1
+
 for step in data training qa registry release; do
   echo "== $step"
   if ! "${COMPOSE[@]}" run --rm --no-deps -T "$step" pytest -q -rN tests/test_access.py tests/test_runtime.py; then
     status=1
   fi
 done
+
+cleanup_probes
 
 echo
 [ "$status" -eq 0 ] && echo "ALL ACCESS TESTS PASSED" || echo "ACCESS TESTS FAILED"

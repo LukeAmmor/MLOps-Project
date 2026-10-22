@@ -19,6 +19,8 @@ import urllib.request
 import pytest
 from botocore.exceptions import ClientError
 
+from tests.access_probes import PROBE_KEY  # created by run_access_tests.sh, removed afterwards
+
 STEP = os.environ.get("PIPELINE_STEP")
 pytestmark = pytest.mark.skipif(not STEP, reason="runs inside a pipeline step container only")
 
@@ -34,7 +36,6 @@ EXPECTED = {
 # MLflow access per step. Absent = not on MLflow's network and no MLflow user.
 MLFLOW_ACCESS = {"training": "write", "registry": "read"}
 
-PROBE_KEY = "_access-probe/probe.txt"  # created by bucket-init in every bucket
 MLFLOW_URL = "http://mlflow:5000"
 ACCESS_TEST_EXPERIMENT = "access-tests"  # created by mlflow-init, training has EDIT
 

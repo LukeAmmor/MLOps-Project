@@ -53,6 +53,7 @@ docker compose --env-file .env -f infra/docker-compose.yml down
 docker compose --env-file .env -f infra/docker-compose.yml down -v
 
 # Tests
+docker compose --env-file .env -f infra/docker-compose.yml run --rm unit-tests   # offline (no network)
 tests/run_access_tests.sh                       # least privilege + runtime, in every step container
 python3 -m venv .venv && .venv/bin/pip install -r requirements.lock.txt   # once, for the host smoke test
 .venv/bin/python tests/smoke_core_services.py   # operator smoke test (root keys, MLflow admin)
@@ -90,6 +91,12 @@ Python 3.13.17) and receives only its own credentials. Enforcement is technical,
   gate decision and the human approval. QA reads `models` to compare against the production model.
 - **Networks**: `backend` (RustFS ↔ MLflow server, bootstrap jobs), `storage` (steps → RustFS),
   `tracking` (training, registry → MLflow).
+- **Setup credentials**: operator jobs (dataset preparation, fault injection, access-test probes) run in
+  the `setup` service with the RustFS root keys. It is not a pipeline step.
+- **Access-test probes** (`_access-probe/`) exist only while `run_access_tests.sh` runs; the setup job
+  then deletes them with every version and delete marker, so versioned buckets hold only real lineage.
+  Pipeline code lists buckets only through `tools.storage.iter_objects` / `iter_object_versions`, which
+  skip that prefix; `tests/test_storage.py` fails on any raw boto3 listing call in pipeline code.
 
 ## Design choices
 
