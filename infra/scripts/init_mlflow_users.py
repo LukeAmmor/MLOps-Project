@@ -1,0 +1,68 @@
+"""Create the per-step MLflow users and the experiment grants they need.
+
+Runs as the one-shot `mlflow-init` service once the MLflow server is healthy,
+authenticated as the admin user (MLFLOW_TRACKING_USERNAME / _PASSWORD).
+Idempotent: existing users get their password re-synced from .env, existing
+grants are reset to the configured permission.
+
+Every authenticated user can read (default_permission = READ in
+infra/mlflow/basic_auth.ini). Write access is granted per experiment here.
+Steps without MLflow credentials (data, qa, release) get no user at all.
+"""
+import os
+import sys
+
+from mlflow.exceptions import RestException
+from mlflow.server.auth.client import AuthServiceClient
+from mlflow.tracking import MlflowClient
+
+USERS = {
+    "training": "TRAINING_MLFLOW_PASSWORD",
+    "registry": "REGISTRY_MLFLOW_PASSWORD",
+}
+# experiment name -> {user: permission}
+EXPERIMENT_GRANTS = {
+    # Target of tests/test_access.py: training may write, registry may only read.
+    "access-tests": {"training": "EDIT"},
+}
+
+
+def error_code(e: RestException) -> str:
+    return getattr(e, "error_code", "") or ""
+
+
+def main() -> int:
+    uri = os.environ["MLFLOW_TRACKING_URI"]
+    auth = AuthServiceClient(uri)
+    client = MlflowClient(uri)
+
+    for username, password_var in USERS.items():
+        password = os.environ[password_var]
+        try:
+            auth.get_user(username)
+            auth.update_user_password(username, password)
+            print(f"user {username:<10} exists, password synced")
+        except RestException as e:
+            if error_code(e) != "RESOURCE_DOES_NOT_EXIST":
+                raise
+            auth.create_user(username, password)
+            print(f"user {username:<10} created")
+
+    for name, grants in EXPERIMENT_GRANTS.items():
+        experiment = client.get_experiment_by_name(name)
+        experiment_id = experiment.experiment_id if experiment else client.create_experiment(name)
+        for username, permission in grants.items():
+            try:
+                auth.grant_user_permission(username, "experiment", experiment_id, permission)
+            except RestException as e:
+                if error_code(e) != "RESOURCE_ALREADY_EXISTS":
+                    raise
+                auth.revoke_user_permission(username, "experiment", experiment_id)
+                auth.grant_user_permission(username, "experiment", experiment_id, permission)
+            print(f"experiment {name!r} (id {experiment_id}): {username} -> {permission}")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

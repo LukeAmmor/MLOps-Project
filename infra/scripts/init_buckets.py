@@ -4,6 +4,10 @@ Runs as the one-shot `bucket-init` service in infra/docker-compose.yml, before
 MLflow starts. Idempotent: existing buckets are kept, versioning is re-asserted
 and then verified. Exits non-zero if any bucket is not in the expected state.
 
+Each bucket also gets a small probe object (PROBE_KEY) that tests/test_access.py
+tries to read with every step's credentials. It is only written when missing,
+so versioned buckets don't gain a new version on every run.
+
 Configuration (environment):
   S3_ENDPOINT_URL, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION
   BUCKETS            comma-separated list of buckets to create
@@ -14,6 +18,9 @@ import sys
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
+
+PROBE_KEY = "_access-probe/probe.txt"
 
 
 def env_list(name: str) -> list[str]:
@@ -49,6 +56,13 @@ def main() -> int:
                 Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
             )
         status = s3.get_bucket_versioning(Bucket=bucket).get("Status", "Disabled")
+
+        try:
+            s3.head_object(Bucket=bucket, Key=PROBE_KEY)
+        except ClientError as e:
+            if e.response["Error"]["Code"] not in ("404", "NoSuchKey", "NotFound"):
+                raise
+            s3.put_object(Bucket=bucket, Key=PROBE_KEY, Body=b"access probe, see tests/test_access.py\n")
 
         expected = "Enabled" if bucket in versioned else "Disabled"
         state_ok = status == expected

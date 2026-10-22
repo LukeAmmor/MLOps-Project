@@ -1,20 +1,43 @@
-# Phase 1 core services: RustFS (S3 object storage) + MLflow tracking server.
+# Core services (RustFS, MLflow) and the pipeline step containers.
 #
 # Run from the repository root so the root .env is used for interpolation:
-#   docker compose --env-file .env -f infra/docker-compose.yml up -d --build
+#   docker compose --env-file .env -f infra/docker-compose.yml up -d --build --wait
+#   docker compose --env-file .env -f infra/docker-compose.yml run --rm <step> <command>
 #   docker compose --env-file .env -f infra/docker-compose.yml down
+#
+# Networks (least privilege):
+#   backend   rustfs <-> mlflow server and the bootstrap jobs; no pipeline step joins it
+#   storage   pipeline steps -> rustfs
+#   tracking  pipeline steps allowed to use MLflow (training, registry) -> mlflow
 name: mlops
 
-x-s3-client-env: &s3-client-env
+x-root-s3-env: &root-s3-env
+  # RustFS root credentials: bootstrap jobs only, never a pipeline step.
   S3_ENDPOINT_URL: http://rustfs:9000
-  MLFLOW_S3_ENDPOINT_URL: http://rustfs:9000
   AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY missing, run with --env-file .env}
   AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY missing, run with --env-file .env}
   AWS_DEFAULT_REGION: us-east-1
 
+x-step-env: &step-env
+  S3_ENDPOINT_URL: http://rustfs:9000
+  AWS_DEFAULT_REGION: us-east-1
+  OLLAMA_URL: http://host.docker.internal:11434
+  OLLAMA_MODEL: qwen3.5:9b
+
+x-step: &step
+  image: mlops-pipeline:local
+  build:
+    context: ..
+    dockerfile: infra/pipeline/Dockerfile
+  profiles: ["pipeline"]  # not started by `up`; run one step at a time with `run`
+  depends_on:
+    rustfs:
+      condition: service_healthy
+  networks: [storage]
+
 services:
   rustfs:
-    image: rustfs/rustfs:1.0.3
+    image: rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
     environment:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY missing, run with --env-file .env}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY missing, run with --env-file .env}
@@ -28,6 +51,7 @@ services:
       - "9001:9001"  # web console: http://localhost:9001/rustfs/console/
     volumes:
       - rustfs-data:/data
+    networks: [backend, storage]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:9000/health/ready"]
       interval: 10s
@@ -36,7 +60,7 @@ services:
       start_period: 10s
     restart: unless-stopped
 
-  # One-shot job: creates buckets and enables versioning, then exits.
+  # One-shot: creates buckets, enables versioning, writes access-test probe objects.
   bucket-init:
     image: mlops-mlflow:3.17.2-boto3-1.43.118
     build: ./mlflow
@@ -44,31 +68,63 @@ services:
       rustfs:
         condition: service_healthy
     environment:
-      <<: *s3-client-env
+      <<: *root-s3-env
       BUCKETS: raw-data,processed-data,models,reports,mlflow-artifacts
       VERSIONED_BUCKETS: raw-data,processed-data,models
     volumes:
       - ./scripts/init_buckets.py:/opt/init_buckets.py:ro
     command: ["python", "/opt/init_buckets.py"]
+    networks: [backend]
+    restart: "no"
+
+  # One-shot: one RustFS user + policy per step (infra/iam/policies/*.json), using rc.
+  iam-init:
+    image: rustfs/rc:v0.1.36@sha256:ab024bfebee49a750ce886b4c70963ccd9ddaa03f491704a90710641d7a26699
+    depends_on:
+      bucket-init:
+        condition: service_completed_successfully
+    entrypoint: ["sh", "/iam/init_iam.sh"]
+    environment:
+      S3_ENDPOINT_URL: http://rustfs:9000
+      ROOT_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY missing, run with --env-file .env}
+      ROOT_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY missing, run with --env-file .env}
+      PIPELINE_DATA_SECRET_KEY: ${DATA_S3_SECRET_KEY:?DATA_S3_SECRET_KEY missing, run infra/init_env.py}
+      PIPELINE_TRAINING_SECRET_KEY: ${TRAINING_S3_SECRET_KEY:?TRAINING_S3_SECRET_KEY missing, run infra/init_env.py}
+      PIPELINE_QA_SECRET_KEY: ${QA_S3_SECRET_KEY:?QA_S3_SECRET_KEY missing, run infra/init_env.py}
+      PIPELINE_REGISTRY_SECRET_KEY: ${REGISTRY_S3_SECRET_KEY:?REGISTRY_S3_SECRET_KEY missing, run infra/init_env.py}
+      PIPELINE_RELEASE_SECRET_KEY: ${RELEASE_S3_SECRET_KEY:?RELEASE_S3_SECRET_KEY missing, run infra/init_env.py}
+      MLFLOW_SERVER_SECRET_KEY: ${MLFLOW_SERVER_S3_SECRET_KEY:?MLFLOW_SERVER_S3_SECRET_KEY missing, run infra/init_env.py}
+    volumes:
+      - ./iam:/iam:ro
+    networks: [backend]
     restart: "no"
 
   mlflow:
     image: mlops-mlflow:3.17.2-boto3-1.43.118
     build: ./mlflow
     depends_on:
-      bucket-init:
+      iam-init:
         condition: service_completed_successfully
     environment:
-      <<: *s3-client-env
+      # Own RustFS user, limited to the mlflow-artifacts bucket.
+      MLFLOW_S3_ENDPOINT_URL: http://rustfs:9000
+      AWS_ACCESS_KEY_ID: mlflow-server
+      AWS_SECRET_ACCESS_KEY: ${MLFLOW_SERVER_S3_SECRET_KEY:?MLFLOW_SERVER_S3_SECRET_KEY missing, run infra/init_env.py}
+      AWS_DEFAULT_REGION: us-east-1
+      # Basic-auth: admin bootstrapped from .env, static key for CSRF across workers.
+      MLFLOW_AUTH_ADMIN_USERNAME: ${MLFLOW_ADMIN_USERNAME:?MLFLOW_ADMIN_USERNAME missing, run infra/init_env.py}
+      MLFLOW_AUTH_ADMIN_PASSWORD: ${MLFLOW_ADMIN_PASSWORD:?MLFLOW_ADMIN_PASSWORD missing, run infra/init_env.py}
+      MLFLOW_FLASK_SERVER_SECRET_KEY: ${MLFLOW_FLASK_SECRET_KEY:?MLFLOW_FLASK_SECRET_KEY missing, run infra/init_env.py}
       # Host-header allowlist (DNS-rebinding protection). Setting it replaces
       # MLflow's default, so localhost is listed explicitly; "mlflow" is the
       # service name other containers use.
       MLFLOW_SERVER_ALLOWED_HOSTS: localhost,localhost:*,127.0.0.1,127.0.0.1:*,mlflow,mlflow:*
     # Artifacts are proxied: clients send them to MLflow over HTTP and only the
-    # server holds S3 credentials for the mlflow-artifacts bucket.
+    # server holds storage credentials for the mlflow-artifacts bucket.
     command:
       - mlflow
       - server
+      - --app-name=basic-auth
       - --host=0.0.0.0
       - --port=5000
       - --workers=2
@@ -79,6 +135,7 @@ services:
       - "${MLFLOW_HOST_PORT:-5000}:5000"
     volumes:
       - mlflow-db:/mlflow/db
+    networks: [backend, tracking]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=4)"]
       interval: 10s
@@ -86,6 +143,90 @@ services:
       retries: 12
       start_period: 20s
     restart: unless-stopped
+
+  # One-shot: per-step MLflow users and experiment grants.
+  mlflow-init:
+    image: mlops-mlflow:3.17.2-boto3-1.43.118
+    build: ./mlflow
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_TRACKING_USERNAME: ${MLFLOW_ADMIN_USERNAME:?MLFLOW_ADMIN_USERNAME missing, run infra/init_env.py}
+      MLFLOW_TRACKING_PASSWORD: ${MLFLOW_ADMIN_PASSWORD:?MLFLOW_ADMIN_PASSWORD missing, run infra/init_env.py}
+      TRAINING_MLFLOW_PASSWORD: ${TRAINING_MLFLOW_PASSWORD:?TRAINING_MLFLOW_PASSWORD missing, run infra/init_env.py}
+      REGISTRY_MLFLOW_PASSWORD: ${REGISTRY_MLFLOW_PASSWORD:?REGISTRY_MLFLOW_PASSWORD missing, run infra/init_env.py}
+    volumes:
+      - ./scripts/init_mlflow_users.py:/opt/init_mlflow_users.py:ro
+    command: ["python", "/opt/init_mlflow_users.py"]
+    networks: [tracking]
+    restart: "no"
+
+  # --- pipeline steps: same image, each with only its own credentials ----------
+
+  data:
+    <<: *step
+    environment:
+      <<: *step-env
+      PIPELINE_STEP: data
+      S3_ACCESS_KEY: pipeline-data
+      S3_SECRET_KEY: ${DATA_S3_SECRET_KEY:?DATA_S3_SECRET_KEY missing, run infra/init_env.py}
+
+  training:
+    <<: *step
+    depends_on:
+      rustfs:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    networks: [storage, tracking]
+    environment:
+      <<: *step-env
+      PIPELINE_STEP: training
+      S3_ACCESS_KEY: pipeline-training
+      S3_SECRET_KEY: ${TRAINING_S3_SECRET_KEY:?TRAINING_S3_SECRET_KEY missing, run infra/init_env.py}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_TRACKING_USERNAME: training
+      MLFLOW_TRACKING_PASSWORD: ${TRAINING_MLFLOW_PASSWORD:?TRAINING_MLFLOW_PASSWORD missing, run infra/init_env.py}
+
+  qa:
+    <<: *step
+    environment:
+      <<: *step-env
+      PIPELINE_STEP: qa
+      S3_ACCESS_KEY: pipeline-qa
+      S3_SECRET_KEY: ${QA_S3_SECRET_KEY:?QA_S3_SECRET_KEY missing, run infra/init_env.py}
+
+  registry:
+    <<: *step
+    depends_on:
+      rustfs:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    networks: [storage, tracking]
+    environment:
+      <<: *step-env
+      PIPELINE_STEP: registry
+      S3_ACCESS_KEY: pipeline-registry
+      S3_SECRET_KEY: ${REGISTRY_S3_SECRET_KEY:?REGISTRY_S3_SECRET_KEY missing, run infra/init_env.py}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_TRACKING_USERNAME: registry
+      MLFLOW_TRACKING_PASSWORD: ${REGISTRY_MLFLOW_PASSWORD:?REGISTRY_MLFLOW_PASSWORD missing, run infra/init_env.py}
+
+  release:
+    <<: *step
+    environment:
+      <<: *step-env
+      PIPELINE_STEP: release
+      S3_ACCESS_KEY: pipeline-release
+      S3_SECRET_KEY: ${RELEASE_S3_SECRET_KEY:?RELEASE_S3_SECRET_KEY missing, run infra/init_env.py}
+
+networks:
+  backend:
+  storage:
+  tracking:
 
 volumes:
   rustfs-data:

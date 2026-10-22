@@ -8,10 +8,15 @@ Checks
      metadata, then read back and hash verified. If the latest version already
      has the same hash the upload is skipped (so reruns don't pile up identical
      versions), unless --force-upload is given.
-  2. Dummy MLflow run (one param, one metric, one artifact); the artifact is
-     found in the mlflow-artifacts bucket with the expected content.
-  3. Ollama reachable from Ubuntu and from inside a Docker container
-     (host.docker.internal), with the configured model available.
+  2. Dummy MLflow run (one param, one metric, one artifact), logged as the
+     MLflow admin; the artifact is found in the mlflow-artifacts bucket with
+     the expected content.
+  3. Ollama reachable from inside a Docker container (host.docker.internal),
+     with the configured model available. Ollama is deliberately not used from
+     Ubuntu: WSL runs in NAT mode and all pipeline code runs in containers.
+
+This is an operator tool: it uses the RustFS root keys and the MLflow admin
+from .env. Per-step least privilege is tested by tests/run_access_tests.sh.
 
 Exit code 0 only if every check passes.
 """
@@ -23,7 +28,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -143,27 +147,6 @@ def check_mlflow_run(s3) -> str:
     return f"run {run.info.run_id[:8]} logged; artifact found at s3://{bucket}/{key}"
 
 
-def ollama_info(base_url: str) -> dict:
-    with urllib.request.urlopen(f"{base_url}/api/version", timeout=5) as r:
-        version = json.load(r)["version"]
-    with urllib.request.urlopen(f"{base_url}/api/tags", timeout=5) as r:
-        models = [m["name"] for m in json.load(r)["models"]]
-    return {"version": version, "models": models}
-
-
-def check_ollama_from_ubuntu() -> str:
-    url, model = os.environ["OLLAMA_URL"], os.environ["OLLAMA_MODEL"]
-    try:
-        info = ollama_info(url)
-    except OSError as e:
-        raise AssertionError(
-            f"{url} unreachable ({e}). Ollama on Windows listens on 127.0.0.1 only and "
-            "WSL uses NAT networking; a Windows-side change is needed (see README, 'Ollama from WSL')."
-        ) from e
-    assert model in info["models"], f"model {model} not found, available: {info['models']}"
-    return f"{url}: Ollama {info['version']}, {model} available"
-
-
 def check_ollama_from_container() -> str:
     """Run the same probe inside the running mlflow container (Python, no curl needed)."""
     model = os.environ["OLLAMA_MODEL"]
@@ -190,12 +173,14 @@ def main() -> int:
     args = parser.parse_args()
 
     load_env(ROOT / ".env")
+    # The MLflow client reads these natively.
+    os.environ.setdefault("MLFLOW_TRACKING_USERNAME", os.environ["MLFLOW_ADMIN_USERNAME"])
+    os.environ.setdefault("MLFLOW_TRACKING_PASSWORD", os.environ["MLFLOW_ADMIN_PASSWORD"])
     s3 = s3_client()
 
     checks = [
         ("dataset -> raw-data, SHA-256 round trip", lambda: check_dataset_roundtrip(s3, args.dataset, args.force_upload)),
         ("MLflow run, artifact in RustFS", lambda: check_mlflow_run(s3)),
-        ("Ollama reachable from Ubuntu", check_ollama_from_ubuntu),
         ("Ollama reachable from a container", check_ollama_from_container),
     ]
 

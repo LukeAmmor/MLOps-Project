@@ -1,0 +1,162 @@
+"""Least-privilege checks, run inside each pipeline step container.
+
+Each container holds only its own credentials, so this proves what that step
+can and cannot do against the live RustFS and MLflow servers:
+
+    docker compose --env-file .env -f infra/docker-compose.yml run --rm <step> pytest tests/test_access.py
+
+tests/run_access_tests.sh runs it for every step. EXPECTED below is the
+specification (Phase 2 brief, plus the approved registry step); the policies in
+infra/iam/policies/ and the MLflow grants in infra/scripts/init_mlflow_users.py
+implement it. Skipped outside a step container.
+"""
+import base64
+import json
+import os
+import urllib.error
+import urllib.request
+
+import pytest
+from botocore.exceptions import ClientError
+
+STEP = os.environ.get("PIPELINE_STEP")
+pytestmark = pytest.mark.skipif(not STEP, reason="runs inside a pipeline step container only")
+
+BUCKETS = ["raw-data", "processed-data", "models", "reports", "mlflow-artifacts"]
+# Bucket permissions per step: r = list + read objects, w = write objects. Absent = nothing.
+EXPECTED = {
+    "data": {"raw-data": "rw", "processed-data": "rw"},
+    "training": {"processed-data": "r"},
+    "qa": {"processed-data": "r", "models": "r", "reports": "w"},
+    "registry": {"reports": "r", "models": "rw"},
+    "release": {"models": "r", "reports": "w"},
+}
+# MLflow access per step. Absent = not on MLflow's network and no MLflow user.
+MLFLOW_ACCESS = {"training": "write", "registry": "read"}
+
+PROBE_KEY = "_access-probe/probe.txt"  # created by bucket-init in every bucket
+MLFLOW_URL = "http://mlflow:5000"
+ACCESS_TEST_EXPERIMENT = "access-tests"  # created by mlflow-init, training has EDIT
+
+
+def mode(bucket: str) -> str:
+    return EXPECTED[STEP].get(bucket, "")
+
+
+def assert_denied(call, *args, **kwargs):
+    with pytest.raises(ClientError) as exc:
+        call(*args, **kwargs)
+    assert exc.value.response["Error"]["Code"] == "AccessDenied", exc.value.response["Error"]
+
+
+@pytest.fixture(scope="module")
+def s3():
+    from tools.storage import s3_client
+
+    return s3_client()
+
+
+# --- credentials ---------------------------------------------------------------
+
+def test_step_holds_only_its_own_storage_identity():
+    assert os.environ["S3_ACCESS_KEY"] == f"pipeline-{STEP}"
+    # No root or MLflow-server keys, and nothing a library could pick up implicitly.
+    for name in ("RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        assert name not in os.environ, f"{name} must not be set in the {STEP} container"
+
+
+# --- buckets -------------------------------------------------------------------
+
+@pytest.mark.parametrize("bucket", BUCKETS)
+def test_read(s3, bucket):
+    if "r" in mode(bucket):
+        assert s3.get_object(Bucket=bucket, Key=PROBE_KEY)["Body"].read()
+        s3.list_objects_v2(Bucket=bucket, MaxKeys=1)
+    else:
+        assert_denied(s3.get_object, Bucket=bucket, Key=PROBE_KEY)
+        assert_denied(s3.list_objects_v2, Bucket=bucket, MaxKeys=1)
+
+
+@pytest.mark.parametrize("bucket", BUCKETS)
+def test_write(s3, bucket):
+    # Fixed key per step: reruns overwrite it instead of creating new objects.
+    key = f"_access-probe/written-by-{STEP}.txt"
+    if "w" in mode(bucket):
+        s3.put_object(Bucket=bucket, Key=key, Body=f"written by {STEP}\n".encode())
+    else:
+        assert_denied(s3.put_object, Bucket=bucket, Key=key, Body=b"must be denied")
+
+
+@pytest.mark.parametrize("bucket", BUCKETS)
+def test_no_delete_anywhere(s3, bucket):
+    # Writers append, they never delete: the history of versioned buckets stays intact.
+    assert_denied(s3.delete_object, Bucket=bucket, Key=PROBE_KEY)
+
+
+def test_bucket_listing_shows_only_readable_buckets(s3):
+    # RustFS (like MinIO) filters ListBuckets to the buckets the identity may list,
+    # instead of denying it: no other bucket name is disclosed.
+    listed = {b["Name"] for b in s3.list_buckets()["Buckets"]}
+    assert listed == {b for b in BUCKETS if "r" in mode(b)}
+
+
+def test_no_bucket_administration(s3):
+    assert_denied(s3.create_bucket, Bucket=f"created-by-{STEP}")
+    # Status=Enabled keeps this harmless even if it were wrongly allowed.
+    assert_denied(
+        s3.put_bucket_versioning,
+        Bucket="processed-data",
+        VersioningConfiguration={"Status": "Enabled"},
+    )
+
+
+# --- MLflow --------------------------------------------------------------------
+
+def mlflow_get(path: str, auth: tuple[str, str] | None = None) -> int:
+    req = urllib.request.Request(MLFLOW_URL + path)
+    if auth:
+        token = base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
+        req.add_header("Authorization", f"Basic {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def test_mlflow_access():
+    access = MLFLOW_ACCESS.get(STEP)
+    if access is None:
+        assert "MLFLOW_TRACKING_PASSWORD" not in os.environ
+        # Not attached to MLflow's network: the name does not even resolve.
+        with pytest.raises(urllib.error.URLError):
+            mlflow_get("/health")
+        return
+
+    assert os.environ["MLFLOW_TRACKING_USERNAME"] == STEP
+    assert mlflow_get("/api/2.0/mlflow/experiments/search?max_results=1") == 401  # no credentials
+    creds = (os.environ["MLFLOW_TRACKING_USERNAME"], os.environ["MLFLOW_TRACKING_PASSWORD"])
+    assert mlflow_get("/api/2.0/mlflow/experiments/search?max_results=1", creds) == 200
+
+    from mlflow.exceptions import MlflowException
+    from mlflow.tracking import MlflowClient
+
+    client = MlflowClient(MLFLOW_URL)
+    experiment = client.get_experiment_by_name(ACCESS_TEST_EXPERIMENT)
+    assert experiment is not None, "run `docker compose up` so mlflow-init creates it"
+    if access == "write":
+        run = client.create_run(experiment.experiment_id, run_name=f"access-test-{STEP}")
+        client.log_param(run.info.run_id, "step", STEP)
+        client.set_terminated(run.info.run_id)
+    else:
+        with pytest.raises(MlflowException) as exc:
+            client.create_run(experiment.experiment_id, run_name=f"access-test-{STEP}")
+        assert "PERMISSION_DENIED" in str(exc.value) or "403" in str(exc.value), str(exc.value)
+
+
+# --- Ollama --------------------------------------------------------------------
+
+def test_ollama_reachable():
+    # Phase 1 decision: pipeline code reaches Ollama from containers only.
+    with urllib.request.urlopen(os.environ["OLLAMA_URL"] + "/api/version", timeout=5) as r:
+        assert json.load(r)["version"]
