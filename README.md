@@ -15,13 +15,16 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 ## Status
 
 - [x] Phase 1: core services (RustFS object storage, MLflow tracking), smoke tests, LLM tool-calling check
-- [ ] Agents, classic pipeline, quality gate, serving, Kubernetes canary release, CI/CD, interface
+- [ ] Phase 2: classic pipeline
+  - [x] Block A: containerised runtime, per-step identities and least-privilege access
+  - [ ] Block B: datasets and fault scenarios · Block C: quality gate · Block D: tools and pipeline · Block E: tool-calling evaluation
+- [ ] Agents, Kubernetes canary release, CI/CD, interface
 
 ## Layout
 
 | Path | Content |
 |---|---|
-| `infra/` | Docker Compose stack, MLflow image, bucket bootstrap (later: Kubernetes manifests) |
+| `infra/` | Compose stack, MLflow and pipeline images, IAM policies, bootstrap jobs (later: Kubernetes manifests) |
 | `configs/` | Declarative settings, e.g. `quality_gate.yaml` |
 | `agents/` | Data, Training, QA and Release agents (agentic version) |
 | `pipeline_classic/` | Scripted version of the same pipeline |
@@ -29,65 +32,76 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 | `serving/` | FastAPI model API and its Dockerfile |
 | `ui/` | Streamlit interface |
 | `experiments/` | Fault scenarios, comparison runs, results |
-| `tests/` | Tests, including `smoke_core_services.py` |
+| `tests/` | Tests: access/isolation, runtime compatibility, smoke tests |
 
-## Core services
+## Running it
 
 All commands run in WSL Ubuntu from the repository root.
 
 ```bash
-# First time only
-python3 infra/init_env.py                     # creates .env with random RustFS credentials (mode 600)
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.lock.txt
+# First time (and after pulling a phase that adds secrets): create or complete .env
+python3 infra/init_env.py
 
-# Start (builds the MLflow image on first run, waits until healthy)
+# Start core services; init jobs create buckets, RustFS users and MLflow users
 docker compose --env-file .env -f infra/docker-compose.yml up -d --build --wait
 
-# Status / logs
-docker compose --env-file .env -f infra/docker-compose.yml ps -a
-docker compose --env-file .env -f infra/docker-compose.yml logs -f mlflow
+# Run one pipeline step container (same image, each with only its own credentials)
+docker compose --env-file .env -f infra/docker-compose.yml run --rm <data|training|qa|registry|release> <command>
 
-# Stop (data is kept in the named volumes)
+# Stop (data kept in named volumes) / stop and DELETE all objects and MLflow runs
 docker compose --env-file .env -f infra/docker-compose.yml down
-# Stop and DELETE all stored objects and MLflow runs
 docker compose --env-file .env -f infra/docker-compose.yml down -v
 
-# Smoke tests (rerunnable)
-.venv/bin/python tests/smoke_core_services.py
+# Tests
+tests/run_access_tests.sh                       # least privilege + runtime, in every step container
+python3 -m venv .venv && .venv/bin/pip install -r requirements.lock.txt   # once, for the host smoke test
+.venv/bin/python tests/smoke_core_services.py   # operator smoke test (root keys, MLflow admin)
 ```
 
-| Service | URL | Notes |
+| Service | URL | Login |
 |---|---|---|
-| RustFS S3 API | http://localhost:9000 | `rustfs/rustfs:1.0.3`, path-style addressing |
-| RustFS console | http://localhost:9001/rustfs/console/ | log in with the keys in `.env` |
-| MLflow UI / API | http://localhost:5000 | SQLite backend, artifacts in `s3://mlflow-artifacts` |
+| RustFS S3 API | http://localhost:9000 | per-identity keys |
+| RustFS console | http://localhost:9001/rustfs/console/ | `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` from `.env` |
+| MLflow UI / API | http://localhost:5000 | `MLFLOW_ADMIN_USERNAME` / `MLFLOW_ADMIN_PASSWORD` from `.env` |
 
-Buckets (created by the one-shot `bucket-init` service on every `up`, idempotent):
-`raw-data`, `processed-data`, `models` (versioning enabled), `reports`, `mlflow-artifacts`.
+Use `localhost`, never `127.0.0.1:5000` (a stale Windows portproxy rule captures it).
 
-Credentials live only in `.env` (gitignored). `.env.example` documents every variable with placeholders.
+## Access model
 
-### Design choices
+Every pipeline step runs in its own container from one image (`infra/pipeline/Dockerfile`,
+Python 3.13.17) and receives only its own credentials. Enforcement is technical, and
+`tests/run_access_tests.sh` proves it against the live servers.
 
-- **Custom MLflow image** (`infra/mlflow/Dockerfile`): the official `ghcr.io/mlflow/mlflow:v3.17.2` image has
-  no boto3, so it cannot write to S3. We add only boto3/botocore/s3transfer, pinned to the same versions
-  as `requirements.txt`, and run the server as a non-root user. The official `-full` variant would also
-  bring Azure SDKs, the LLM gateway and other unpinned extras we do not use.
-- **Proxied artifacts** (`--serve-artifacts`): clients upload artifacts to MLflow over HTTP, and only the
-  MLflow server holds S3 credentials for `mlflow-artifacts`. Training code never needs storage keys,
-  which fits the per-agent least-privilege rule.
-- **Host allowlist**: MLflow 3.x rejects unknown `Host` headers (DNS-rebinding protection), so
-  `MLFLOW_SERVER_ALLOWED_HOSTS` lists `localhost` and the in-network name `mlflow`.
-- **Dependency pinning**: direct dependencies in `requirements.txt`; the full tree, generated by
-  `pip freeze`, in `requirements.lock.txt`. Docker images are pinned by tag.
+| Identity | raw-data | processed-data | models | reports | MLflow |
+|---|---|---|---|---|---|
+| `data` | read/write | read/write | – | – | – |
+| `training` | – | read | – | – | write (own runs) |
+| `qa` | – | read | read | write | – |
+| `registry` | – | – | read/write | read | read |
+| `release` | – | – | read | write | – |
+| `mlflow-server` | – | – | – | – | owns `mlflow-artifacts` |
 
-### Known local issues
+- **Storage**: one RustFS user per identity with one policy (`infra/iam/policies/*.json`), applied by the
+  `iam-init` job with the RustFS CLI (`rustfs/rc`). No identity can delete objects, create buckets or
+  change versioning. Root keys are used only by RustFS and the bootstrap jobs.
+- **MLflow**: built-in basic-auth (users created by `mlflow-init`), plus network isolation. Only
+  `training` and `registry` join the `tracking` network, so other steps cannot even resolve `mlflow`.
+- **Registry step** (added in Phase 2): writes the model registry in `models` and records the quality
+  gate decision and the human approval. QA reads `models` to compare against the production model.
+- **Networks**: `backend` (RustFS ↔ MLflow server, bootstrap jobs), `storage` (steps → RustFS),
+  `tracking` (training, registry → MLflow).
 
-- **Ollama from WSL**: Ollama runs on Windows bound to `127.0.0.1:11434`, and WSL uses NAT networking,
-  so Ubuntu cannot reach it. Containers can (`http://host.docker.internal:11434`).
-  Windows-side fix (recommended): enable WSL mirrored networking by adding `networkingMode=mirrored`
-  under `[wsl2]` in `%UserProfile%\.wslconfig`, then run `wsl --shutdown`. Ollama then answers on
-  `http://localhost:11434` from Ubuntu and stays private to the machine.
-- **Port 5000 on Windows**: a leftover `netsh portproxy` rule forwards `127.0.0.1:5000` elsewhere.
-  Use `http://localhost:5000` (works), not `http://127.0.0.1:5000`.
+## Design choices
+
+- **Custom MLflow image** (`infra/mlflow/Dockerfile`): the official image lacks boto3 (S3 artifacts) and
+  Flask-WTF (basic-auth). We add only those, pinned, and run as non-root. The `-full` variant would also
+  bring Azure SDKs, the LLM gateway and other unpinned extras.
+- **Proxied artifacts** (`--serve-artifacts`): clients send artifacts to MLflow over HTTP; only the MLflow
+  server holds storage keys for `mlflow-artifacts`. Training never holds keys that can write artifacts.
+- **Python 3.13 in the pipeline image**: the newest version that every planned package declares support
+  for (Evidently and LangGraph stop at 3.13; NumPy and SciPy need >= 3.12).
+- **Pinning**: images by tag and digest; Python packages as direct pins (`requirements.txt`) plus a full
+  lock (`requirements.lock.txt`). The pipeline lock is resolved inside its base image by
+  `infra/pipeline/update_lock.sh`. The host `.venv` (Python 3.14) is only for the smoke test.
+- **Local only**: library telemetry is disabled in the pipeline image; Ollama is reached from containers
+  at `http://host.docker.internal:11434`. WSL runs in NAT mode, so Ubuntu itself does not use Ollama.
