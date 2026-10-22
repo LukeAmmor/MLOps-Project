@@ -111,6 +111,32 @@ def test_no_bucket_administration(s3):
     )
 
 
+# --- study reference data --------------------------------------------------------
+
+# processed-data/reference/ holds the canonical table and the fixed holdout
+# (experiments/prepare_datasets.py). Setup writes it; only QA may read it.
+REFERENCE_READERS = {"qa"}
+HOLDOUT_KEY = "reference/holdout.parquet"
+
+
+def test_reference_data_readable_only_by_qa(s3):
+    if STEP in REFERENCE_READERS:
+        try:
+            s3.head_object(Bucket="processed-data", Key=HOLDOUT_KEY)
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "404":
+                pytest.skip("holdout not created yet: run experiments.prepare_datasets")
+            raise
+        assert s3.get_object(Bucket="processed-data", Key=HOLDOUT_KEY, Range="bytes=0-3")["Body"].read() == b"PAR1"
+    else:
+        assert_denied(s3.get_object, Bucket="processed-data", Key=HOLDOUT_KEY)
+
+
+def test_nobody_writes_reference_data(s3):
+    # A wrongly allowed write would land on this throwaway key, never on the holdout.
+    assert_denied(s3.put_object, Bucket="processed-data", Key=f"reference/denied-write-{STEP}.txt", Body=b"x")
+
+
 # --- MLflow --------------------------------------------------------------------
 
 def mlflow_get(path: str, auth: tuple[str, str] | None = None) -> int:
