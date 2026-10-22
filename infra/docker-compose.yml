@@ -75,8 +75,9 @@ services:
       BUCKETS: raw-data,processed-data,models,reports,mlflow-artifacts
       VERSIONED_BUCKETS: raw-data,processed-data,models
     volumes:
-      - ./scripts/init_buckets.py:/opt/init_buckets.py:ro
-    command: ["python", "/opt/init_buckets.py"]
+      # Directory, not single-file mounts: those break when an editor replaces the file.
+      - ./scripts:/opt/scripts:ro
+    command: ["python", "/opt/scripts/init_buckets.py"]
     networks: [backend]
     restart: "no"
 
@@ -161,8 +162,8 @@ services:
       TRAINING_MLFLOW_PASSWORD: ${TRAINING_MLFLOW_PASSWORD:?TRAINING_MLFLOW_PASSWORD missing, run infra/init_env.py}
       REGISTRY_MLFLOW_PASSWORD: ${REGISTRY_MLFLOW_PASSWORD:?REGISTRY_MLFLOW_PASSWORD missing, run infra/init_env.py}
     volumes:
-      - ./scripts/init_mlflow_users.py:/opt/init_mlflow_users.py:ro
-    command: ["python", "/opt/init_mlflow_users.py"]
+      - ./scripts:/opt/scripts:ro
+    command: ["python", "/opt/scripts/init_mlflow_users.py"]
     networks: [tracking]
     restart: "no"
 
