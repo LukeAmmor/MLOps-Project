@@ -1,0 +1,92 @@
+# Phase 1 core services: RustFS (S3 object storage) + MLflow tracking server.
+#
+# Run from the repository root so the root .env is used for interpolation:
+#   docker compose --env-file .env -f infra/docker-compose.yml up -d --build
+#   docker compose --env-file .env -f infra/docker-compose.yml down
+name: mlops
+
+x-s3-client-env: &s3-client-env
+  S3_ENDPOINT_URL: http://rustfs:9000
+  MLFLOW_S3_ENDPOINT_URL: http://rustfs:9000
+  AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY missing, run with --env-file .env}
+  AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY missing, run with --env-file .env}
+  AWS_DEFAULT_REGION: us-east-1
+
+services:
+  rustfs:
+    image: rustfs/rustfs:1.0.3
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY missing, run with --env-file .env}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY missing, run with --env-file .env}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_OBS_LOG_DIRECTORY: ""  # empty = log to stdout, readable with `docker compose logs`
+    ports:
+      - "9000:9000"  # S3 API
+      - "9001:9001"  # web console: http://localhost:9001/rustfs/console/
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:9000/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  # One-shot job: creates buckets and enables versioning, then exits.
+  bucket-init:
+    image: mlops-mlflow:3.17.2-boto3-1.43.118
+    build: ./mlflow
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      <<: *s3-client-env
+      BUCKETS: raw-data,processed-data,models,reports,mlflow-artifacts
+      VERSIONED_BUCKETS: raw-data,processed-data,models
+    volumes:
+      - ./scripts/init_buckets.py:/opt/init_buckets.py:ro
+    command: ["python", "/opt/init_buckets.py"]
+    restart: "no"
+
+  mlflow:
+    image: mlops-mlflow:3.17.2-boto3-1.43.118
+    build: ./mlflow
+    depends_on:
+      bucket-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *s3-client-env
+      # Host-header allowlist (DNS-rebinding protection). Setting it replaces
+      # MLflow's default, so localhost is listed explicitly; "mlflow" is the
+      # service name other containers use.
+      MLFLOW_SERVER_ALLOWED_HOSTS: localhost,localhost:*,127.0.0.1,127.0.0.1:*,mlflow,mlflow:*
+    # Artifacts are proxied: clients send them to MLflow over HTTP and only the
+    # server holds S3 credentials for the mlflow-artifacts bucket.
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --workers=2
+      - --backend-store-uri=sqlite:////mlflow/db/mlflow.db
+      - --serve-artifacts
+      - --artifacts-destination=s3://mlflow-artifacts
+    ports:
+      - "${MLFLOW_HOST_PORT:-5000}:5000"
+    volumes:
+      - mlflow-db:/mlflow/db
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  rustfs-data:
+  mlflow-db:
