@@ -1,0 +1,14 @@
+# Allow-list for the pipeline image build context (repository root).
+# Everything else (.env, .venv, .git, data) is never sent to the Docker daemon.
+*
+!pytest.ini
+!tools/
+!pipeline_classic/
+!configs/
+!experiments/
+!tests/
+!infra/pipeline/requirements.lock.txt
+
+**/__pycache__
+**/*.py[cod]
+experiments/results/

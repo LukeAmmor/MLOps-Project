@@ -1,0 +1,23 @@
+# Direct dependencies of the pipeline image (Python 3.13), pinned.
+# The image installs requirements.lock.txt (every transitive version), regenerated with:
+#   infra/pipeline/update_lock.sh
+
+# Experiment tracking client, same version as the server image
+mlflow==3.17.2
+
+# S3 client for RustFS, same versions as the server image
+boto3==1.43.118
+botocore==1.43.118
+s3transfer==0.19.3
+
+# Data
+pandas==3.0.6
+xlrd==2.0.2            # legacy binary .xls reader for the raw UCI file
+pyyaml==6.0.3          # configs/quality_gate.yaml
+
+# ML, validation, QA
+scikit-learn==1.9.1
+great-expectations==1.24.0
+evidently==0.7.23
+fairlearn==0.15.0
+pytest==9.1.1
