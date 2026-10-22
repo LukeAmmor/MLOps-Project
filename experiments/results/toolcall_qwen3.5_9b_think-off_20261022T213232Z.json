@@ -1,0 +1,338 @@
+{
+  "experiment": "ollama_toolcall_reliability",
+  "timestamp_utc": "2026-10-22T21:32:32+00:00",
+  "ollama_url": "http://host.docker.internal:11434",
+  "ollama_version": "0.40.8",
+  "model": "qwen3.5:9b",
+  "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+  "model_details": {
+    "parent_model": "model.gguf",
+    "format": "gguf",
+    "family": "qwen35",
+    "families": [
+      "qwen35"
+    ],
+    "parameter_size": "9.0B",
+    "quantization_level": "Q4_K_M",
+    "context_length": 262144,
+    "embedding_length": 4096,
+    "runner": "llamacpp"
+  },
+  "options": {
+    "temperature": 0
+  },
+  "think": "off",
+  "prompt": "How many missing values are there in the column LIMIT_BAL of the dataset credit-default?",
+  "tool": {
+    "type": "function",
+    "function": {
+      "name": "count_missing_values",
+      "description": "Count the missing values in one column of a dataset stored in the object store.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "description": "Name of the dataset"
+          },
+          "column": {
+            "type": "string",
+            "description": "Name of the column to inspect"
+          }
+        },
+        "required": [
+          "dataset",
+          "column"
+        ]
+      }
+    }
+  },
+  "expected_args": {
+    "dataset": "credit-default",
+    "column": "LIMIT_BAL"
+  },
+  "summary": {
+    "valid": 10,
+    "invalid": 0,
+    "as_text": 0,
+    "none": 0,
+    "error": 0,
+    "exact_args": 10,
+    "runs": 10,
+    "valid_rate": 1.0,
+    "wall_s_median": 0.9,
+    "wall_s_max": 1.02
+  },
+  "runs": [
+    {
+      "run": 1,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 1.02,
+      "load_s": 0.0,
+      "prompt_tokens": 328,
+      "output_tokens": 41,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_6oidfrjt",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 2,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 0.89,
+      "load_s": 0.01,
+      "prompt_tokens": 328,
+      "output_tokens": 41,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_6ql96k9c",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 3,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 0.9,
+      "load_s": 0.01,
+      "prompt_tokens": 328,
+      "output_tokens": 41,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_7phu8acm",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 4,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 0.89,
+      "load_s": 0.01,
+      "prompt_tokens": 328,
+      "output_tokens": 41,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_dmu5udr1",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 5,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 0.9,
+      "load_s": 0.01,
+      "prompt_tokens": 328,
+      "output_tokens": 41,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_yf1wl8vo",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 6,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 0.9,
+      "load_s": 0.01,
+      "prompt_tokens": 328,
+      "output_tokens": 41,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_7zs01x1j",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 7,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 0.89,
+      "load_s": 0.01,
+      "prompt_tokens": 328,
+      "output_tokens": 41,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_s58d8fbn",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 8,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 0.9,
+      "load_s": 0.01,
+      "prompt_tokens": 328,
+      "output_tokens": 41,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_oef68s77",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 9,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 0.91,
+      "load_s": 0.01,
+      "prompt_tokens": 328,
+      "output_tokens": 41,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_tunfd1d0",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 10,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 0.89,
+      "load_s": 0.01,
+      "prompt_tokens": 328,
+      "output_tokens": 41,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_tz7zjzjq",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

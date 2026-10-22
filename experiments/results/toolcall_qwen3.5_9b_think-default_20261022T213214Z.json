@@ -1,0 +1,348 @@
+{
+  "experiment": "ollama_toolcall_reliability",
+  "timestamp_utc": "2026-10-22T21:32:14+00:00",
+  "ollama_url": "http://host.docker.internal:11434",
+  "ollama_version": "0.40.8",
+  "model": "qwen3.5:9b",
+  "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+  "model_details": {
+    "parent_model": "model.gguf",
+    "format": "gguf",
+    "family": "qwen35",
+    "families": [
+      "qwen35"
+    ],
+    "parameter_size": "9.0B",
+    "quantization_level": "Q4_K_M",
+    "context_length": 262144,
+    "embedding_length": 4096,
+    "runner": "llamacpp"
+  },
+  "options": {
+    "temperature": 0
+  },
+  "think": "default",
+  "prompt": "How many missing values are there in the column LIMIT_BAL of the dataset credit-default?",
+  "tool": {
+    "type": "function",
+    "function": {
+      "name": "count_missing_values",
+      "description": "Count the missing values in one column of a dataset stored in the object store.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "description": "Name of the dataset"
+          },
+          "column": {
+            "type": "string",
+            "description": "Name of the column to inspect"
+          }
+        },
+        "required": [
+          "dataset",
+          "column"
+        ]
+      }
+    }
+  },
+  "expected_args": {
+    "dataset": "credit-default",
+    "column": "LIMIT_BAL"
+  },
+  "summary": {
+    "valid": 10,
+    "invalid": 0,
+    "as_text": 0,
+    "none": 0,
+    "error": 0,
+    "exact_args": 10,
+    "runs": 10,
+    "valid_rate": 1.0,
+    "wall_s_median": 3.74,
+    "wall_s_max": 15.04
+  },
+  "runs": [
+    {
+      "run": 1,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 15.04,
+      "load_s": 10.15,
+      "prompt_tokens": 326,
+      "output_tokens": 136,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "thinking": "The user is asking me to count the missing values in a specific column (LIMIT_BAL) of a specific dataset (credit-default). I have access to a function called \"count_missing_values\" that can help with this.\n\nLooking at the function parameters:\n- dataset: \"credit-default\" (provided by the user)\n- column: \"LIMIT_BAL\" (provided by the user)\n\nI have all the required information to make this function call.",
+        "tool_calls": [
+          {
+            "id": "call_fksqvurr",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 2,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 4.43,
+      "load_s": 0.01,
+      "prompt_tokens": 326,
+      "output_tokens": 136,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "thinking": "The user is asking me to count the missing values in a specific column (LIMIT_BAL) of a specific dataset (credit-default). I have access to a function called \"count_missing_values\" that can help with this.\n\nLooking at the function parameters:\n- dataset: \"credit-default\" (provided by the user)\n- column: \"LIMIT_BAL\" (provided by the user)\n\nI have all the required information to make this function call.",
+        "tool_calls": [
+          {
+            "id": "call_ixer38zw",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 3,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 4.01,
+      "load_s": 0.01,
+      "prompt_tokens": 326,
+      "output_tokens": 136,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "thinking": "The user is asking me to count the missing values in a specific column (LIMIT_BAL) of a specific dataset (credit-default). I have access to a function called \"count_missing_values\" that can help with this.\n\nLooking at the function parameters:\n- dataset: \"credit-default\" (provided by the user)\n- column: \"LIMIT_BAL\" (provided by the user)\n\nI have all the required information to make this function call.",
+        "tool_calls": [
+          {
+            "id": "call_x00tkf7q",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 4,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 4.31,
+      "load_s": 0.01,
+      "prompt_tokens": 326,
+      "output_tokens": 136,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "thinking": "The user is asking me to count the missing values in a specific column (LIMIT_BAL) of a specific dataset (credit-default). I have access to a function called \"count_missing_values\" that can help with this.\n\nLooking at the function parameters:\n- dataset: \"credit-default\" (provided by the user)\n- column: \"LIMIT_BAL\" (provided by the user)\n\nI have all the required information to make this function call.",
+        "tool_calls": [
+          {
+            "id": "call_i27f428m",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 5,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 3.74,
+      "load_s": 0.01,
+      "prompt_tokens": 326,
+      "output_tokens": 136,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "thinking": "The user is asking me to count the missing values in a specific column (LIMIT_BAL) of a specific dataset (credit-default). I have access to a function called \"count_missing_values\" that can help with this.\n\nLooking at the function parameters:\n- dataset: \"credit-default\" (provided by the user)\n- column: \"LIMIT_BAL\" (provided by the user)\n\nI have all the required information to make this function call.",
+        "tool_calls": [
+          {
+            "id": "call_3ty6jwun",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 6,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 3.53,
+      "load_s": 0.01,
+      "prompt_tokens": 326,
+      "output_tokens": 136,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "thinking": "The user is asking me to count the missing values in a specific column (LIMIT_BAL) of a specific dataset (credit-default). I have access to a function called \"count_missing_values\" that can help with this.\n\nLooking at the function parameters:\n- dataset: \"credit-default\" (provided by the user)\n- column: \"LIMIT_BAL\" (provided by the user)\n\nI have all the required information to make this function call.",
+        "tool_calls": [
+          {
+            "id": "call_prdj50nl",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 7,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 3.7,
+      "load_s": 0.01,
+      "prompt_tokens": 326,
+      "output_tokens": 136,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "thinking": "The user is asking me to count the missing values in a specific column (LIMIT_BAL) of a specific dataset (credit-default). I have access to a function called \"count_missing_values\" that can help with this.\n\nLooking at the function parameters:\n- dataset: \"credit-default\" (provided by the user)\n- column: \"LIMIT_BAL\" (provided by the user)\n\nI have all the required information to make this function call.",
+        "tool_calls": [
+          {
+            "id": "call_s20fz032",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 8,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 3.7,
+      "load_s": 0.01,
+      "prompt_tokens": 326,
+      "output_tokens": 136,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "thinking": "The user is asking me to count the missing values in a specific column (LIMIT_BAL) of a specific dataset (credit-default). I have access to a function called \"count_missing_values\" that can help with this.\n\nLooking at the function parameters:\n- dataset: \"credit-default\" (provided by the user)\n- column: \"LIMIT_BAL\" (provided by the user)\n\nI have all the required information to make this function call.",
+        "tool_calls": [
+          {
+            "id": "call_lw321pd9",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 9,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 3.5,
+      "load_s": 0.01,
+      "prompt_tokens": 326,
+      "output_tokens": 136,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "thinking": "The user is asking me to count the missing values in a specific column (LIMIT_BAL) of a specific dataset (credit-default). I have access to a function called \"count_missing_values\" that can help with this.\n\nLooking at the function parameters:\n- dataset: \"credit-default\" (provided by the user)\n- column: \"LIMIT_BAL\" (provided by the user)\n\nI have all the required information to make this function call.",
+        "tool_calls": [
+          {
+            "id": "call_iruz5kt2",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run": 10,
+      "category": "valid",
+      "exact_args": true,
+      "wall_s": 3.14,
+      "load_s": 0.01,
+      "prompt_tokens": 326,
+      "output_tokens": 136,
+      "done_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "thinking": "The user is asking me to count the missing values in a specific column (LIMIT_BAL) of a specific dataset (credit-default). I have access to a function called \"count_missing_values\" that can help with this.\n\nLooking at the function parameters:\n- dataset: \"credit-default\" (provided by the user)\n- column: \"LIMIT_BAL\" (provided by the user)\n\nI have all the required information to make this function call.",
+        "tool_calls": [
+          {
+            "id": "call_2trgcett",
+            "function": {
+              "index": 0,
+              "name": "count_missing_values",
+              "arguments": {
+                "dataset": "credit-default",
+                "column": "LIMIT_BAL"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
