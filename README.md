@@ -62,6 +62,11 @@ python3 -m pipeline_classic.run --upload upload-01 [--gate configs/ablations/gro
 # Human approval of a run awaiting it: the only way into production
 python3 -m pipeline_classic.approve <run_id> --decision approve|reject --approver "Full Name" --reason "..."
 
+# Correct the approver's name of a recorded approval (operator, setup credentials). Adds
+# approval_correction.json next to the approval and its record; nothing recorded is rewritten
+docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup python -m tools.registry \
+    correct-approver <run_id> --corrected "Name" --corrected-by "Name" --reason "..." --written-by "..."
+
 # Run one pipeline step container (same image, each with only its own credentials)
 docker compose --env-file .env -f infra/docker-compose.yml run --rm <data|training|qa|registry|release> <command>
 
@@ -121,6 +126,15 @@ Python 3.13.17) and receives only its own credentials. Enforcement is technical,
   still lets a listing with an empty or partial prefix (`""`, `"r"`) show run-record keys, while an
   allow-list on `s3:prefix` blocks every listing outside `qa/` (tested live). No identity, the recorder
   included, can read or list run records; `tests/test_access.py` proves all of it in every container.
+- **Write-once records**: run records, approval records and registry facts are stored with a conditional
+  write (`If-None-Match: *`, `tools.storage.put_new`), so the server refuses to replace an existing object,
+  even for the write-only recorder, which cannot see whether the key exists (RustFS 1.0.3, tested live in
+  every container). A wrong recorded value is never rewritten: the operator adds a correction next to it
+  with setup credentials (the registry policy denies correction keys), and `tools/registry.py` readers
+  apply it while keeping the recorded value.
+- **Agent visibility is enforced in the agents' tools, not in storage**: the registry identity can read the
+  full QA gate results in `reports/qa/` (skipped rules included); what an agent is shown is filtered by the
+  tools it is given.
 - **Study reference data** (`processed-data/reference/`: canonical table and fixed holdout): written by
   setup, readable only by QA. The `data` and `training` policies carry an explicit Deny on it, so
   training can never see the holdout and no step can change it.
@@ -146,7 +160,8 @@ on stdin/stdout, and data moves between steps only through the buckets, checked 
 A run ends `awaiting_approval`, `stopped` or `failed`; any failure stops it. Production changes only through
 `pipeline_classic/approve.py`, run by a person: the registry refuses to approve a candidate that did not pass
 the QA gate, records the approval, and points `models/production.json` (versioned: the promotion history) at
-the candidate. Every run writes a run record (`tools/run_record.py`, schema shared with the agentic pipeline):
+the candidate. The QA gate includes `max_robustness_drop` (added after the first Block D runs): a candidate
+whose holdout ROC AUC drops by more than 0.02 on any perturbed copy of the holdout is stopped. Every run writes a run record (`tools/run_record.py`, schema shared with the agentic pipeline):
 run id, trigger, git commit and image, gate path and SHA-256 with the full gate results, dataset id and hash,
 each stage with its times, CPU seconds and LLM usage (zero here), every decision with its reason, concerns
 (agents only), candidate, reports and outcome.
@@ -168,6 +183,9 @@ each stage with its times, CPU seconds and LLM usage (zero here), every decision
   (SHA-256 of the holdout scores), recorded for every run.
 - **Evidence apart from rules**: `tools/evaluation.py` never reads the gate config, so its output (metrics,
   fairness, robustness, drift) can be shown to agents as is; the gate decides, the evidence informs.
+- **Robustness threshold 0.02**: the Block D models lose 0.005 to 0.008 ROC AUC at worst (repayment status
+  off by one for 10% of rows); 0.02 is about 2.5 times that and twice the regression the gate already refuses
+  against production, so it stops a clearly fragile model without reacting to noise of that size.
 
 - **Custom MLflow image** (`infra/mlflow/Dockerfile`): the official image lacks boto3 (S3 artifacts) and
   Flask-WTF (basic-auth). We add only those, pinned, and run as non-root. The `-full` variant would also

@@ -71,18 +71,24 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - group_distribution (SEX share vs reference) ships disabled. The biased-sample scenario is the intentional unanticipated-failure case. configs/ablations/group_distribution_on.yaml is the ablation with only that rule enabled.
 - Agent visibility (for the agents phase): agents never see the gate config or experiment metadata. They see evidence only (data profiles, metrics, fairness and drift reports, comparison with production). Gate results shown to agents list only rules that ran; disabled rules are omitted, not shown as skipped. The full record stays in the run record, which agents cannot read. Agents can raise concerns beyond the rules, which escalate to the human approver.
 - Tool-calling baseline for qwen3.5:9b: 10/10 valid calls, thinking on (3.7 s median) and off (0.9 s), one simple prompt only. Not yet conclusive.
+- Agent visibility is enforced in the agents' tools, not in storage. The registry identity can read full QA gate results (skipped rules included) in reports/qa/; the agents' tools filter what an agent sees.
+- Robustness is gated: max_robustness_drop (largest holdout ROC AUC drop on a perturbed copy of the holdout) in the QA stage, threshold 0.02, enabled in the study gate and the ablation. Block D models drop 0.005 to 0.008 at worst.
+- Run records, approval records and registry facts are write-once on the server (If-None-Match: *, supported by RustFS 1.0.3, tested live), via tools.storage.put_new.
+- Recorded facts are never rewritten. A mistake gets a correction record next to it, written with setup credentials (python -m tools.registry correct-approver), and every reader in tools/registry.py applies it, keeping the recorded value. The v1 approval of classic-20261024T162052Z-f2f41d was recorded as "Elmine Sidi Mohamed" and corrected to "Amine Ammor" (corrected by Amine Ammor, 2026-10-24).
+- Production: v1 (classic-20261024T162052Z-f2f41d) stays production for all experiment runs. v2 stays undecided (awaiting approval). Approvals and rejections are run by the owner only.
 
 ## Status
 - Phase 1 (core services): done
 - Phase 2 Block A (runtime, per-step access): done
 - Phase 2 Block B (datasets, holdout, fault scenarios): done
 - Phase 2 Block C (quality gate, ablation config): done
+- Phase 2 Block D (shared tools, classic pipeline, run records, baseline runs): done. Results in experiments/scenarios.md
 
-## Current task: Phase 2, Blocks D and E
+## Current task: Phase 2, Block E
 
 Work block by block. After each block: commit, push, stop and summarize.
 
-### Block D: shared tools and the classic pipeline
+### Block D: shared tools and the classic pipeline (done)
 1. In tools/, reusable functions shared by both pipelines (reuse what exists):
    - cleaning and versioning with SHA-256
    - training: scikit-learn pipeline, fixed seeds, logging params, metrics, dataset hash and git commit to MLflow. Pick a simple, defensible model (logistic regression or histogram gradient boosting) and explain the choice. ROC AUC is the main metric (imbalanced classes).

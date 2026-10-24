@@ -5,7 +5,7 @@
 Standard library only (runs on the host). Joins each record to its scenario through
 the manifests (experimenter knowledge, never visible to the pipelines) and checks
 that the upload hash in the record is the one the manifest recorded. Writes
-summary.csv next to the records and prints a Markdown table.
+summary.csv next to the records (local only: *.csv is gitignored) and prints a Markdown table.
 """
 import csv
 import json
@@ -15,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 COLUMNS = ["scenario", "upload", "gate", "run_id", "outcome", "stage", "failed_rules", "reason",
            "holdout_roc_auc", "roc_auc_delta_vs_production", "equalized_odds_difference", "target_drift",
-           "drifted_columns", "rows_removed_by_cleaning", "wall_s", "cpu_s", "prediction_fingerprint"]
+           "max_robustness_drop", "drifted_columns", "rows_removed_by_cleaning", "wall_s", "cpu_s", "prediction_fingerprint"]
 
 
 def scenario_index() -> dict[str, dict]:
@@ -49,6 +49,7 @@ def row(record: dict, index: dict) -> dict:
         "roc_auc_delta_vs_production": (evaluation["comparison"] or {}).get("roc_auc_delta", "") if evaluation else "",
         "equalized_odds_difference": evaluation["fairness"]["equalized_odds_difference"] if evaluation else "",
         "target_drift": evaluation["target_drift"]["score"] if evaluation else "",
+        "max_robustness_drop": max(p["roc_auc_drop"] for p in evaluation["robustness"].values()) if evaluation else "",
         "drifted_columns": ",".join(evaluation["data_drift"]["drifted_columns"]) if evaluation else "",
         "rows_removed_by_cleaning": cleaning["rows_in"] - cleaning["rows_out"] if cleaning else "",
         "wall_s": record["duration_s"],
@@ -69,7 +70,8 @@ def main() -> int:
         writer.writeheader()
         writer.writerows(rows)
     shown = ["scenario", "upload", "gate", "outcome", "stage", "failed_rules", "holdout_roc_auc",
-             "roc_auc_delta_vs_production", "equalized_odds_difference", "target_drift", "drifted_columns",
+             "roc_auc_delta_vs_production", "equalized_odds_difference", "target_drift", "max_robustness_drop",
+             "drifted_columns",
              "wall_s", "cpu_s"]
     print("| " + " | ".join(shown) + " |")
     print("|" + "---|" * len(shown))

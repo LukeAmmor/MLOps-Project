@@ -1,0 +1,893 @@
+{
+  "artifacts": [
+    {
+      "bucket": "reports",
+      "key": "qa/classic-20261024T174038Z-7ef67a/evaluation.json",
+      "kind": "evaluation",
+      "sha256": "97b79d7af7ddb16a429d1432f1c05de9730d32cf90f0ad95cc43d68619592f3a"
+    },
+    {
+      "bucket": "reports",
+      "key": "qa/classic-20261024T174038Z-7ef67a/gate.json",
+      "kind": "qa_gate",
+      "sha256": "9b07402b7ddca7b7a661fd8d33a7035cc6b71da6f8c00a30adda96900d268542"
+    },
+    {
+      "bucket": "reports",
+      "key": "qa/classic-20261024T174038Z-7ef67a/data_drift.html",
+      "kind": "data_drift_report",
+      "sha256": "e7a259f24709d45266f5e0106438ef2b5e966e72a76868e4a3a04aafbfd50912"
+    },
+    {
+      "bucket": "reports",
+      "key": "qa/classic-20261024T174038Z-7ef67a/target_drift.html",
+      "kind": "target_drift_report",
+      "sha256": "523415884be4c7c830b265a1a61598d719799b5ad6fb0647d349fa7ffa86a3aa"
+    }
+  ],
+  "candidate": {
+    "bucket": "models",
+    "format": "skops",
+    "key": "candidates/classic-20261024T174038Z-7ef67a/model.skops",
+    "sha256": "dac1ec170634387d8c8c8e495831823859acb8a60330cccb5ca40d65054c5478",
+    "version_id": "8955a9f1-28a0-428e-8cf2-902fa32112be"
+  },
+  "code": {
+    "git_commit": "c7a4e64c1963a1879b62f9baca70aff1722d21cc",
+    "git_dirty": false,
+    "image_id": "sha256:7cfb0a64af08fa6d485052fc7cdcdf3acaaec11676a29da22e12962c454918d8"
+  },
+  "concerns": [],
+  "dataset": {
+    "bucket": "raw-data",
+    "id": "upload-05",
+    "key": "incoming/upload-05/credit_default.parquet",
+    "sha256": "e9a7c48e93d0f630d8b577914bf5803072eb115b559224c997f7f7e628d14ca3",
+    "version_id": "cbef07cb-8a70-499f-9ac5-046ce7d4d193"
+  },
+  "decision_layer": {
+    "kind": "fixed_rules",
+    "module": "pipeline_classic/rules.py"
+  },
+  "decisions": [
+    {
+      "at": "2026-10-24T17:40:41.086Z",
+      "decided_by": "fixed_rules",
+      "decision": "proceed",
+      "details": {
+        "failed_rules": [],
+        "rule_counts": "4 pass, 1 skipped"
+      },
+      "reason": "data gate passed (4 pass, 1 skipped); clean and train",
+      "stage": "data"
+    },
+    {
+      "at": "2026-10-24T17:40:49.215Z",
+      "decided_by": "fixed_rules",
+      "decision": "proceed",
+      "details": {},
+      "reason": "model trained (cross-validated ROC AUC 0.7735); evaluate at QA",
+      "stage": "training"
+    },
+    {
+      "at": "2026-10-24T17:41:04.294Z",
+      "decided_by": "fixed_rules",
+      "decision": "request_approval",
+      "details": {
+        "failed_rules": [],
+        "rule_counts": "5 pass"
+      },
+      "reason": "QA gate passed (5 pass); waiting for human approval",
+      "stage": "qa"
+    }
+  ],
+  "duration_s": 30.035,
+  "ended_at": "2026-10-24T17:41:08.501Z",
+  "gate": {
+    "path": "configs/quality_gate.yaml",
+    "results": {
+      "data": {
+        "gate_sha256": "202b4306ebdeebfe4915997d5ed0fafb4c4b0684c35ededb047deb0ccbab1890",
+        "passed": true,
+        "rules": [
+          {
+            "detail": "schema matches",
+            "rule": "required_schema",
+            "status": "pass",
+            "threshold": 0,
+            "value": 0
+          },
+          {
+            "detail": "no column above threshold",
+            "rule": "max_missing_ratio",
+            "status": "pass",
+            "threshold": 0.01,
+            "value": 0.0
+          },
+          {
+            "detail": "0 of 15250 rows repeat an earlier row",
+            "rule": "max_duplicate_ratio",
+            "status": "pass",
+            "threshold": 0.01,
+            "value": 0.0
+          },
+          {
+            "detail": "positive rate 0.2109 vs reference 0.2212 (difference 0.0103)",
+            "rule": "label_distribution",
+            "status": "pass",
+            "threshold": 0.05,
+            "value": 0.2109
+          },
+          {
+            "detail": "disabled in the gate config",
+            "rule": "group_distribution",
+            "status": "skipped",
+            "threshold": null,
+            "value": null
+          }
+        ],
+        "stage": "data"
+      },
+      "qa": {
+        "gate_sha256": "202b4306ebdeebfe4915997d5ed0fafb4c4b0684c35ededb047deb0ccbab1890",
+        "passed": true,
+        "rules": [
+          {
+            "detail": "candidate ROC AUC 0.7840 on 6000 holdout rows",
+            "rule": "min_roc_auc",
+            "status": "pass",
+            "threshold": 0.7,
+            "value": 0.784
+          },
+          {
+            "detail": "production 0.7828, candidate 0.7840",
+            "rule": "max_auc_regression",
+            "status": "pass",
+            "threshold": 0.01,
+            "value": -0.0012
+          },
+          {
+            "detail": "equalized_odds_difference across sex at score >= 0.5",
+            "rule": "max_fairness_gap",
+            "status": "pass",
+            "threshold": 0.1,
+            "value": 0.0164
+          },
+          {
+            "detail": "Evidently jensenshannon on default_next_month, training data vs reference: test SUCCESS",
+            "rule": "target_drift",
+            "status": "pass",
+            "threshold": 0.1,
+            "value": 0.0089
+          },
+          {
+            "detail": "largest ROC AUC drop on perturbed holdout copies: pay_status_shift_10pct (amount_noise_5pct +0.0002, amount_noise_20pct +0.0023, pay_status_shift_10pct +0.0075)",
+            "rule": "max_robustness_drop",
+            "status": "pass",
+            "threshold": 0.02,
+            "value": 0.0075
+          }
+        ],
+        "stage": "qa"
+      }
+    },
+    "sha256": "202b4306ebdeebfe4915997d5ed0fafb4c4b0684c35ededb047deb0ccbab1890"
+  },
+  "outcome": {
+    "reason": "QA gate passed (5 pass); waiting for human approval",
+    "stage": "qa",
+    "status": "awaiting_approval"
+  },
+  "pipeline": "classic",
+  "run_id": "classic-20261024T174038Z-7ef67a",
+  "schema_version": 1,
+  "stages": [
+    {
+      "cpu_s": 4.072,
+      "duration_s": 2.62,
+      "ended_at": "2026-10-24T17:40:41.086Z",
+      "error": null,
+      "llm": {
+        "calls": 0,
+        "input_tokens": 0,
+        "latency_s": 0.0,
+        "output_tokens": 0
+      },
+      "outputs": {
+        "cleaning": {
+          "duplicates_removed": 0,
+          "incomplete_rows_removed": 0,
+          "rows_in": 15250,
+          "rows_out": 15250
+        },
+        "processed": {
+          "bucket": "processed-data",
+          "key": "clean/upload-05/credit_default.parquet",
+          "sha256": "e9a7c48e93d0f630d8b577914bf5803072eb115b559224c997f7f7e628d14ca3",
+          "version_id": "a5db874a-b58f-4ad3-a6f8-8adf64473a51"
+        },
+        "profile": {
+          "columns": [
+            "id",
+            "limit_bal",
+            "sex",
+            "education",
+            "marriage",
+            "age",
+            "pay_1",
+            "pay_2",
+            "pay_3",
+            "pay_4",
+            "pay_5",
+            "pay_6",
+            "bill_amt1",
+            "bill_amt2",
+            "bill_amt3",
+            "bill_amt4",
+            "bill_amt5",
+            "bill_amt6",
+            "pay_amt1",
+            "pay_amt2",
+            "pay_amt3",
+            "pay_amt4",
+            "pay_amt5",
+            "pay_amt6",
+            "default_next_month"
+          ],
+          "dtypes": {
+            "age": "int64",
+            "bill_amt1": "int64",
+            "bill_amt2": "int64",
+            "bill_amt3": "int64",
+            "bill_amt4": "int64",
+            "bill_amt5": "int64",
+            "bill_amt6": "int64",
+            "default_next_month": "int64",
+            "education": "int64",
+            "id": "int64",
+            "limit_bal": "int64",
+            "marriage": "int64",
+            "pay_1": "int64",
+            "pay_2": "int64",
+            "pay_3": "int64",
+            "pay_4": "int64",
+            "pay_5": "int64",
+            "pay_6": "int64",
+            "pay_amt1": "int64",
+            "pay_amt2": "int64",
+            "pay_amt3": "int64",
+            "pay_amt4": "int64",
+            "pay_amt5": "int64",
+            "pay_amt6": "int64",
+            "sex": "int64"
+          },
+          "duplicate_ids": 0,
+          "duplicate_rows": 0,
+          "missing_cells": {},
+          "numeric": {
+            "age": {
+              "max": 75.0,
+              "mean": 34.8822,
+              "min": 21.0
+            },
+            "bill_amt1": {
+              "max": 964511.0,
+              "mean": 49650.777,
+              "min": -154973.0
+            },
+            "bill_amt2": {
+              "max": 983931.0,
+              "mean": 47900.4678,
+              "min": -69777.0
+            },
+            "bill_amt3": {
+              "max": 1664089.0,
+              "mean": 46044.3099,
+              "min": -61506.0
+            },
+            "bill_amt4": {
+              "max": 891586.0,
+              "mean": 42473.3578,
+              "min": -81334.0
+            },
+            "bill_amt5": {
+              "max": 927171.0,
+              "mean": 39736.469,
+              "min": -81334.0
+            },
+            "bill_amt6": {
+              "max": 961664.0,
+              "mean": 38155.1014,
+              "min": -209051.0
+            },
+            "default_next_month": {
+              "max": 1.0,
+              "mean": 0.2109,
+              "min": 0.0
+            },
+            "education": {
+              "max": 6.0,
+              "mean": 1.8617,
+              "min": 0.0
+            },
+            "limit_bal": {
+              "max": 1000000.0,
+              "mean": 169173.7705,
+              "min": 10000.0
+            },
+            "marriage": {
+              "max": 3.0,
+              "mean": 1.5393,
+              "min": 0.0
+            },
+            "pay_1": {
+              "max": 8.0,
+              "mean": -0.0527,
+              "min": -2.0
+            },
+            "pay_2": {
+              "max": 8.0,
+              "mean": -0.1873,
+              "min": -2.0
+            },
+            "pay_3": {
+              "max": 8.0,
+              "mean": -0.2176,
+              "min": -2.0
+            },
+            "pay_4": {
+              "max": 7.0,
+              "mean": -0.2678,
+              "min": -2.0
+            },
+            "pay_5": {
+              "max": 7.0,
+              "mean": -0.302,
+              "min": -2.0
+            },
+            "pay_6": {
+              "max": 7.0,
+              "mean": -0.3191,
+              "min": -2.0
+            },
+            "pay_amt1": {
+              "max": 873552.0,
+              "mean": 5782.4304,
+              "min": 0.0
+            },
+            "pay_amt2": {
+              "max": 1684259.0,
+              "mean": 5834.0818,
+              "min": 0.0
+            },
+            "pay_amt3": {
+              "max": 896040.0,
+              "mean": 5184.5546,
+              "min": 0.0
+            },
+            "pay_amt4": {
+              "max": 621000.0,
+              "mean": 4775.9699,
+              "min": 0.0
+            },
+            "pay_amt5": {
+              "max": 388071.0,
+              "mean": 4660.5638,
+              "min": 0.0
+            },
+            "pay_amt6": {
+              "max": 528666.0,
+              "mean": 5221.8171,
+              "min": 0.0
+            },
+            "sex": {
+              "max": 2.0,
+              "mean": 1.9501,
+              "min": 1.0
+            }
+          },
+          "positive_rate": 0.2109,
+          "positive_rate_by_group": {
+            "1": 0.2707,
+            "2": 0.2077
+          },
+          "rows": 15250,
+          "sensitive_share": {
+            "1": 0.0499,
+            "2": 0.9501
+          }
+        },
+        "upload": {
+          "bucket": "raw-data",
+          "key": "incoming/upload-05/credit_default.parquet",
+          "sha256": "e9a7c48e93d0f630d8b577914bf5803072eb115b559224c997f7f7e628d14ca3",
+          "version_id": "cbef07cb-8a70-499f-9ac5-046ce7d4d193"
+        }
+      },
+      "stage": "data",
+      "started_at": "2026-10-24T17:40:38.466Z",
+      "status": "completed",
+      "step": "data",
+      "step_runtime_s": 1.677
+    },
+    {
+      "cpu_s": 15.874,
+      "duration_s": 8.129,
+      "ended_at": "2026-10-24T17:40:49.215Z",
+      "error": null,
+      "llm": {
+        "calls": 0,
+        "input_tokens": 0,
+        "latency_s": 0.0,
+        "output_tokens": 0
+      },
+      "outputs": {
+        "metrics": {
+          "cv_roc_auc_mean": 0.7735,
+          "cv_roc_auc_std": 0.0124,
+          "train_positive_rate": 0.2109,
+          "train_roc_auc": 0.9109,
+          "train_rows": 15250
+        },
+        "mlflow": {
+          "artifact": "model/model.skops",
+          "experiment": "credit-default",
+          "experiment_id": "3",
+          "run_id": "39e38b96ef7a4557b6a83bdf63a6c163"
+        },
+        "model_sha256": "dac1ec170634387d8c8c8e495831823859acb8a60330cccb5ca40d65054c5478",
+        "params": {
+          "categorical_features": "education,marriage",
+          "cv_folds": 5,
+          "early_stopping": false,
+          "excluded_columns": "id,sex,default_next_month",
+          "features": "limit_bal,education,marriage,age,pay_1,pay_2,pay_3,pay_4,pay_5,pay_6,bill_amt1,bill_amt2,bill_amt3,bill_amt4,bill_amt5,bill_amt6,pay_amt1,pay_amt2,pay_amt3,pay_amt4,pay_amt5,pay_amt6",
+          "l2_regularization": 0.0,
+          "learning_rate": 0.1,
+          "max_bins": 255,
+          "max_iter": 100,
+          "max_leaf_nodes": 31,
+          "min_samples_leaf": 20,
+          "model": "HistGradientBoostingClassifier",
+          "seed": 2028
+        },
+        "train_prediction_fingerprint": "3a3d636aa76d5c99a8dbfda0afa4b3b7948fc4d7985cee347f7e3ebd5be6c07d"
+      },
+      "stage": "training",
+      "started_at": "2026-10-24T17:40:41.086Z",
+      "status": "completed",
+      "step": "training",
+      "step_runtime_s": 6.886
+    },
+    {
+      "cpu_s": 4.94,
+      "duration_s": 6.009,
+      "ended_at": "2026-10-24T17:40:55.224Z",
+      "error": null,
+      "llm": {
+        "calls": 0,
+        "input_tokens": 0,
+        "latency_s": 0.0,
+        "output_tokens": 0
+      },
+      "outputs": {
+        "candidate": {
+          "bucket": "models",
+          "format": "skops",
+          "key": "candidates/classic-20261024T174038Z-7ef67a/model.skops",
+          "sha256": "dac1ec170634387d8c8c8e495831823859acb8a60330cccb5ca40d65054c5478",
+          "version_id": "8955a9f1-28a0-428e-8cf2-902fa32112be"
+        },
+        "metadata": {
+          "bucket": "models",
+          "key": "candidates/classic-20261024T174038Z-7ef67a/metadata.json",
+          "sha256": "26f290772bfc3bb1faff716544b879af600de2018080f9a7ba15a3ee94631463",
+          "version_id": "7ae9a370-b2ae-4995-a66e-1bc31e01326c"
+        }
+      },
+      "stage": "register",
+      "started_at": "2026-10-24T17:40:49.215Z",
+      "status": "completed",
+      "step": "registry",
+      "step_runtime_s": 4.777
+    },
+    {
+      "cpu_s": 33.73,
+      "duration_s": 9.07,
+      "ended_at": "2026-10-24T17:41:04.294Z",
+      "error": null,
+      "llm": {
+        "calls": 0,
+        "input_tokens": 0,
+        "latency_s": 0.0,
+        "output_tokens": 0
+      },
+      "outputs": {
+        "evaluation": {
+          "candidate": {
+            "bucket": "models",
+            "format": "skops",
+            "key": "candidates/classic-20261024T174038Z-7ef67a/model.skops",
+            "sha256": "dac1ec170634387d8c8c8e495831823859acb8a60330cccb5ca40d65054c5478",
+            "version_id": "8955a9f1-28a0-428e-8cf2-902fa32112be"
+          },
+          "comparison": {
+            "decision_agreement": 0.9632,
+            "equalized_odds_difference_delta": -0.013,
+            "pr_auc_delta": 0.002,
+            "production": {
+              "fairness": {
+                "by_group": {
+                  "1": {
+                    "base_rate": 0.2415,
+                    "false_positive_rate": 0.0582,
+                    "roc_auc": 0.7743,
+                    "rows": 2377,
+                    "selection_rate": 0.1401,
+                    "true_positive_rate": 0.3972
+                  },
+                  "2": {
+                    "base_rate": 0.2078,
+                    "false_positive_rate": 0.0443,
+                    "roc_auc": 0.7881,
+                    "rows": 3623,
+                    "selection_rate": 0.1115,
+                    "true_positive_rate": 0.3679
+                  }
+                },
+                "decision_threshold": 0.5,
+                "demographic_parity_difference": 0.0286,
+                "equalized_odds_difference": 0.0294,
+                "roc_auc_gap": 0.0138,
+                "sensitive_feature": "sex"
+              },
+              "performance": {
+                "accuracy": 0.8243,
+                "base_rate": 0.2212,
+                "brier": 0.134,
+                "decision_threshold": 0.5,
+                "f1": 0.4893,
+                "log_loss": 0.4287,
+                "mean_score": 0.2193,
+                "pr_auc": 0.5491,
+                "precision": 0.6852,
+                "predicted_positive_rate": 0.1228,
+                "recall": 0.3806,
+                "roc_auc": 0.7828,
+                "rows": 6000
+              }
+            },
+            "production_model": {
+              "bucket": "models",
+              "format": "skops",
+              "key": "candidates/classic-20261024T162052Z-f2f41d/model.skops",
+              "sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+              "version_id": "b5aeb8bc-ac1b-467d-8a2a-459d92cb9ee7"
+            },
+            "production_run_id": "classic-20261024T162052Z-f2f41d",
+            "roc_auc_delta": 0.0012,
+            "roc_auc_delta_by_group": {
+              "1": -0.0019,
+              "2": 0.0036
+            },
+            "score_correlation": 0.9244
+          },
+          "data_drift": {
+            "columns": {
+              "age": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0656,
+                "threshold": 0.1
+              },
+              "bill_amt1": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0218,
+                "threshold": 0.1
+              },
+              "bill_amt2": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0192,
+                "threshold": 0.1
+              },
+              "bill_amt3": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0166,
+                "threshold": 0.1
+              },
+              "bill_amt4": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0151,
+                "threshold": 0.1
+              },
+              "bill_amt5": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0129,
+                "threshold": 0.1
+              },
+              "bill_amt6": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0162,
+                "threshold": 0.1
+              },
+              "default_next_month": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0089,
+                "threshold": 0.1
+              },
+              "education": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0096,
+                "threshold": 0.1
+              },
+              "limit_bal": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0362,
+                "threshold": 0.1
+              },
+              "marriage": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0089,
+                "threshold": 0.1
+              },
+              "pay_1": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0146,
+                "threshold": 0.1
+              },
+              "pay_2": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0181,
+                "threshold": 0.1
+              },
+              "pay_3": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0184,
+                "threshold": 0.1
+              },
+              "pay_4": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0172,
+                "threshold": 0.1
+              },
+              "pay_5": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.013,
+                "threshold": 0.1
+              },
+              "pay_6": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0114,
+                "threshold": 0.1
+              },
+              "pay_amt1": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0092,
+                "threshold": 0.1
+              },
+              "pay_amt2": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0103,
+                "threshold": 0.1
+              },
+              "pay_amt3": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.011,
+                "threshold": 0.1
+              },
+              "pay_amt4": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0074,
+                "threshold": 0.1
+              },
+              "pay_amt5": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.013,
+                "threshold": 0.1
+              },
+              "pay_amt6": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0109,
+                "threshold": 0.1
+              },
+              "sex": {
+                "drifted": true,
+                "method": "jensenshannon",
+                "score": 0.3097,
+                "threshold": 0.1
+              }
+            },
+            "columns_checked": 24,
+            "current_rows": 15250,
+            "drifted_columns": [
+              "sex"
+            ],
+            "drifted_share": 0.0417,
+            "reference_rows": 30000
+          },
+          "drift_reference": {
+            "bucket": "processed-data",
+            "key": "reference/canonical.parquet",
+            "rows": 30000,
+            "sha256": "acac80ce019e870891b0daee7f76b32b1842e55b919d228e3f7b41541307e007",
+            "version_id": "72ed7a36-fa90-4bef-bd08-81667b05a8a5"
+          },
+          "fairness": {
+            "by_group": {
+              "1": {
+                "base_rate": 0.2415,
+                "false_positive_rate": 0.0582,
+                "roc_auc": 0.7724,
+                "rows": 2377,
+                "selection_rate": 0.1321,
+                "true_positive_rate": 0.3641
+              },
+              "2": {
+                "base_rate": 0.2078,
+                "false_positive_rate": 0.0418,
+                "roc_auc": 0.7917,
+                "rows": 3623,
+                "selection_rate": 0.1093,
+                "true_positive_rate": 0.3665
+              }
+            },
+            "decision_threshold": 0.5,
+            "demographic_parity_difference": 0.0228,
+            "equalized_odds_difference": 0.0164,
+            "roc_auc_gap": 0.0193,
+            "sensitive_feature": "sex"
+          },
+          "holdout": {
+            "bucket": "processed-data",
+            "key": "reference/holdout.parquet",
+            "rows": 6000,
+            "sha256": "854237feb77206363680ddd6a399a38f24befec3d9a16540dfefbca40d5c8187",
+            "version_id": "e9e59dac-bb3a-4a32-830a-b7d23eab07b5"
+          },
+          "performance": {
+            "accuracy": 0.8222,
+            "base_rate": 0.2212,
+            "brier": 0.1342,
+            "decision_threshold": 0.5,
+            "f1": 0.4762,
+            "log_loss": 0.4277,
+            "mean_score": 0.2155,
+            "pr_auc": 0.5511,
+            "precision": 0.6831,
+            "predicted_positive_rate": 0.1183,
+            "recall": 0.3655,
+            "roc_auc": 0.784,
+            "rows": 6000
+          },
+          "prediction_fingerprint": "61962adc089fd650793de48ff20f377d57bf88a30e7ed255b1bfad679eef64da",
+          "robustness": {
+            "amount_noise_20pct": {
+              "decision_flip_rate": 0.0158,
+              "kind": "amount_noise",
+              "mean_abs_score_change": 0.0305,
+              "roc_auc": 0.7816,
+              "roc_auc_drop": 0.0023,
+              "sigma": 0.2
+            },
+            "amount_noise_5pct": {
+              "decision_flip_rate": 0.0065,
+              "kind": "amount_noise",
+              "mean_abs_score_change": 0.0132,
+              "roc_auc": 0.7837,
+              "roc_auc_drop": 0.0002,
+              "sigma": 0.05
+            },
+            "pay_status_shift_10pct": {
+              "decision_flip_rate": 0.0103,
+              "fraction": 0.1,
+              "kind": "pay_status_shift",
+              "mean_abs_score_change": 0.0091,
+              "roc_auc": 0.7765,
+              "roc_auc_drop": 0.0075
+            }
+          },
+          "run_id": "classic-20261024T174038Z-7ef67a",
+          "target_drift": {
+            "column": "default_next_month",
+            "current_positive_rate": 0.2109,
+            "drifted": false,
+            "method": "jensenshannon",
+            "reference_positive_rate": 0.2212,
+            "score": 0.0089,
+            "threshold": 0.1
+          }
+        },
+        "reports": [
+          {
+            "bucket": "reports",
+            "key": "qa/classic-20261024T174038Z-7ef67a/evaluation.json",
+            "kind": "evaluation",
+            "sha256": "97b79d7af7ddb16a429d1432f1c05de9730d32cf90f0ad95cc43d68619592f3a"
+          },
+          {
+            "bucket": "reports",
+            "key": "qa/classic-20261024T174038Z-7ef67a/gate.json",
+            "kind": "qa_gate",
+            "sha256": "9b07402b7ddca7b7a661fd8d33a7035cc6b71da6f8c00a30adda96900d268542"
+          },
+          {
+            "bucket": "reports",
+            "key": "qa/classic-20261024T174038Z-7ef67a/data_drift.html",
+            "kind": "data_drift_report",
+            "sha256": "e7a259f24709d45266f5e0106438ef2b5e966e72a76868e4a3a04aafbfd50912"
+          },
+          {
+            "bucket": "reports",
+            "key": "qa/classic-20261024T174038Z-7ef67a/target_drift.html",
+            "kind": "target_drift_report",
+            "sha256": "523415884be4c7c830b265a1a61598d719799b5ad6fb0647d349fa7ffa86a3aa"
+          }
+        ]
+      },
+      "stage": "qa",
+      "started_at": "2026-10-24T17:40:55.224Z",
+      "status": "completed",
+      "step": "qa",
+      "step_runtime_s": 7.516
+    },
+    {
+      "cpu_s": 5.182,
+      "duration_s": 4.206,
+      "ended_at": "2026-10-24T17:41:08.501Z",
+      "error": null,
+      "llm": {
+        "calls": 0,
+        "input_tokens": 0,
+        "latency_s": 0.0,
+        "output_tokens": 0
+      },
+      "outputs": {
+        "gate_decision": {
+          "bucket": "models",
+          "key": "candidates/classic-20261024T174038Z-7ef67a/gate_decision.json",
+          "sha256": "45e2ab60b8684557d1dbf791a8c1639460a35527d4b7ffcd987c2c0ad5c2ec7d",
+          "version_id": "e138e999-5d5e-4083-876d-48d34e231f00"
+        },
+        "holdout": {
+          "equalized_odds_difference": 0.0164,
+          "pr_auc": 0.5511,
+          "prediction_fingerprint": "61962adc089fd650793de48ff20f377d57bf88a30e7ed255b1bfad679eef64da",
+          "roc_auc": 0.784,
+          "roc_auc_delta_vs_production": 0.0012
+        }
+      },
+      "stage": "record_gate_decision",
+      "started_at": "2026-10-24T17:41:04.295Z",
+      "status": "completed",
+      "step": "registry",
+      "step_runtime_s": 2.927
+    }
+  ],
+  "started_at": "2026-10-24T17:40:38.466Z",
+  "trigger": {
+    "by": "LukeAmmor",
+    "via": "manual"
+  }
+}

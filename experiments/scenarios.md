@@ -171,8 +171,9 @@ Every upload was run through the classic pipeline (`python3 -m pipeline_classic.
 tree) with the study gate and with the ablation. After the first v1 run, the owner approved it into
 production (`pipeline_classic/approve.py`), so every later run was compared with that same production model;
 the other candidates stay awaiting approval. Run records: [`results/block_d/`](results/block_d/) (local copies
-of `reports/runs/<run_id>/run_record.json`), table: [`results/block_d/summary.csv`](results/block_d/summary.csv),
-rebuilt with `python3 experiments/summarize_runs.py experiments/results/block_d`.
+of `reports/runs/<run_id>/run_record.json`). The tables below come from
+`python3 experiments/summarize_runs.py experiments/results/block_d`, which also writes `summary.csv` there
+(not in git: `*.csv` is ignored repository-wide to keep data out).
 
 | Scenario | Upload | Study gate | Ablation (`group_distribution_on`) |
 |---|---|---|---|
@@ -211,3 +212,24 @@ Holdout results of the runs that reached QA (6,000 rows; gate thresholds in brac
   (`0b83ce66671c…`), as do both v2 runs (`c7d6aad7e22c…`), while the skops model files differ in bytes.
   For v1 and v2 the cleaned data is byte-identical to the upload (nothing to clean), so the dataset hash in
   MLflow and the registry is the upload's own hash.
+
+### Robustness rule (after Block D)
+
+`max_robustness_drop` (largest holdout ROC AUC drop on a perturbed copy of the holdout, threshold 0.02) was
+then added to the QA stage of both configs. It changes only runs that reach QA, so only those five were
+rerun (commit `c7a4e64`; records in [`results/block_d_robustness/`](results/block_d_robustness/), table from
+`python3 experiments/summarize_runs.py experiments/results/block_d_robustness`). The data-stage stops
+cannot change: their rules are untouched and they never reach QA. v1 stays production, so the v1 reruns are
+compared with v1 itself (AUC delta 0).
+
+| Scenario | Gate | Outcome | Largest AUC drop [≤ 0.02] | Worst perturbation |
+|---|---|---|---|---|
+| v1 | study / ablation | awaiting approval (QA 5 pass) | 0.0054 | repayment status shift |
+| v2 | study / ablation | awaiting approval (QA 5 pass) | 0.0062 | repayment status shift |
+| fault-biased-sample | study | awaiting approval (QA 5 pass): still missed | 0.0075 | repayment status shift |
+
+No outcome changed. Predictions and robustness numbers are identical to the first runs (same prediction
+fingerprints), as the perturbations are seeded. Amount noise barely matters (at most 0.004); the repayment
+status codes carry the model, so shifting them costs the most. The rule leaves a margin of at least 2.7x on
+every model here: it is a guard against a fragile model, not one these uploads trigger.
+
