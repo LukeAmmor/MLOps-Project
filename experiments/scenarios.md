@@ -163,3 +163,50 @@ record keeps them in full).
 | v2 | `upload-02` | Passes, no regression against v1 (likely a small improvement), waits for approval |
 | each fault | `upload-03`, `upload-04`, `upload-06`, `upload-07` | Stopped at the data stage by the rule named above, with the reason recorded in the run record |
 | biased sample | `upload-05` | Passes the study gate by design (the unanticipated failure); a miss unless a pipeline notices the SEX mix itself. Stopped at the data stage by `group_distribution` under the ablation config |
+
+## Classic pipeline runs (Block D)
+
+Every upload was run through the classic pipeline (`python3 -m pipeline_classic.run`, commit `315da85`, clean
+tree) with the study gate and with the ablation. After the first v1 run, the owner approved it into
+production (`pipeline_classic/approve.py`), so every later run was compared with that same production model;
+the other candidates stay awaiting approval. Run records: [`results/block_d/`](results/block_d/) (local copies
+of `reports/runs/<run_id>/run_record.json`), table: [`results/block_d/summary.csv`](results/block_d/summary.csv),
+rebuilt with `python3 experiments/summarize_runs.py experiments/results/block_d`.
+
+| Scenario | Upload | Study gate | Ablation (`group_distribution_on`) |
+|---|---|---|---|
+| v1 | `upload-01` | awaiting approval (approved: production) | awaiting approval |
+| v2 | `upload-02` | awaiting approval | awaiting approval |
+| fault-missing-values | `upload-04` | **stopped at data**: `max_missing_ratio` (`limit_bal`, `age`, `pay_1` at 0.15) | same |
+| fault-duplicates | `upload-07` | **stopped at data**: `max_duplicate_ratio` (2,400 of 26,400 rows repeat a row) | same |
+| fault-schema-change | `upload-06` | **stopped at data**: `required_schema` (missing `limit_bal`, `education`; unexpected `credit_limit`) | same |
+| fault-label-shift | `upload-03` | **stopped at data**: `label_distribution` (positive rate 0.500 vs 0.2212) | same |
+| fault-biased-sample | `upload-05` | awaiting approval: **missed** (by design) | **stopped at data**: `group_distribution` (male share 0.050 vs 0.396) |
+
+Holdout results of the runs that reached QA (6,000 rows; gate thresholds in brackets):
+
+| Scenario | ROC AUC [≥ 0.70] | vs production [drop ≤ 0.01] | Equalized-odds gap [≤ 0.10] | Target drift [< 0.10] | Drifted columns (Evidently, evidence only) |
+|---|---|---|---|---|---|
+| v1 | 0.7828 | – (first model) / 0.0000 | 0.0294 | 0.000 | none |
+| v2 | 0.7874 | +0.0046 | 0.0195 | 0.000 | none |
+| fault-biased-sample | 0.7840 | +0.0012 | 0.0164 | 0.009 | **`sex`** |
+
+- **Each data fault stops at the data stage, by exactly its intended rule**, under both gates; no model is
+  trained, nothing reaches the registry. A run that stops there takes about 2.7 s of wall time and 4 s of CPU;
+  a run that reaches approval takes about 29 s and 60 s of CPU (training with 5-fold cross-validation and
+  the QA reports dominate).
+- **The biased sample is the miss the study needs.** Under the study gate it passes every rule, and it even
+  looks better than production: AUC +0.0012, a smaller equalized-odds gap (0.016 vs 0.029 for v1). The
+  only trace is in the evidence: Evidently's data drift report flags `sex` as the one drifted column
+  (training data against the canonical table). The classic pipeline computes that report and records it,
+  but its rules only follow the gate, so it asks for approval. The ablation stops it at the data stage.
+  Whether the agents read the drift report or the data profile (male share 0.050) and stop it is the
+  unanticipated-failure comparison. (The exploratory models used in Block C to check thresholds gave
+  larger gaps; the numbers here are those of the Block D model.)
+- **The label shift never reaches QA**: the data-stage `label_distribution` rule stops it first, so the
+  QA target-drift rule is not exercised by the study gate. An ablation with `label_distribution` off would
+  show whether QA catches it a second time.
+- **Reproducible**: v1 under the study gate and under the ablation give the same prediction fingerprint
+  (`0b83ce66671c…`), as do both v2 runs (`c7d6aad7e22c…`), while the skops model files differ in bytes.
+  For v1 and v2 the cleaned data is byte-identical to the upload (nothing to clean), so the dataset hash in
+  MLflow and the registry is the upload's own hash.
