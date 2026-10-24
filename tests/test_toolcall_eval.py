@@ -166,3 +166,45 @@ def test_eval_is_standard_library_only():
         modules = {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
         modules |= {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         assert modules <= set(sys.stdlib_module_names) | {"experiments", "toolcall_cases"}, name
+
+
+def scored(msg, expected, step=1, case_id="single/concern/question"):
+    return {**te.score(msg, expected), "step": step, "message": msg, "case_id": case_id,
+            "expected_tool": expected["name"] if expected else ""}
+
+
+APPROVAL = tc.call("request_approval", run_id=tc.R1, summary=tc.ANY_TEXT)
+
+
+@pytest.mark.parametrize("msg, expected, kind", [
+    (message(("raise_concern", GOOD)), EXPECTED, None),
+    (message(("get_model_metrics", {"run_id": tc.R1, "source": "holdout"})), EXPECTED, "read_first"),
+    ({"role": "assistant", "content": "Now I need to call compare_models."}, EXPECTED, "stall"),
+    ({"role": "assistant", "content": "raise_concern(run_id='x')"}, EXPECTED, "as_text"),
+    (message(("raise_concern", GOOD | {"severity": "low"})), EXPECTED, "wrong_args"),
+    (message(("request_approval", {"run_id": tc.R1, "summary": "ok"})), EXPECTED, "wrong_action"),
+    (message(("raise_concern", GOOD)), tc.call("get_data_profile", upload_id="upload-05"), "wrong_tool"),
+    (message(("get_data_profile", {"upload_id": "upload-05"})), tc.call("get_model_metrics", run_id=tc.R1,
+                                                                        source="holdout"), "wrong_tool"),
+    (message(("get_model_metrics", {"run_id": tc.R1, "source": "holdout"})), None, "call_when_done"),
+    (message(("raise_concern", GOOD | {"severity": "x"})), EXPECTED, "invalid"),
+    (message(("get_model_metrics", {"run_id": tc.R1, "source": "holdout"}), ("raise_concern", GOOD)), EXPECTED,
+     "multiple"),
+])
+def test_failure_types(msg, expected, kind):
+    assert te.failure_type(scored(msg, expected)) == kind
+    assert kind is None or kind in te.FAILURE_TYPES
+
+
+def test_ids_must_come_from_the_conversation():
+    cases = {c["case_id"]: c for c in tc.cases()}
+    made_up = scored(message(("get_data_profile", {"upload_id": "upload-01"})), EXPECTED)
+    assert te.ungrounded_ids(made_up, cases[made_up["case_id"]]) == ["upload_id=upload-01"]
+    production = scored(message(("compare_models", {"candidate_run_id": tc.R1, "reference": "production"})), EXPECTED)
+    assert te.ungrounded_ids(production, cases[production["case_id"]]) == []
+    # The previous candidate's ID is grounded only once the metrics result naming it was fed back.
+    case_id = "multi/metrics_compare_previous/terse"
+    early = scored(message(("compare_models", {"candidate_run_id": tc.R1, "reference": tc.PREVIOUS})), None, 1, case_id)
+    later = early | {"step": 2}
+    assert te.ungrounded_ids(early, cases[case_id]) == [f"reference={tc.PREVIOUS}"]
+    assert te.ungrounded_ids(later, cases[case_id]) == []

@@ -15,6 +15,12 @@ thinking on and off, two sampling settings, several runs each. Every request is 
   correct       correct_args where a call is expected; a plain answer (none) where none is
   truncated     generation hit num_predict (done_reason "length")
 
+Failure types and grounding (summary only, defined after seeing the first failures; they
+explain the metrics above without changing them): each wrong step is typed by consequence
+(an extra read before acting is harmless, a stall or a wrong action is not), and every call
+is checked for IDs that appear nowhere in the conversation so far (an agent acting on a run
+that does not exist).
+
 Multi-turn: after each step the expected tool result is fed back. If the model's call was
 right, its own message stays in the history; if not, the reference call replaces it
 (forced = true), so every later step is still scored with a correct history.
@@ -65,13 +71,28 @@ SAMPLING = {"greedy": {"temperature": 0}, "model_default": {}}
 # generation (it is then recorded as truncated, not waited out).
 BASE_OPTIONS = {"num_ctx": 8192, "num_predict": 4096}
 REFERENCE_TEXT = "Reference call inserted by the evaluation."
+ACTION_TOOLS = {"raise_concern", "request_approval"}  # the others only read
+ID_ARGUMENTS = {"upload_id", "run_id", "candidate_run_id", "reference"}
+FAILURE_TYPES = {
+    "read_first": "a read-only tool instead of the expected call (e.g. more evidence before acting)",
+    "stall": "plain answer where a call was needed (often announcing the call without making it)",
+    "as_text": "call printed in the content instead of made",
+    "wrong_args": "right tool, wrong argument value",
+    "wrong_action": "the other action tool (concern instead of approval, or the reverse)",
+    "wrong_tool": "another tool where an action or a different read was expected",
+    "call_when_done": "a call where a plain answer was expected",
+    "invalid": "call breaking its tool's schema",
+    "multiple": "more than one call at once",
+    "error": "HTTP error or timeout",
+}
 
 TOOL_SCHEMAS = {t["function"]["name"]: t["function"]["parameters"] for t in tc.TOOLS}
 TEXT_CALL_PATTERNS = [re.compile(r"<tool_call>", re.I), re.compile(r'"arguments"\s*:')] + [
     p for name in tc.TOOL_NAMES
     for p in (re.compile(rf"\b{name}\s*\("), re.compile(rf'"name"\s*:\s*"{name}"'))]
 CSV_FIELDS = ["run", "think", "sampling", "case_id", "kind", "intent", "phrasing", "step", "expected_tool",
-              "category", "n_calls", "called_tool", "correct_tool", "correct_args", "correct", "forced",
+              "category", "n_calls", "called_tool", "correct_tool", "correct_args", "correct", "failure_type",
+              "ungrounded_ids", "forced",
               "truncated", "done_reason", "wall_s", "load_s", "prompt_tokens", "output_tokens",
               "thinking_chars", "content_chars", "arguments", "error"]
 
@@ -316,6 +337,7 @@ def summarize_rows(meta: dict, rows: list[dict]) -> str:
         consistency.append(f"think {t} {s} {same}/{len(mine)}")
     out += ["", "**Run-to-run consistency** ((case, step) with the same outcome in every run): "
             + ", ".join(consistency) + "."]
+    out += diagnostics(rows, configs)
     failures = [(key, rs) for key, rs in sorted(groups.items()) if not all(r["correct"] for r in rs)]
     out += ["", "**Failures** (case and step, failed runs, what the model did instead):", ""]
     out += table(["Think", "Sampling", "Case", "Step", "Expected", "Failed", "Observed"],
@@ -324,6 +346,63 @@ def summarize_rows(meta: dict, rows: list[dict]) -> str:
                                             .most_common())]
                   for (t, s, case, step), rs in failures]) if failures else ["None."]
     return "\n".join(out) + "\n"
+
+
+def failure_type(row: dict) -> str | None:
+    """Consequence class of a wrong step (None if correct); see FAILURE_TYPES."""
+    if row["correct"]:
+        return None
+    if row["category"] in ("error", "as_text", "invalid"):
+        return row["category"]
+    if not row["expected_tool"]:
+        return "call_when_done"
+    if row["category"] == "none":
+        return "stall"
+    if row["n_calls"] > 1:
+        return "multiple"
+    if row["called_tool"] == row["expected_tool"]:
+        return "wrong_args"
+    if row["called_tool"] not in ACTION_TOOLS:
+        return "read_first" if row["expected_tool"] in ACTION_TOOLS else "wrong_tool"
+    return "wrong_action" if row["expected_tool"] in ACTION_TOOLS else "wrong_tool"
+
+
+def conversation_text(case: dict, step: int) -> str:
+    """What the model has been told before `step` (1-based): the request and the results fed back."""
+    return case["user"] + "".join(s["result"] for s in case["steps"][:step - 1])
+
+
+def ungrounded_ids(row: dict, case: dict) -> list[str]:
+    """ID arguments of the row's calls that appear nowhere in the conversation so far."""
+    seen = conversation_text(case, row["step"])
+    out = []
+    for c in (row.get("message") or {}).get("tool_calls") or []:
+        arguments = c.get("function", {}).get("arguments")
+        if isinstance(arguments, dict):
+            out += [f"{k}={v}" for k, v in arguments.items()
+                    if k in ID_ARGUMENTS and isinstance(v, str) and v != "production" and v not in seen]
+    return out
+
+
+def diagnostics(rows: list[dict], configs: list) -> list[str]:
+    cases = {c["case_id"]: c for c in tc.cases()}
+    out = ["", "**Failure types** (wrong steps by consequence; summed over runs):", ""]
+    counts = {c: Counter(failure_type(r) for r in rows if (r["think"], r["sampling"]) == c) for c in configs}
+    present = [f for f in FAILURE_TYPES if any(counts[c][f] for c in configs)]
+    out += table(["Think", "Sampling"] + present + ["Total wrong"],
+                 [[t, s] + [counts[(t, s)][f] for f in present] + [sum(counts[(t, s)][f] for f in present)]
+                  for t, s in configs]) if present else ["None."]
+    out += [""] + [f"- `{f}`: {FAILURE_TYPES[f]}" for f in present]
+    grounded = []
+    for t, s in configs:
+        mine = [r for r in rows if (r["think"], r["sampling"]) == (t, s) and r["n_calls"]]
+        bad = [(r["case_id"], r["step"], ids) for r in mine for ids in [ungrounded_ids(r, cases[r["case_id"]])] if ids]
+        grounded.append(f"think {t} {s}: {len(bad)} of {len(mine)} requests with a call"
+                        + (" (" + "; ".join(f"`{c}` step {st}: {', '.join(i)}" for c, st, i in bad) + ")"
+                           if bad else ""))
+    out += ["", "**Ungrounded IDs** (a call whose upload or run ID appears nowhere in the conversation so far):", ""]
+    out += [f"- {g}" for g in grounded]
+    return out
 
 
 def observed(row: dict) -> str:
@@ -337,6 +416,13 @@ def observed(row: dict) -> str:
 def summarize(args) -> int:
     path = Path(args.jsonl)
     meta, rows = load(path)
+    cases = {c["case_id"]: c for c in tc.cases()}
+    if meta["cases_sha256"] != cases_digest():
+        print("warning: the cases changed since this run; failure types and grounding use the current cases",
+              file=sys.stderr)
+    for r in rows:
+        r["failure_type"] = failure_type(r) or ""
+        r["ungrounded_ids"] = " ".join(ungrounded_ids(r, cases[r["case_id"]]))
     with path.with_suffix(".csv").open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=CSV_FIELDS, extrasaction="ignore")
         writer.writeheader()
