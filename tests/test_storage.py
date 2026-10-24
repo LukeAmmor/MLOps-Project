@@ -8,10 +8,13 @@ import pytest
 from tests.fakes import MemoryS3
 from tools.storage import (
     PROBE_PREFIX,
+    AlreadyExistsError,
     IntegrityError,
     get_verified,
     iter_object_versions,
     iter_objects,
+    put_json,
+    put_new,
     put_versioned,
     sha256_bytes,
 )
@@ -81,6 +84,17 @@ def test_put_versioned_for_write_only_identity_always_uploads():
     s3 = MemoryS3(readable=False)
     assert put_versioned(s3, "reports", "r.json", b"x")["uploaded"]
     assert put_versioned(s3, "reports", "r.json", b"x")["uploaded"]
+
+
+def test_put_new_is_write_once_even_for_a_write_only_identity():
+    s3 = MemoryS3(readable=False)  # cannot see whether the key exists; the server checks
+    first = put_new(s3, "reports", "runs/r/run_record.json", b"original")
+    assert first["uploaded"] and first["sha256"] == sha256_bytes(b"original")
+    with pytest.raises(AlreadyExistsError):
+        put_new(s3, "reports", "runs/r/run_record.json", b"overwrite attempt")
+    with pytest.raises(AlreadyExistsError):
+        put_json(s3, "reports", "runs/r/run_record.json", {"a": 1}, new=True)
+    assert [v["Body"] for v in s3.versions[("reports", "runs/r/run_record.json")]] == [b"original"]
 
 
 def test_get_verified_returns_data_and_rejects_tampering():

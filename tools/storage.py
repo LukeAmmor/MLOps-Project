@@ -12,6 +12,10 @@ access-test probe objects can never be mistaken for data.
 Versioning: every stored dataset or model carries its SHA-256 as object
 metadata (put_versioned) and is checked against it on read (get_verified).
 put_json / get_json do the same for JSON documents (metadata, reports).
+
+Write-once: put_new stores an object only if its key is free. The server checks
+(If-None-Match: *, supported by RustFS 1.0.3, tested), so the check holds even for
+a write-only identity and cannot race with another writer.
 """
 import hashlib
 import json
@@ -29,6 +33,10 @@ _MISSING_OR_UNREADABLE = {"404", "NoSuchKey", "NotFound", "403", "AccessDenied",
 
 class IntegrityError(Exception):
     """A stored object does not match its recorded SHA-256 (or has none)."""
+
+
+class AlreadyExistsError(Exception):
+    """A write-once object already exists: the server refused the conditional write."""
 
 
 def s3_client():
@@ -102,6 +110,21 @@ def put_versioned(s3, bucket: str, key: str, data: bytes, metadata: dict[str, st
     return result | {"version_id": resp.get("VersionId"), "uploaded": True}
 
 
+def put_new(s3, bucket: str, key: str, data: bytes, metadata: dict[str, str] | None = None,
+            content_type: str = "application/octet-stream") -> dict:
+    """Store `data` with its SHA-256, only if no object exists at `key` (If-None-Match: *).
+    Raises AlreadyExistsError otherwise; the existing object is left untouched."""
+    digest = sha256_bytes(data)
+    try:
+        resp = s3.put_object(Bucket=bucket, Key=key, Body=data, ContentType=content_type,
+                             Metadata={**(metadata or {}), "sha256": digest}, IfNoneMatch="*")
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("PreconditionFailed", "412"):
+            raise AlreadyExistsError(f"s3://{bucket}/{key} already exists") from None
+        raise
+    return {"bucket": bucket, "key": key, "sha256": digest, "version_id": resp.get("VersionId"), "uploaded": True}
+
+
 def get_verified(s3, bucket: str, key: str, version_id: str | None = None) -> tuple[bytes, dict]:
     """Download an object (optionally one version) and check it against its recorded SHA-256.
 
@@ -130,8 +153,11 @@ def json_bytes(document) -> bytes:
     return json.dumps(document, indent=2, sort_keys=True, allow_nan=False).encode() + b"\n"
 
 
-def put_json(s3, bucket: str, key: str, document, metadata: dict[str, str] | None = None) -> dict:
-    return put_versioned(s3, bucket, key, json_bytes(document), metadata, "application/json")
+def put_json(s3, bucket: str, key: str, document, metadata: dict[str, str] | None = None, *,
+             new: bool = False) -> dict:
+    """Store a JSON document; new=True makes it write-once (put_new)."""
+    put = put_new if new else put_versioned
+    return put(s3, bucket, key, json_bytes(document), metadata, "application/json")
 
 
 def get_json(s3, bucket: str, key: str, version_id: str | None = None):

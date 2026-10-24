@@ -21,11 +21,13 @@ import pytest
 from botocore.exceptions import ClientError
 
 from tests.access_probes import (  # created by run_access_tests.sh, removed afterwards
+    CORRECTION_PROBE_PREFIX,
     PROBE_KEY,
     RUN_RECORD_PROBE_KEY,
     RUN_RECORD_PROBE_PREFIX,
 )
 from tools.run_record import RUNS_PREFIX
+from tools.storage import AlreadyExistsError, put_new
 
 STEP = os.environ.get("PIPELINE_STEP")
 pytestmark = pytest.mark.skipif(not STEP, reason="runs inside a pipeline step container only")
@@ -102,6 +104,22 @@ def test_write(s3, bucket):
         s3.put_object(Bucket=bucket, Key=key, Body=f"written by {STEP}\n".encode())
     else:
         assert_denied(s3.put_object, Bucket=bucket, Key=key, Body=b"must be denied")
+
+
+def test_write_once_is_enforced_by_the_server(s3):
+    # Conditional writes (If-None-Match): a second write to the same key is refused
+    # even for an identity that cannot read the key (the recorder, qa, release).
+    # Run records, registry facts and corrections rely on it.
+    if STEP == "recorder":
+        key, bucket = f"{RUN_RECORD_PROBE_PREFIX}write-once.json", "reports"
+    else:
+        writable = [b for b in BUCKETS if "w" in mode(b)]
+        if not writable:
+            pytest.skip(f"{STEP} writes no bucket")
+        key, bucket = f"_access-probe/write-once-{STEP}.txt", writable[0]
+    put_new(s3, bucket, key, b"first")
+    with pytest.raises(AlreadyExistsError):
+        put_new(s3, bucket, key, b"second")
 
 
 @pytest.mark.parametrize("bucket", BUCKETS)
@@ -185,6 +203,15 @@ def test_run_records_written_only_by_recorder(s3):
         s3.put_object(Bucket="reports", Key=key, Body=b"{}")
     else:
         assert_denied(s3.put_object, Bucket="reports", Key=key, Body=b"must be denied")
+
+
+# --- registry corrections ----------------------------------------------------------
+
+def test_only_setup_writes_approval_corrections(s3):
+    # A recorded approval is corrected by the operator (setup credentials), never by a
+    # pipeline identity: the registry may write models/* except correction keys.
+    key = f"{CORRECTION_PROBE_PREFIX}approval_correction.json"
+    assert_denied(s3.put_object, Bucket="models", Key=key, Body=b"{}")
 
 
 # --- blinding ------------------------------------------------------------------

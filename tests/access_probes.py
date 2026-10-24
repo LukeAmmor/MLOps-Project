@@ -5,8 +5,9 @@
 
 tests/run_access_tests.sh creates them before the access tests and removes them
 afterwards, with every version and delete marker, so versioned buckets only hold
-real lineage. Only keys under tools.storage.PROBE_PREFIX (and, in reports, under
-runs/_access-probe/, for the run-record tests) are ever deleted.
+real lineage. Only keys under tools.storage.PROBE_PREFIX (and under the probe
+folders of EXTRA_PROBE_PREFIXES, for the run-record and correction tests) are ever
+deleted.
 """
 import sys
 
@@ -18,10 +19,13 @@ PROBE_KEY = PROBE_PREFIX + "probe.txt"  # read by tests/test_access.py
 # Inside the run-record prefix of reports, which no step may read, write or list.
 RUN_RECORD_PROBE_PREFIX = RUNS_PREFIX + PROBE_PREFIX
 RUN_RECORD_PROBE_KEY = RUN_RECORD_PROBE_PREFIX + "probe.json"
+# Where a wrongly allowed approval-correction write by the registry would land.
+CORRECTION_PROBE_PREFIX = "candidates/" + PROBE_PREFIX
+EXTRA_PROBE_PREFIXES = {"reports": [RUN_RECORD_PROBE_PREFIX], "models": [CORRECTION_PROBE_PREFIX]}
 
 
 def probe_prefixes(bucket: str) -> list[str]:
-    return [PROBE_PREFIX] + ([RUN_RECORD_PROBE_PREFIX] if bucket == "reports" else [])
+    return [PROBE_PREFIX] + EXTRA_PROBE_PREFIXES.get(bucket, [])
 
 
 def create(s3) -> None:

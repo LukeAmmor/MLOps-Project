@@ -25,7 +25,9 @@ class MemoryS3:
         latest = self.versions[(Bucket, Key)][-1]
         return {"VersionId": latest["VersionId"], "Metadata": dict(latest["Metadata"])}
 
-    def put_object(self, Bucket, Key, Body, Metadata, ContentType=None):
+    def put_object(self, Bucket, Key, Body, Metadata, ContentType=None, IfNoneMatch=None):
+        if IfNoneMatch == "*" and (Bucket, Key) in self.versions:
+            raise ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")
         history = self.versions.setdefault((Bucket, Key), [])
         history.append({"VersionId": str(len(history) + 1), "Body": Body, "Metadata": dict(Metadata),
                         "ContentType": ContentType})

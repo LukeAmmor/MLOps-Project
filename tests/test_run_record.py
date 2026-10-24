@@ -128,3 +128,19 @@ def test_approval_record():
         rr.validate_approval(approval | {"decision": "promote"})
     with pytest.raises(rr.RunRecordError, match="approver"):
         rr.validate_approval(approval | {"approver": " "})
+
+
+def test_recorder_writes_each_record_once(monkeypatch):
+    from tests.fakes import MemoryS3
+    from tools import storage
+    from tools.storage import AlreadyExistsError
+
+    s3 = MemoryS3(readable=False)  # the recorder is write-only
+    monkeypatch.setattr(storage, "s3_client", lambda: s3)
+    record = awaiting()
+    stored = rr.write("record", record)
+    assert stored["key"] == rr.record_key(record["run_id"])
+    with pytest.raises(AlreadyExistsError):
+        rr.write("record", record)
+    with pytest.raises(rr.RunRecordError):
+        rr.write("record", record | {"outcome": None})

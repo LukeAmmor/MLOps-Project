@@ -5,7 +5,7 @@ import pytest
 
 from tests.fakes import MemoryS3, credit_table
 from tools import registry
-from tools.storage import IntegrityError, get_json
+from tools.storage import IntegrityError, get_json, put_json
 from tools.training import dump_model, predict_scores, train
 
 RUN_A = "classic-20261024T100000Z-aaaaaa"
@@ -131,3 +131,79 @@ def test_gate_decision_needs_a_candidate_and_a_qa_result(model_bytes):
     with pytest.raises(registry.RegistryError, match="not a QA gate result"):
         registry.record_gate_decision(s3, RUN_A, gate_result=gate(True) | {"stage": "data"},
                                       decision=decision(True), holdout={}, reports=[])
+
+
+def approved_with_record(s3, model_bytes, approver="Elmine Sidi Mohamed"):
+    candidate(s3, RUN_A, model_bytes)
+    result = registry.record_approval(s3, RUN_A, decision="approve", approver=approver, reason="baseline")
+    # The recorder's copy of the approval, next to the run record (written by run_record.write).
+    put_json(s3, "reports", f"runs/{RUN_A}/approval.json", {"run_id": RUN_A, "approver": approver}, new=True)
+    return result
+
+
+def correct(s3, **overrides):
+    kwargs = {"corrected_approver": "Amine Ammor", "corrected_by": "Amine Ammor", "reason": "wrong name recorded",
+              "written_by": "operator (setup credentials)"} | overrides
+    return registry.record_approver_correction(s3, RUN_A, **kwargs)
+
+
+def test_approver_correction_is_added_next_to_the_approval_and_applied_by_readers(model_bytes):
+    s3 = MemoryS3()
+    approved_with_record(s3, model_bytes)
+    refs = correct(s3)
+    assert [r["key"] for r in refs] == [f"candidates/{RUN_A}/approval_correction.json",
+                                        f"runs/{RUN_A}/approval_correction.json"]
+    correction, _ = get_json(s3, "models", refs[0]["key"])
+    assert correction["recorded_value"] == "Elmine Sidi Mohamed" and correction["corrected_value"] == "Amine Ammor"
+    assert {c["key"] for c in correction["corrects"]} == {f"candidates/{RUN_A}/approval.json",
+                                                          f"runs/{RUN_A}/approval.json", "production.json"}
+    assert get_json(s3, "reports", refs[1]["key"])[0] == correction
+    # Nothing recorded is rewritten ...
+    assert get_json(s3, "models", f"candidates/{RUN_A}/approval.json")[0]["approver"] == "Elmine Sidi Mohamed"
+    assert len(s3.versions[("models", "production.json")]) == 1
+    # ... but every reader uses the corrected name and keeps the recorded one.
+    approval = registry.read_approval(s3, RUN_A)
+    assert approval["approver"] == "Amine Ammor" and approval["recorded_approver"] == "Elmine Sidi Mohamed"
+    production = registry.get_production(s3)
+    assert production["approved_by"] == "Amine Ammor" and production["approved_by_recorded"] == "Elmine Sidi Mohamed"
+    assert registry.load_production(s3)[0]["approved_by"] == "Amine Ammor"
+    assert registry.status(s3, RUN_A) == "approved"
+
+
+def test_uncorrected_approvals_read_as_recorded(model_bytes):
+    s3 = MemoryS3()
+    approved_with_record(s3, model_bytes, approver="A. Person")
+    assert registry.read_approval(s3, RUN_A)["approver"] == "A. Person"
+    assert "approved_by_recorded" not in registry.get_production(s3)
+    assert registry.read_approval(s3, RUN_B) is None
+
+
+def test_corrections_are_written_once_and_must_change_something(model_bytes):
+    s3 = MemoryS3()
+    approved_with_record(s3, model_bytes)
+    with pytest.raises(registry.RegistryError, match="already"):
+        correct(s3, corrected_approver="Elmine Sidi Mohamed")
+    with pytest.raises(registry.RegistryError, match="needs"):
+        correct(s3, corrected_by=" ")
+    correct(s3)
+    with pytest.raises(registry.RegistryError, match="written once"):
+        correct(s3, corrected_approver="Someone Else")
+
+
+def test_a_correction_that_does_not_match_the_record_is_refused(model_bytes):
+    s3 = MemoryS3()
+    approved_with_record(s3, model_bytes)
+    correct(s3)
+    key = f"candidates/{RUN_A}/approval_correction.json"
+    forged, _ = get_json(s3, "models", key)
+    forged["recorded_value"] = "Not The Recorded Name"
+    put_json(s3, "models", key, forged)  # a new version, as a careless manual write would make
+    with pytest.raises(registry.RegistryError, match="does not match"):
+        registry.read_approval(s3, RUN_A)
+
+
+def test_corrections_need_setup_credentials(monkeypatch):
+    monkeypatch.setenv("PIPELINE_STEP", "registry")
+    monkeypatch.setattr("sys.argv", ["registry", "correct-approver", RUN_A, "--corrected", "x", "--corrected-by", "x",
+                                     "--reason", "x", "--written-by", "x"])
+    assert registry.main() == 2

@@ -77,6 +77,16 @@
       "Resource": [
         "arn:aws:s3:::reports/runs/*"
       ]
+    },
+    {
+      "Sid": "DenyApprovalCorrections",
+      "Effect": "Deny",
+      "Action": [
+        "s3:PutObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::models/candidates/*/approval_correction.json"
+      ]
     }
   ]
 }

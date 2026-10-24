@@ -3,7 +3,8 @@ and the agentic pipeline (same schema, same validation).
 
 One JSON document per run, written once by the recorder identity to
 reports/runs/<run_id>/run_record.json; a human approval later adds
-reports/runs/<run_id>/approval.json next to it. The recorder is write-only, and
+reports/runs/<run_id>/approval.json next to it. Both are write-once: the server
+refuses to replace them (conditional write). The recorder is write-only, and
 every step identity is denied reading, writing and listing reports/runs/
 (infra/iam/policies/), so neither pipeline's decision layer can see or alter
 the full record, including the gate rules it was judged by.
@@ -347,8 +348,9 @@ def write(kind: str, document: dict) -> dict:
         key = approval_key(validate_approval(document)["run_id"])
     else:
         raise RunRecordError(f"unknown document kind {kind!r}")
-    # The recorder is write-only: HeadObject is denied, so put_json always uploads.
-    stored = put_json(s3_client(), BUCKET, key, document, {"run-id": document["run_id"]})
+    # Write-once: the server refuses to replace an existing record (If-None-Match), even
+    # though the write-only recorder cannot see whether one exists.
+    stored = put_json(s3_client(), BUCKET, key, document, {"run-id": document["run_id"]}, new=True)
     return {"bucket": BUCKET, "key": key, "sha256": stored["sha256"]}
 
 
