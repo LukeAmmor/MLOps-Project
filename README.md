@@ -15,12 +15,12 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 ## Status
 
 - [x] Phase 1: core services (RustFS object storage, MLflow tracking), smoke tests, LLM tool-calling check
-- [ ] Phase 2: classic pipeline
+- [x] Phase 2: classic pipeline
   - [x] Block A: containerised runtime, per-step identities and least-privilege access
   - [x] Block B: datasets (canonical table, fixed holdout, v1/v2) and five fault scenarios, see [`experiments/scenarios.md`](experiments/scenarios.md)
   - [x] Block C: quality gate (`configs/quality_gate.yaml`, rules switchable, ablations in `configs/ablations/`), with the scenario mapping kept out of the pipeline image
   - [x] Block D: shared tools, classic pipeline, run records, baseline runs (results in [`experiments/scenarios.md`](experiments/scenarios.md#classic-pipeline-runs-block-d))
-  - [ ] Block E: tool-calling evaluation
+  - [x] Block E: tool-calling evaluation (five agent-like tools, single and multi turn, thinking on/off; results in [`experiments/toolcall_eval.md`](experiments/toolcall_eval.md))
 - [ ] Agents, Kubernetes canary release, CI/CD, interface
 
 ## Layout
@@ -34,7 +34,7 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 | `tools/` | Tools shared by both versions: `data`, `training`, `evaluation`, `quality_gate`, `registry`, `run_record`, `storage` |
 | `serving/` | FastAPI model API and its Dockerfile |
 | `ui/` | Streamlit interface |
-| `experiments/` | Dataset design (`datasets.yaml`), dataset preparation, fault generator, manifests, comparison runs. Not in the pipeline image; mounted only into `setup` and `unit-tests` |
+| `experiments/` | Dataset design (`datasets.yaml`), dataset preparation, fault generator, manifests, comparison runs, tool-calling evaluation (`toolcall_eval.py`, results in `toolcall_eval.md`). Not in the pipeline image; mounted only into `setup` and `unit-tests` |
 | `tests/` | Tests: unit tests for every tool and the classic pipeline, access/isolation, runtime compatibility, smoke tests |
 
 ## Running it
@@ -66,6 +66,13 @@ python3 -m pipeline_classic.approve <run_id> --decision approve|reject --approve
 # approval_correction.json next to the approval and its record; nothing recorded is rewritten
 docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup python -m tools.registry \
     correct-approver <run_id> --corrected "Name" --corrected-by "Name" --reason "..." --written-by "..."
+
+# Tool-calling evaluation of the local LLM (Block E): no credentials, experiments/ read-only,
+# JSON lines to stdout; then CSV and summary tables on the host (see experiments/toolcall_eval.md)
+docker run --rm -v "$PWD/experiments":/app/experiments:ro mlops-pipeline:local \
+    python -m experiments.toolcall_eval run --runs 3 --git-commit "$(git rev-parse HEAD)" \
+    > experiments/results/block_e/toolcall_eval_$(date -u +%Y%m%dT%H%M%SZ).jsonl
+python3 -m experiments.toolcall_eval summarize experiments/results/block_e/toolcall_eval_<stamp>.jsonl
 
 # Run one pipeline step container (same image, each with only its own credentials)
 docker compose --env-file .env -f infra/docker-compose.yml run --rm <data|training|qa|registry|release> <command>

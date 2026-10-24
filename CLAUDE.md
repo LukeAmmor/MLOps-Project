@@ -70,7 +70,7 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - Quality gate: configs/quality_gate.yaml. Every rule has an explicit enabled flag; unknown rules or parameters are rejected; each result records the config SHA-256.
 - group_distribution (SEX share vs reference) ships disabled. The biased-sample scenario is the intentional unanticipated-failure case. configs/ablations/group_distribution_on.yaml is the ablation with only that rule enabled.
 - Agent visibility (for the agents phase): agents never see the gate config or experiment metadata. They see evidence only (data profiles, metrics, fairness and drift reports, comparison with production). Gate results shown to agents list only rules that ran; disabled rules are omitted, not shown as skipped. The full record stays in the run record, which agents cannot read. Agents can raise concerns beyond the rules, which escalate to the human approver.
-- Tool-calling baseline for qwen3.5:9b: 10/10 valid calls, thinking on (3.7 s median) and off (0.9 s), one simple prompt only. Not yet conclusive.
+- Tool-calling baseline for qwen3.5:9b: 10/10 valid calls, thinking on (3.7 s median) and off (0.9 s), one simple prompt only. Not yet conclusive. Extended by Block E (experiments/toolcall_eval.md).
 - Agent visibility is enforced in the agents' tools, not in storage. The registry identity can read full QA gate results (skipped rules included) in reports/qa/; the agents' tools filter what an agent sees.
 - Robustness is gated: max_robustness_drop (largest holdout ROC AUC drop on a perturbed copy of the holdout) in the QA stage, threshold 0.02, enabled in the study gate and the ablation. Block D models drop 0.005 to 0.008 at worst.
 - Run records, approval records and registry facts are write-once on the server (If-None-Match: *, supported by RustFS 1.0.3, tested live), via tools.storage.put_new.
@@ -83,8 +83,9 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - Phase 2 Block B (datasets, holdout, fault scenarios): done
 - Phase 2 Block C (quality gate, ablation config): done
 - Phase 2 Block D (shared tools, classic pipeline, run records, baseline runs): done. Results in experiments/scenarios.md
+- Phase 2 Block E (extended tool-calling evaluation): done. Results in experiments/toolcall_eval.md. Pilot documented there and excluded from results. Recommended agent setting (not yet decided by the owner): thinking off, greedy (temperature 0), 144/144 steps correct and fully repeatable. Result CSVs stay out of git; raw JSON lines are committed.
 
-## Current task: Phase 2, Block E
+## Phase 2, Blocks D and E (done)
 
 Work block by block. After each block: commit, push, stop and summarize.
 
@@ -101,7 +102,7 @@ Work block by block. After each block: commit, push, stop and summarize.
 4. Unit tests for the tools.
 5. Run the pipeline on v1, v2 and every fault upload, with the default gate and with the ablation config. Report which stage stopped each run and why.
 
-### Block E: extended tool-calling evaluation
+### Block E: extended tool-calling evaluation (done)
 Before any agent is built, a rerunnable evaluation in experiments/:
 - 4 to 5 tools resembling what the agents will need (read a data profile, query metrics, compare two models, raise a concern, request approval)
 - single-turn and multi-turn conversations with tool results fed back
