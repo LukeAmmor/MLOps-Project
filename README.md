@@ -18,7 +18,8 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 - [ ] Phase 2: classic pipeline
   - [x] Block A: containerised runtime, per-step identities and least-privilege access
   - [x] Block B: datasets (canonical table, fixed holdout, v1/v2) and five fault scenarios, see [`experiments/scenarios.md`](experiments/scenarios.md)
-  - [ ] Block C: quality gate · Block D: tools and pipeline · Block E: tool-calling evaluation
+  - [x] Block C: quality gate (`configs/quality_gate.yaml`, rules switchable, ablations in `configs/ablations/`), with the scenario mapping kept out of the pipeline image
+  - [ ] Block D: tools and pipeline · Block E: tool-calling evaluation
 - [ ] Agents, Kubernetes canary release, CI/CD, interface
 
 ## Layout
@@ -26,13 +27,13 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 | Path | Content |
 |---|---|
 | `infra/` | Compose stack, MLflow and pipeline images, IAM policies, bootstrap jobs (later: Kubernetes manifests) |
-| `configs/` | Declarative settings, e.g. `quality_gate.yaml` |
+| `configs/` | Declarative settings: `quality_gate.yaml` (data and QA rules, each switchable), `ablations/` (gate copies with one switch flipped) |
 | `agents/` | Data, Training, QA and Release agents (agentic version) |
 | `pipeline_classic/` | Scripted version of the same pipeline |
 | `tools/` | Tools shared by both versions |
 | `serving/` | FastAPI model API and its Dockerfile |
 | `ui/` | Streamlit interface |
-| `experiments/` | Dataset design (`datasets.yaml`), dataset preparation, fault generator, manifests, comparison runs |
+| `experiments/` | Dataset design (`datasets.yaml`), dataset preparation, fault generator, manifests, comparison runs. Not in the pipeline image; mounted only into `setup` and `unit-tests` |
 | `tests/` | Tests: access/isolation, runtime compatibility, smoke tests |
 
 ## Running it
@@ -101,6 +102,9 @@ Python 3.13.17) and receives only its own credentials. Enforcement is technical,
   `tracking` (training, registry → MLflow).
 - **Setup credentials**: operator jobs (dataset preparation, fault injection, access-test probes) run in
   the `setup` service with the RustFS root keys. It is not a pipeline step.
+- **Blinding**: the upload-to-scenario mapping (`experiments/datasets.yaml`, manifests, `scenarios.md`)
+  is excluded from the image by `.dockerignore`; `setup` and `unit-tests` mount `experiments/` read-only.
+  No step container can read it (checked statically and inside each step).
 - **Study reference data** (`processed-data/reference/`: canonical table and fixed holdout): written by
   setup, readable only by QA. The `data` and `training` policies carry an explicit Deny on it, so
   training can never see the holdout and no step can change it.
@@ -116,6 +120,8 @@ Python 3.13.17) and receives only its own credentials. Enforcement is technical,
   bring Azure SDKs, the LLM gateway and other unpinned extras.
 - **Proxied artifacts** (`--serve-artifacts`): clients send artifacts to MLflow over HTTP; only the MLflow
   server holds storage keys for `mlflow-artifacts`. Training never holds keys that can write artifacts.
+- **Quality checks in plain pandas** (`tools/quality_gate.py`), not Great Expectations: each rule is a few
+  lines whose definition is exactly what the code computes. Great Expectations is not in the image.
 - **Python 3.13 in the pipeline image**: the newest version that every planned package declares support
   for (Evidently and LangGraph stop at 3.13; NumPy and SciPy need >= 3.12).
 - **Pinning**: images by tag and digest; Python packages as direct pins (`requirements.txt`) plus a full

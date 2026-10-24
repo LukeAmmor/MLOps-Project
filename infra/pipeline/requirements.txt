@@ -15,9 +15,8 @@ pandas==3.0.6
 xlrd==2.0.2            # legacy binary .xls reader for the raw UCI file
 pyyaml==6.0.3          # configs/quality_gate.yaml
 
-# ML, validation, QA
+# ML and QA (the data checks are plain pandas, see tools/quality_gate.py)
 scikit-learn==1.9.1
-great-expectations==1.24.0
 evidently==0.7.23
 fairlearn==0.15.0
 pytest==9.1.1

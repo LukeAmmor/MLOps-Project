@@ -1,0 +1,57 @@
+# Ablation of the study gate (configs/quality_gate.yaml): identical except that
+# stages.data.group_distribution is enabled. tests/test_quality_gate.py fails if
+# anything else differs, so change the study gate first, then mirror it here.
+# Load it with tools.quality_gate.load_gate(<path to this file>); every result
+# then carries this file's SHA-256 instead of the study gate's.
+
+target: default_next_month
+sensitive_feature: sex
+
+# Study population, measured on processed-data/reference/canonical.parquet.
+# The data step may not read that prefix, so the values it needs are fixed here;
+# tests/test_quality_gate.py checks it against experiments/manifests/datasets.json.
+reference:
+  positive_rate: 0.2212
+  sensitive_share: {1: 0.3963, 2: 0.6037}   # share of rows per sex code (1 = male, 2 = female)
+
+stages:
+  data:
+    required_schema:            # exact column set, integer columns, label and group codes
+      enabled: true
+      columns: [id, limit_bal, sex, education, marriage, age,
+                pay_1, pay_2, pay_3, pay_4, pay_5, pay_6,
+                bill_amt1, bill_amt2, bill_amt3, bill_amt4, bill_amt5, bill_amt6,
+                pay_amt1, pay_amt2, pay_amt3, pay_amt4, pay_amt5, pay_amt6,
+                default_next_month]
+      allowed_values:
+        default_next_month: [0, 1]
+        sex: [1, 2]
+    max_missing_ratio:          # share of missing cells, per column (worst column counts)
+      enabled: true
+      threshold: 0.01
+    max_duplicate_ratio:        # share of rows that repeat an earlier row exactly
+      enabled: true
+      threshold: 0.01
+    label_distribution:         # |positive rate - reference.positive_rate|, in rate points
+      enabled: true
+      max_abs_diff: 0.05
+    group_distribution:         # |share of each sensitive_feature group - reference.sensitive_share|
+      enabled: true             # the only difference from configs/quality_gate.yaml
+      max_abs_diff: 0.05
+
+  qa:                           # all metrics on the fixed holdout (processed-data/reference/)
+    min_roc_auc:
+      enabled: true
+      threshold: 0.70
+    max_auc_regression:         # production AUC - candidate AUC; passes if no production model
+      enabled: true
+      threshold: 0.01
+    max_fairness_gap:           # fairlearn metric across sensitive_feature groups
+      enabled: true
+      metric: equalized_odds_difference   # or demographic_parity_difference
+      decision_threshold: 0.5   # score >= this is a predicted default
+      threshold: 0.10
+    target_drift:               # Evidently ValueDrift on the label: training data vs canonical
+      enabled: true
+      method: jensenshannon     # drift when the distance reaches the threshold
+      threshold: 0.10

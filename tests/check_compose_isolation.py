@@ -1,5 +1,7 @@
 """Static check of infra/docker-compose.yml: every pipeline step container gets
-only its own credentials and only the networks it needs.
+only its own credentials and only the networks it needs, and no step mounts
+anything from the host (experiments/ holds the upload -> scenario mapping, which
+only setup and the unit tests may mount).
 
 Runs on the host (standard library only), reading the fully interpolated
 `docker compose config`. Secret values are compared in memory, never printed.
@@ -14,12 +16,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STEPS = ["data", "training", "qa", "registry", "release"]
 MLFLOW_STEPS = {"training", "registry"}
+EXPERIMENTS_MOUNTS = {"setup", "unit-tests"}  # services allowed to see experiments/datasets.yaml
 
 
 def main() -> int:
     config = json.loads(subprocess.run(
         ["docker", "compose", "--env-file", str(ROOT / ".env"), "-f", str(ROOT / "infra/docker-compose.yml"),
-         "--profile", "pipeline", "config", "--format", "json"],
+         "--profile", "pipeline", "--profile", "setup", "--profile", "test", "config", "--format", "json"],
         check=True, capture_output=True, text=True,
     ).stdout)
     services = config["services"]
@@ -51,6 +54,16 @@ def main() -> int:
         check(("tracking" in networks) == wants_mlflow, f"tracking network membership is wrong ({sorted(networks)})")
         check(networks <= {"storage", "tracking"}, f"unexpected networks {sorted(networks)}")
         check("backend" not in networks, "attached to the backend network")
+        check(not services[step].get("volumes"), "mounts host paths (blinding: steps must not see experiments/)")
+
+    for name, service in services.items():
+        for volume in service.get("volumes", []):
+            if not volume.get("source", "").rstrip("/").endswith("/experiments"):
+                continue
+            if name not in EXPERIMENTS_MOUNTS:
+                failures.append(f"{name}: mounts experiments/ (only {sorted(EXPERIMENTS_MOUNTS)} may)")
+            if not volume.get("read_only"):
+                failures.append(f"{name}: experiments/ is mounted writable")
 
     for secret, steps in secrets_seen.items():
         if len(steps) > 1:

@@ -5,7 +5,6 @@ aiohappyeyeballs==2.7.1
 aiohttp==3.14.5
 aiosignal==1.4.0
 alembic==1.20.1
-altair==6.3.0
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.15.1
@@ -46,7 +45,6 @@ google-auth==2.62.0
 graphene==3.4.3
 graphql-core==3.2.13
 graphql-relay==3.2.0
-great_expectations==1.24.0
 gunicorn==26.2.0
 h11==0.16.0
 httpcore==1.0.9
@@ -62,18 +60,14 @@ itsdangerous==2.2.0
 Jinja2==3.1.6
 jmespath==1.1.0
 joblib==1.6.0
-jsonschema==4.26.0
-jsonschema-specifications==2025.9.1
 kiwisolver==1.5.1
 litestar==2.25.0
 litestar-htmx==0.5.0
 Mako==1.4.3
 markdown-it-py==4.2.0
 MarkupSafe==3.0.4
-marshmallow==4.3.1
 matplotlib==3.11.2
 mdurl==0.1.2
-mistune==3.4.0
 mlflow==3.17.2
 mlflow-skinny==3.17.2
 mlflow-tracing==3.17.2
@@ -110,13 +104,10 @@ pytest==9.1.1
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.4
 PyYAML==6.0.3
-referencing==0.37.0
 regex==2026.9.29
 requests==2.34.2
 rich==15.0.0
 rich-click==1.9.9
-rpds-py==2026.9.1
-ruamel.yaml==0.19.1
 s3transfer==0.19.3
 scikit-learn==1.9.1
 scipy==1.18.1
@@ -136,7 +127,6 @@ typer==0.27.3
 typing-inspect==0.9.0
 typing-inspection==0.4.4
 typing_extensions==4.16.0
-tzlocal==5.4.5
 ujson==6.0.0
 urllib3==2.8.0
 uuid6==2025.0.1

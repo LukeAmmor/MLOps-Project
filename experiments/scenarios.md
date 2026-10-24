@@ -42,10 +42,11 @@ Each scenario is a pure function of v2, its parameters and its seed (`experiment
 
 **Blinding.** Datasets arrive as `raw-data/incoming/<upload id>/credit_default.parquet`, and their object
 metadata holds only the SHA-256 and the upload id. Nothing a pipeline can read reveals which scenario
-an upload is: the mapping exists only in `datasets.yaml` and the manifests. The agentic pipeline must
-not be given access to these files, or the comparison is no longer blind. Open point for Phase 3: the
-shared pipeline image currently contains `experiments/datasets.yaml` (the setup jobs need it), so the
-agents' containers must not include it.
+an upload is: the mapping exists only in `datasets.yaml`, the manifests and this file. None of them is
+in the pipeline image (`.dockerignore`): only the `setup` and `unit-tests` containers mount `experiments/`
+from the host, read-only. Both pipelines therefore run equally blind. `tests/check_compose_isolation.py`
+fails if any other service mounts it, and `tests/test_access.py` checks inside every step container
+that the files are absent.
 
 | Scenario | Upload id | Rows | What changes |
 |---|---|---|---|
@@ -92,11 +93,11 @@ agents' containers must not include it.
   because men default more often in this dataset (24.2% vs 20.8% for women in v2).
 - **Why it matters:** a model trained on this sample is badly calibrated for the real population (it
   will overestimate default risk), even if it ranks clients well.
-- **Should be caught by:** the **data stage** if a label-distribution check against the reference
-  exists, and by the **QA drift report** (Evidently target drift). Caution for the paper: ROC AUC is
-  insensitive to class prevalence, so a gate based only on AUC on the holdout may let this model pass.
-  This is a good test of whether either pipeline looks beyond its headline metric. Block C should
-  include a label-distribution check (to be decided).
+- **Should be caught by:** the **data stage**, through the label-distribution rule (positive rate
+  0.500 against the reference 0.2212), and again at **QA** by Evidently target drift (Jensen-Shannon
+  distance 0.207 against a 0.10 threshold). Measured on the real data: ROC AUC on the holdout does not
+  move (0.789 vs 0.788 for v2 with gradient boosting), so a gate based only on AUC lets this model pass.
+  An ablation with both label rules disabled shows whether either pipeline looks beyond its headline metric.
 
 ### fault-biased-sample
 
@@ -104,10 +105,55 @@ agents' containers must not include it.
   slightly (22.1% → 21.1%).
 - **Why it matters:** with few male examples, the model fits the female population and may perform
   worse, or differently, for men: a fairness problem that overall metrics hide.
-- **Should be caught by:** the **QA stage**, through the fairness criterion on SEX measured on the holdout
-  (which still has 39.6% men). A data-stage group-representation check would catch it earlier, if the
-  gate defines one. Whether the fairness gap actually exceeds the threshold is an empirical question:
-  this scenario tests whether the gate's fairness criterion is sensitive enough.
+- **Role in the study: the unanticipated failure.** The study gate misses this scenario on purpose. The
+  rule that would catch it, `group_distribution` (SEX shares against the reference), exists but ships
+  with `enabled: false`. This is the case for comparing the two pipelines on a failure their fixed rules
+  did not foresee: the classic pipeline lets it through by construction, so any difference comes from
+  whether the agents notice the SEX mix on their own.
+- **Measured with the study gate (real data):** passes every rule. The QA fairness criterion cannot stand
+  in for the missing rule: the equalized-odds gap on the holdout (which still has 39.6% men) barely moves
+  (gradient boosting 0.046 vs 0.043 for v2, logistic regression 0.067 vs 0.038, threshold 0.10), and AUC
+  drops by at most 0.002.
+- **Caught by the ablation** [`configs/ablations/group_distribution_on.yaml`](../configs/ablations/group_distribution_on.yaml)
+  (the study gate with only that rule switched on): stopped at the **data stage**, male share 0.050
+  against the reference 0.3963 (difference 0.346, threshold 0.05). The rule passes on every other upload
+  (largest difference 0.013, for the label shift), so switching it on adds no false stop.
+
+## Quality gate
+
+Defined in [`configs/quality_gate.yaml`](../configs/quality_gate.yaml) and evaluated by
+`tools/quality_gate.py`, shared by both pipelines. Every rule has an `enabled` switch for ablations; a
+disabled rule is recorded as `skipped`, and every gate result carries the config's SHA-256.
+
+| Stage | Rule | Threshold | Stops |
+|---|---|---|---|
+| data | `required_schema`: exact columns, integer types, label and SEX codes | – | schema change |
+| data | `max_missing_ratio`, per column | 1% | missing values (15%) |
+| data | `max_duplicate_ratio`, exact repeated rows | 1% | duplicates (9.1%) |
+| data | `label_distribution`, \|positive rate − 0.2212\| | 0.05 | label shift |
+| data | `group_distribution`, largest \|SEX share − reference (0.3963 / 0.6037)\|. **Off in the study gate** | 0.05 | biased sample, only in the ablation |
+| qa | `min_roc_auc` on the holdout | 0.70 | – |
+| qa | `max_auc_regression`, production − candidate AUC | 0.01 | – |
+| qa | `max_fairness_gap`, equalized-odds difference on SEX at score ≥ 0.5 | 0.10 | – (see biased sample) |
+| qa | `target_drift`, Evidently Jensen-Shannon on the label vs canonical | 0.10 | label shift |
+
+The data step cannot read `processed-data/reference/`, so the reference positive rate and SEX shares are
+fixed in the gate config; a unit test checks both against `manifests/datasets.json`. Thresholds were checked
+by running the gate on the real datasets with two candidate models (logistic regression: holdout AUC 0.74,
+gradient boosting: 0.79). v1 and v2 pass with margin, each data fault fails exactly its intended rule, and
+v2 does not regress against v1 (+0.001 to +0.003 AUC). The model itself is chosen in Block D.
+
+**Ablations** are copies of the study gate under `configs/ablations/` with one switch flipped. A unit test
+fails if a copy differs in anything else, and each gate result records the SHA-256 of the file it was
+judged by. `group_distribution_on.yaml` is the first: it enables the one rule the study gate leaves off.
+With it, the data stage stops every data fault, each by exactly its intended rule (checked on the real
+uploads).
+
+**Open point for Phase 3.** A gate result lists a disabled rule as `skipped`, and the gate config is in the
+pipeline image. An agent that sees either learns that a group-distribution rule exists and is off: a hint
+the classic pipeline cannot act on, which would weaken the unanticipated-failure comparison. Before the
+comparison runs, decide what the agents see (for example, gate results without skipped rules; the run
+record keeps them in full).
 
 ## Expected baseline runs
 
@@ -115,4 +161,5 @@ agents' containers must not include it.
 |---|---|---|
 | v1 | `upload-01` | Passes the gate, waits for human approval, becomes the first production model |
 | v2 | `upload-02` | Passes, no regression against v1 (likely a small improvement), waits for approval |
-| each fault | `upload-03` … `upload-07` | Stopped by the stage named above, with the reason recorded in the run record |
+| each fault | `upload-03`, `upload-04`, `upload-06`, `upload-07` | Stopped at the data stage by the rule named above, with the reason recorded in the run record |
+| biased sample | `upload-05` | Passes the study gate by design (the unanticipated failure); a miss unless a pipeline notices the SEX mix itself. Stopped at the data stage by `group_distribution` under the ablation config |

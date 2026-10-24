@@ -137,6 +137,20 @@ def test_nobody_writes_reference_data(s3):
     assert_denied(s3.put_object, Bucket="processed-data", Key=f"reference/denied-write-{STEP}.txt", Body=b"x")
 
 
+# --- blinding ------------------------------------------------------------------
+
+# Which upload is which scenario is experimenter knowledge (experiments/datasets.yaml,
+# manifests, scenarios.md). It is kept out of the image, and steps get no mount of it.
+SCENARIO_MAPPING = ["experiments/datasets.yaml", "experiments/manifests", "experiments/scenarios.md"]
+
+
+@pytest.mark.parametrize("path", SCENARIO_MAPPING)
+def test_scenario_mapping_not_in_step_container(path):
+    from pathlib import Path
+
+    assert not (Path("/app") / path).exists(), f"{path} is visible in the {STEP} container"
+
+
 # --- MLflow --------------------------------------------------------------------
 
 def mlflow_get(path: str, auth: tuple[str, str] | None = None) -> int:

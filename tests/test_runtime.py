@@ -28,22 +28,6 @@ def test_python_version():
     assert sys.version_info[:2] == (3, 13)
 
 
-def test_great_expectations(frames):
-    import great_expectations as gx
-
-    ref, _ = frames
-    context = gx.get_context(mode="ephemeral")
-    batch = (
-        context.data_sources.add_pandas("runtime")
-        .add_dataframe_asset("frame")
-        .add_batch_definition_whole_dataframe("whole")
-        .get_batch(batch_parameters={"dataframe": ref})
-    )
-    ok = batch.validate(gx.expectations.ExpectColumnValuesToNotBeNull(column="AGE"))
-    bad = batch.validate(gx.expectations.ExpectColumnValuesToBeBetween(column="AGE", min_value=30, max_value=40))
-    assert ok.success and not bad.success
-
-
 def test_evidently_drift_report_html(frames):
     from evidently import Report
     from evidently.presets import DataDriftPreset
