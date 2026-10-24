@@ -24,6 +24,8 @@ USERS = {
 EXPERIMENT_GRANTS = {
     # Target of tests/test_access.py: training may write, registry may only read.
     "access-tests": {"training": "EDIT"},
+    # Training runs of both pipelines (tools/training.py); registry reads them.
+    "credit-default": {"training": "EDIT"},
 }
 
 

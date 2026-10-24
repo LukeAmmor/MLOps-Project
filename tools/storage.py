@@ -11,8 +11,10 @@ access-test probe objects can never be mistaken for data.
 
 Versioning: every stored dataset or model carries its SHA-256 as object
 metadata (put_versioned) and is checked against it on read (get_verified).
+put_json / get_json do the same for JSON documents (metadata, reports).
 """
 import hashlib
+import json
 import os
 
 import boto3
@@ -116,3 +118,23 @@ def get_verified(s3, bucket: str, key: str, version_id: str | None = None) -> tu
     if actual != expected:
         raise IntegrityError(f"s3://{bucket}/{key}: sha256 {actual} != recorded {expected}")
     return data, {"version_id": obj.get("VersionId"), "sha256": actual, "metadata": obj["Metadata"]}
+
+
+def exists(s3, bucket: str, key: str) -> bool:
+    """True if the object exists and this identity may read it."""
+    return _head_or_none(s3, bucket, key) is not None
+
+
+def json_bytes(document) -> bytes:
+    """Canonical JSON (sorted keys, strict: NaN is refused), so equal documents hash equally."""
+    return json.dumps(document, indent=2, sort_keys=True, allow_nan=False).encode() + b"\n"
+
+
+def put_json(s3, bucket: str, key: str, document, metadata: dict[str, str] | None = None) -> dict:
+    return put_versioned(s3, bucket, key, json_bytes(document), metadata, "application/json")
+
+
+def get_json(s3, bucket: str, key: str, version_id: str | None = None):
+    """(document, info), checked against the recorded SHA-256 like get_verified."""
+    data, info = get_verified(s3, bucket, key, version_id)
+    return json.loads(data), info

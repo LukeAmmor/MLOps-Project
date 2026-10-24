@@ -1,12 +1,11 @@
 """Unit tests for tools/storage.py (no network), and the rule that pipeline code
 lists buckets only through its helpers."""
 import ast
-import io
 from pathlib import Path
 
 import pytest
-from botocore.exceptions import ClientError
 
+from tests.fakes import MemoryS3
 from tools.storage import (
     PROBE_PREFIX,
     IntegrityError,
@@ -59,32 +58,6 @@ def test_iter_object_versions_skips_probes_and_delete_markers():
         "DeleteMarkers": [{"Key": "models/old.json", "VersionId": "3"}],
     }]})
     assert [(v["Key"], v["VersionId"]) for v in iter_object_versions(s3, "models")] == [("models/m.json", "2")]
-
-
-class MemoryS3:
-    """In-memory versioned bucket store with the calls put_versioned/get_verified use."""
-
-    def __init__(self, readable: bool = True):
-        self.versions: dict[tuple[str, str], list[dict]] = {}
-        self.readable = readable  # False = write-only identity (HeadObject denied)
-
-    def head_object(self, Bucket, Key):
-        if not self.readable:
-            raise ClientError({"Error": {"Code": "403"}}, "HeadObject")
-        if (Bucket, Key) not in self.versions:
-            raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
-        latest = self.versions[(Bucket, Key)][-1]
-        return {"VersionId": latest["VersionId"], "Metadata": dict(latest["Metadata"])}
-
-    def put_object(self, Bucket, Key, Body, Metadata, ContentType=None):
-        history = self.versions.setdefault((Bucket, Key), [])
-        history.append({"VersionId": str(len(history) + 1), "Body": Body, "Metadata": dict(Metadata)})
-        return {"VersionId": history[-1]["VersionId"]}
-
-    def get_object(self, Bucket, Key, VersionId=None):
-        history = self.versions[(Bucket, Key)]
-        v = next(v for v in history if v["VersionId"] == VersionId) if VersionId else history[-1]
-        return {"Body": io.BytesIO(v["Body"]), "Metadata": dict(v["Metadata"]), "VersionId": v["VersionId"]}
 
 
 def test_put_versioned_skips_identical_content_and_versions_changes():

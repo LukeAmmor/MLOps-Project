@@ -19,4 +19,5 @@ pyyaml==6.0.3          # configs/quality_gate.yaml
 scikit-learn==1.9.1
 evidently==0.7.23
 fairlearn==0.15.0
+skops==0.16.0          # safe model files (tools/training.py); already locked as an MLflow dependency
 pytest==9.1.1
