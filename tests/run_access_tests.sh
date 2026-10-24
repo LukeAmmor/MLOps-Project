@@ -4,8 +4,8 @@
 #   tests/run_access_tests.sh
 # 1. static check of the compose file (credentials and networks per step)
 # 2. probe objects created with setup credentials
-# 3. tests/test_access.py and tests/test_runtime.py inside every step container,
-#    each with only that step's credentials
+# 3. tests/test_access.py and tests/test_runtime.py inside every step container
+#    and the recorder, each with only its own credentials
 # 4. probe objects removed with all their versions, even if a test failed
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -26,7 +26,7 @@ trap 'cleanup_probes; exit 1' INT TERM
 echo "== probe setup"
 "${PROBES[@]}" create || status=1
 
-for step in data training qa registry release; do
+for step in data training qa registry release recorder; do
   echo "== $step"
   if ! "${COMPOSE[@]}" run --rm --no-deps -T "$step" pytest -q -rN tests/test_access.py tests/test_runtime.py; then
     status=1

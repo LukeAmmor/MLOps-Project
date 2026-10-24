@@ -97,6 +97,7 @@ services:
       PIPELINE_QA_SECRET_KEY: ${QA_S3_SECRET_KEY:?QA_S3_SECRET_KEY missing, run infra/init_env.py}
       PIPELINE_REGISTRY_SECRET_KEY: ${REGISTRY_S3_SECRET_KEY:?REGISTRY_S3_SECRET_KEY missing, run infra/init_env.py}
       PIPELINE_RELEASE_SECRET_KEY: ${RELEASE_S3_SECRET_KEY:?RELEASE_S3_SECRET_KEY missing, run infra/init_env.py}
+      PIPELINE_RECORDER_SECRET_KEY: ${RECORDER_S3_SECRET_KEY:?RECORDER_S3_SECRET_KEY missing, run infra/init_env.py}
       MLFLOW_SERVER_SECRET_KEY: ${MLFLOW_SERVER_S3_SECRET_KEY:?MLFLOW_SERVER_S3_SECRET_KEY missing, run infra/init_env.py}
     volumes:
       - ./iam:/iam:ro
@@ -226,6 +227,19 @@ services:
       PIPELINE_STEP: release
       S3_ACCESS_KEY: pipeline-release
       S3_SECRET_KEY: ${RELEASE_S3_SECRET_KEY:?RELEASE_S3_SECRET_KEY missing, run infra/init_env.py}
+
+  # Writes run records (tools/run_record.py) to reports/runs/ and nothing else:
+  # write-only, so it cannot read a record back either. Not a pipeline step; the
+  # orchestrator hands it the finished record on stdin. Every step identity is
+  # explicitly denied reading and writing reports/runs/.
+  recorder:
+    <<: *step
+    environment:
+      S3_ENDPOINT_URL: http://rustfs:9000
+      AWS_DEFAULT_REGION: us-east-1
+      PIPELINE_STEP: recorder  # selects its expectations in tests/test_access.py
+      S3_ACCESS_KEY: pipeline-recorder
+      S3_SECRET_KEY: ${RECORDER_S3_SECRET_KEY:?RECORDER_S3_SECRET_KEY missing, run infra/init_env.py}
 
   # --- operator jobs (pipeline image, not pipeline steps) ------------------------
 

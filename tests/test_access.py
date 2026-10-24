@@ -5,10 +5,11 @@ can and cannot do against the live RustFS and MLflow servers:
 
     docker compose --env-file .env -f infra/docker-compose.yml run --rm <step> pytest tests/test_access.py
 
-tests/run_access_tests.sh runs it for every step. EXPECTED below is the
-specification (Phase 2 brief, plus the approved registry step); the policies in
-infra/iam/policies/ and the MLflow grants in infra/scripts/init_mlflow_users.py
-implement it. Skipped outside a step container.
+tests/run_access_tests.sh runs it for every step, and for the recorder (the
+write-only identity that stores run records; not a step, same harness). EXPECTED
+below is the specification (Phase 2 brief, plus the approved registry step and
+recorder); the policies in infra/iam/policies/ and the MLflow grants in
+infra/scripts/init_mlflow_users.py implement it. Skipped outside those containers.
 """
 import base64
 import json
@@ -19,7 +20,12 @@ import urllib.request
 import pytest
 from botocore.exceptions import ClientError
 
-from tests.access_probes import PROBE_KEY  # created by run_access_tests.sh, removed afterwards
+from tests.access_probes import (  # created by run_access_tests.sh, removed afterwards
+    PROBE_KEY,
+    RUN_RECORD_PROBE_KEY,
+    RUN_RECORD_PROBE_PREFIX,
+)
+from tools.run_record import RUNS_PREFIX
 
 STEP = os.environ.get("PIPELINE_STEP")
 pytestmark = pytest.mark.skipif(not STEP, reason="runs inside a pipeline step container only")
@@ -32,7 +38,12 @@ EXPECTED = {
     "qa": {"processed-data": "r", "models": "r", "reports": "w"},
     "registry": {"reports": "r", "models": "rw"},
     "release": {"models": "r", "reports": "w"},
+    "recorder": {},  # only reports/runs/, write-only: see the run-record tests below
 }
+# Listing restricted to one prefix (policy condition on s3:prefix). The registry
+# reads QA reports by exact key and may list only qa/, never the bucket root or
+# runs/: a Deny on runs/ alone would still let "" or "r" reveal run-record keys.
+LIST_PREFIX = {("registry", "reports"): "qa/"}
 # MLflow access per step. Absent = not on MLflow's network and no MLflow user.
 MLFLOW_ACCESS = {"training": "write", "registry": "read"}
 
@@ -72,7 +83,12 @@ def test_step_holds_only_its_own_storage_identity():
 def test_read(s3, bucket):
     if "r" in mode(bucket):
         assert s3.get_object(Bucket=bucket, Key=PROBE_KEY)["Body"].read()
-        s3.list_objects_v2(Bucket=bucket, MaxKeys=1)
+        allowed = LIST_PREFIX.get((STEP, bucket))
+        if allowed is None:
+            s3.list_objects_v2(Bucket=bucket, MaxKeys=1)
+        else:
+            s3.list_objects_v2(Bucket=bucket, Prefix=allowed, MaxKeys=1)
+            assert_denied(s3.list_objects_v2, Bucket=bucket, MaxKeys=1)
     else:
         assert_denied(s3.get_object, Bucket=bucket, Key=PROBE_KEY)
         assert_denied(s3.list_objects_v2, Bucket=bucket, MaxKeys=1)
@@ -95,10 +111,16 @@ def test_no_delete_anywhere(s3, bucket):
 
 
 def test_bucket_listing_shows_only_readable_buckets(s3):
-    # RustFS (like MinIO) filters ListBuckets to the buckets the identity may list,
-    # instead of denying it: no other bucket name is disclosed.
+    # RustFS (like MinIO) filters ListBuckets to the buckets the identity may list
+    # without a condition, instead of denying it: no other bucket name is disclosed
+    # (registry: reports, listable only under qa/, is not shown). An identity that
+    # may list no bucket at all (the recorder) is denied outright.
+    expected = {b for b in BUCKETS if "r" in mode(b) and (STEP, b) not in LIST_PREFIX}
+    if not expected:
+        assert_denied(s3.list_buckets)
+        return
     listed = {b["Name"] for b in s3.list_buckets()["Buckets"]}
-    assert listed == {b for b in BUCKETS if "r" in mode(b)}
+    assert listed == expected
 
 
 def test_no_bucket_administration(s3):
@@ -135,6 +157,34 @@ def test_reference_data_readable_only_by_qa(s3):
 def test_nobody_writes_reference_data(s3):
     # A wrongly allowed write would land on this throwaway key, never on the holdout.
     assert_denied(s3.put_object, Bucket="processed-data", Key=f"reference/denied-write-{STEP}.txt", Body=b"x")
+
+
+# --- run records ---------------------------------------------------------------
+
+# reports/runs/ holds the run records (tools/run_record.py). Only the recorder writes
+# there, and no identity can read or list it, the recorder included: no step (and no
+# agent running in a step, later) can see or alter the full record of a run. Every
+# step policy carries an explicit Deny on the prefix, so a broader grant elsewhere
+# (qa and release write reports/*, registry reads it) cannot reopen it.
+RUN_RECORD_WRITERS = {"recorder"}
+
+
+def test_run_records_cannot_be_read(s3):
+    assert_denied(s3.get_object, Bucket="reports", Key=RUN_RECORD_PROBE_KEY)
+
+
+@pytest.mark.parametrize("prefix", ["", "r", RUNS_PREFIX, RUN_RECORD_PROBE_PREFIX])
+def test_run_records_cannot_be_listed(s3, prefix):
+    assert_denied(s3.list_objects_v2, Bucket="reports", Prefix=prefix)
+    assert_denied(s3.list_object_versions, Bucket="reports", Prefix=prefix)
+
+
+def test_run_records_written_only_by_recorder(s3):
+    key = f"{RUN_RECORD_PROBE_PREFIX}written-by-{STEP}.json"
+    if STEP in RUN_RECORD_WRITERS:
+        s3.put_object(Bucket="reports", Key=key, Body=b"{}")
+    else:
+        assert_denied(s3.put_object, Bucket="reports", Key=key, Body=b"must be denied")
 
 
 # --- blinding ------------------------------------------------------------------
@@ -198,6 +248,8 @@ def test_mlflow_access():
 # --- Ollama --------------------------------------------------------------------
 
 def test_ollama_reachable():
+    if STEP == "recorder":
+        pytest.skip("the recorder never calls the LLM and gets no OLLAMA_URL")
     # Phase 1 decision: pipeline code reaches Ollama from containers only.
     with urllib.request.urlopen(os.environ["OLLAMA_URL"] + "/api/version", timeout=5) as r:
         assert json.load(r)["version"]

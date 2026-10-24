@@ -1,5 +1,5 @@
-"""Static check of infra/docker-compose.yml: every pipeline step container gets
-only its own credentials and only the networks it needs, and no step mounts
+"""Static check of infra/docker-compose.yml: every pipeline step container (and the
+recorder) gets only its own credentials and only the networks it needs, and none mounts
 anything from the host (experiments/ holds the upload -> scenario mapping, which
 only setup and the unit tests may mount).
 
@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 STEPS = ["data", "training", "qa", "registry", "release"]
+IDENTITIES = STEPS + ["recorder"]  # the recorder writes run records; same isolation rules
 MLFLOW_STEPS = {"training", "registry"}
 EXPERIMENTS_MOUNTS = {"setup", "unit-tests"}  # services allowed to see experiments/datasets.yaml
 
@@ -31,7 +32,7 @@ def main() -> int:
     mlflow_s3 = services["mlflow"]["environment"]["AWS_SECRET_ACCESS_KEY"]
 
     failures, secrets_seen = [], {}
-    for step in STEPS:
+    for step in IDENTITIES:
         env = services[step].get("environment", {})
         networks = set(services[step].get("networks", {}))
 
@@ -71,7 +72,8 @@ def main() -> int:
 
     for line in failures:
         print(f"FAIL  {line}")
-    print(f"compose isolation: {'OK' if not failures else f'{len(failures)} problem(s)'} for {len(STEPS)} steps")
+    print(f"compose isolation: {'OK' if not failures else f'{len(failures)} problem(s)'} "
+          f"for {len(STEPS)} steps and the recorder")
     return 1 if failures else 0
 
 

@@ -5,28 +5,40 @@
 
 tests/run_access_tests.sh creates them before the access tests and removes them
 afterwards, with every version and delete marker, so versioned buckets only hold
-real lineage. Only keys under tools.storage.PROBE_PREFIX are ever deleted.
+real lineage. Only keys under tools.storage.PROBE_PREFIX (and, in reports, under
+runs/_access-probe/, for the run-record tests) are ever deleted.
 """
 import sys
 
-from tools.storage import PROBE_PREFIX, is_probe_key, s3_client
+from tools.run_record import RUNS_PREFIX
+from tools.storage import PROBE_PREFIX, s3_client
 
 BUCKETS = ["raw-data", "processed-data", "models", "reports", "mlflow-artifacts"]
 PROBE_KEY = PROBE_PREFIX + "probe.txt"  # read by tests/test_access.py
+# Inside the run-record prefix of reports, which no step may read, write or list.
+RUN_RECORD_PROBE_PREFIX = RUNS_PREFIX + PROBE_PREFIX
+RUN_RECORD_PROBE_KEY = RUN_RECORD_PROBE_PREFIX + "probe.json"
+
+
+def probe_prefixes(bucket: str) -> list[str]:
+    return [PROBE_PREFIX] + ([RUN_RECORD_PROBE_PREFIX] if bucket == "reports" else [])
 
 
 def create(s3) -> None:
     for bucket in BUCKETS:
         s3.put_object(Bucket=bucket, Key=PROBE_KEY, Body=b"access probe, see tests/test_access.py\n")
         print(f"{bucket:<18} probe created")
+    s3.put_object(Bucket="reports", Key=RUN_RECORD_PROBE_KEY, Body=b'{"probe": "see tests/test_access.py"}\n')
+    print(f"{'reports':<18} run-record probe created")
 
 
 def probe_versions(s3, bucket: str) -> list[dict]:
-    """Every version and delete marker under the probe prefix."""
+    """Every version and delete marker under the bucket's probe prefixes."""
     found = []
-    for page in s3.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=PROBE_PREFIX):
-        for item in page.get("Versions", []) + page.get("DeleteMarkers", []):
-            found.append({"Key": item["Key"], "VersionId": item["VersionId"]})
+    for prefix in probe_prefixes(bucket):
+        for page in s3.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix):
+            for item in page.get("Versions", []) + page.get("DeleteMarkers", []):
+                found.append({"Key": item["Key"], "VersionId": item["VersionId"]})
     return found
 
 
@@ -35,7 +47,8 @@ def cleanup(s3) -> bool:
     for bucket in BUCKETS:
         found = probe_versions(s3, bucket)
         # Defence in depth: never delete anything outside the probe prefix.
-        assert all(is_probe_key(v["Key"]) for v in found), "refusing to delete outside the probe prefix"
+        prefixes = tuple(probe_prefixes(bucket))
+        assert all(v["Key"].startswith(prefixes) for v in found), "refusing to delete outside the probe prefixes"
         for start in range(0, len(found), 1000):  # DeleteObjects takes at most 1000 keys
             resp = s3.delete_objects(Bucket=bucket, Delete={"Objects": found[start:start + 1000], "Quiet": True})
             for err in resp.get("Errors", []):
