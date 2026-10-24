@@ -33,5 +33,13 @@ COPY configs/ configs/
 COPY experiments/ experiments/
 COPY tests/ tests/
 
+# Commit the code was built from, set by pipeline_classic/run.py
+# (docker compose build --build-arg GIT_COMMIT=...); .git is not in the build
+# context. Last, so a new commit only rebuilds this layer and the code above.
+# GIT_PYTHON_REFRESH silences MLflow's search for a git binary (there is none).
+ARG GIT_COMMIT=unknown
+ENV PIPELINE_GIT_COMMIT=${GIT_COMMIT} \
+    GIT_PYTHON_REFRESH=quiet
+
 USER pipeline
 CMD ["python", "--version"]

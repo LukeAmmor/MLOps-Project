@@ -19,7 +19,8 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
   - [x] Block A: containerised runtime, per-step identities and least-privilege access
   - [x] Block B: datasets (canonical table, fixed holdout, v1/v2) and five fault scenarios, see [`experiments/scenarios.md`](experiments/scenarios.md)
   - [x] Block C: quality gate (`configs/quality_gate.yaml`, rules switchable, ablations in `configs/ablations/`), with the scenario mapping kept out of the pipeline image
-  - [ ] Block D: tools and pipeline · Block E: tool-calling evaluation
+  - [x] Block D: shared tools, classic pipeline, run records, baseline runs (results in [`experiments/scenarios.md`](experiments/scenarios.md#classic-pipeline-runs-block-d))
+  - [ ] Block E: tool-calling evaluation
 - [ ] Agents, Kubernetes canary release, CI/CD, interface
 
 ## Layout
@@ -29,12 +30,12 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 | `infra/` | Compose stack, MLflow and pipeline images, IAM policies, bootstrap jobs (later: Kubernetes manifests) |
 | `configs/` | Declarative settings: `quality_gate.yaml` (data and QA rules, each switchable), `ablations/` (gate copies with one switch flipped) |
 | `agents/` | Data, Training, QA and Release agents (agentic version) |
-| `pipeline_classic/` | Scripted version of the same pipeline |
-| `tools/` | Tools shared by both versions |
+| `pipeline_classic/` | Scripted version: `rules.py` (the fixed decision rules), `steps.py` (stages run in the step containers), `run.py` (host orchestrator), `approve.py` (human approval) |
+| `tools/` | Tools shared by both versions: `data`, `training`, `evaluation`, `quality_gate`, `registry`, `run_record`, `storage` |
 | `serving/` | FastAPI model API and its Dockerfile |
 | `ui/` | Streamlit interface |
 | `experiments/` | Dataset design (`datasets.yaml`), dataset preparation, fault generator, manifests, comparison runs. Not in the pipeline image; mounted only into `setup` and `unit-tests` |
-| `tests/` | Tests: access/isolation, runtime compatibility, smoke tests |
+| `tests/` | Tests: unit tests for every tool and the classic pipeline, access/isolation, runtime compatibility, smoke tests |
 
 ## Running it
 
@@ -53,6 +54,13 @@ docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup \
     python -m experiments.prepare_datasets > experiments/manifests/datasets.json
 docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup \
     python -m experiments.fault_generator > experiments/manifests/scenarios.json
+
+# Run the classic pipeline on one upload (rebuilds the image from the current commit first).
+# Ends awaiting approval (exit 0), stopped by a gate rule (exit 2) or failed (exit 1).
+python3 -m pipeline_classic.run --upload upload-01 [--gate configs/ablations/group_distribution_on.yaml] [--out DIR]
+
+# Human approval of a run awaiting it: the only way into production
+python3 -m pipeline_classic.approve <run_id> --decision approve|reject --approver "Full Name" --reason "..."
 
 # Run one pipeline step container (same image, each with only its own credentials)
 docker compose --env-file .env -f infra/docker-compose.yml run --rm <data|training|qa|registry|release> <command>
@@ -87,8 +95,9 @@ Python 3.13.17) and receives only its own credentials. Enforcement is technical,
 | `data` | read/write | read/write | – | – | – |
 | `training` | – | read | – | – | write (own runs) |
 | `qa` | – | read | read | write | – |
-| `registry` | – | – | read/write | read | read |
+| `registry` | – | – | read/write | read (list `qa/` only) | read |
 | `release` | – | – | read | write | – |
+| `recorder` | – | – | – | write `runs/` only | – |
 | `mlflow-server` | – | – | – | – | owns `mlflow-artifacts` |
 
 - **Storage**: one RustFS user per identity with one policy (`infra/iam/policies/*.json`), applied by the
@@ -105,6 +114,13 @@ Python 3.13.17) and receives only its own credentials. Enforcement is technical,
 - **Blinding**: the upload-to-scenario mapping (`experiments/datasets.yaml`, manifests, `scenarios.md`)
   is excluded from the image by `.dockerignore`; `setup` and `unit-tests` mount `experiments/` read-only.
   No step container can read it (checked statically and inside each step).
+- **Run records** (`reports/runs/`): written only by the `recorder`, a write-only identity that is not a
+  step; the orchestrator hands it the finished record. Every step policy carries an explicit Deny on
+  reading and writing that prefix (qa and release may write `reports/*`, registry may read it), and the
+  registry may list `reports` only under `qa/`: on RustFS (as on AWS) a Deny on the `runs/` prefix alone
+  still lets a listing with an empty or partial prefix (`""`, `"r"`) show run-record keys, while an
+  allow-list on `s3:prefix` blocks every listing outside `qa/` (tested live). No identity, the recorder
+  included, can read or list run records; `tests/test_access.py` proves all of it in every container.
 - **Study reference data** (`processed-data/reference/`: canonical table and fixed holdout): written by
   setup, readable only by QA. The `data` and `training` policies carry an explicit Deny on it, so
   training can never see the holdout and no step can change it.
@@ -113,7 +129,45 @@ Python 3.13.17) and receives only its own credentials. Enforcement is technical,
   Pipeline code lists buckets only through `tools.storage.iter_objects` / `iter_object_versions`, which
   skip that prefix; `tests/test_storage.py` fails on any raw boto3 listing call in pipeline code.
 
+## Classic pipeline
+
+`python3 -m pipeline_classic.run` runs on the host (later the CI runner) because it starts containers; it
+holds no credentials. Each stage runs in its step's container with that step's identity, exchanging JSON
+on stdin/stdout, and data moves between steps only through the buckets, checked by SHA-256 on every read.
+
+| Stage | Step | Does | Fixed rule (`pipeline_classic/rules.py`) |
+|---|---|---|---|
+| data | data | reads the upload, profiles it, runs the data gate; if it passes, cleans it and stores the version in `processed-data/clean/` | stop if a data gate rule fails |
+| training | training | trains the model on the cleaned version, logs params, metrics, dataset hash, git commit and the model file to MLflow | always proceed (judged at QA) |
+| register | registry | copies the model from MLflow to `models/candidates/<run>/` after checking its hash, with metadata | – |
+| qa | qa | holdout performance, fairness, robustness, comparison with production, drift reports (HTML), QA gate; reports to `reports/qa/<run>/` | request approval if the QA gate passes, else stop |
+| record_gate_decision | registry | records the gate result and decision next to the candidate (also after a stop) | – |
+
+A run ends `awaiting_approval`, `stopped` or `failed`; any failure stops it. Production changes only through
+`pipeline_classic/approve.py`, run by a person: the registry refuses to approve a candidate that did not pass
+the QA gate, records the approval, and points `models/production.json` (versioned: the promotion history) at
+the candidate. Every run writes a run record (`tools/run_record.py`, schema shared with the agentic pipeline):
+run id, trigger, git commit and image, gate path and SHA-256 with the full gate results, dataset id and hash,
+each stage with its times, CPU seconds and LLM usage (zero here), every decision with its reason, concerns
+(agents only), candidate, reports and outcome.
+
 ## Design choices
+
+- **Model** (`tools/training.py`): `HistGradientBoostingClassifier`, scikit-learn defaults, early stopping off
+  (no randomness in the fit: the same data always gives the same model). It ranks clients clearly better than
+  logistic regression (holdout ROC AUC 0.79 vs 0.74 in Block C), uses the repayment-status codes and the
+  undocumented education/marriage codes as they are (the latter as categories), and needs no scaling or
+  encoding choices. No tuning: the study compares decision layers, not models. `sex` is never an input, only
+  used to measure fairness; `id` is an identifier.
+- **Cleaning** (`tools/data.py`) only does what needs no judgment: drop exact duplicate rows, drop rows with a
+  missing value, cast to int64, sort by id; every removed row is counted. Imputing or mapping a renamed column
+  would be a judgment call, so the data gate stops the upload instead.
+- **skops model files**: loading a pickle can run arbitrary code, loading a skops file only builds the types
+  on an explicit allow-list (`TRUSTED_TYPES`). skops output is not byte-identical across runs, so the model
+  file's SHA-256 proves integrity and lineage, while reproducibility is shown by the prediction fingerprint
+  (SHA-256 of the holdout scores), recorded for every run.
+- **Evidence apart from rules**: `tools/evaluation.py` never reads the gate config, so its output (metrics,
+  fairness, robustness, drift) can be shown to agents as is; the gate decides, the evidence informs.
 
 - **Custom MLflow image** (`infra/mlflow/Dockerfile`): the official image lacks boto3 (S3 artifacts) and
   Flask-WTF (basic-auth). We add only those, pinned, and run as non-root. The `-full` variant would also
