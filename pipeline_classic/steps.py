@@ -163,6 +163,7 @@ def stage_qa(inp: dict) -> dict:
         compare,
         drift_report,
         fairness,
+        perturbed_scores,
         performance,
         robustness,
         store_reports,
@@ -183,6 +184,7 @@ def stage_qa(inp: dict) -> dict:
     y, groups = holdout[TARGET], holdout[SENSITIVE]
     scores = predict_scores(model, holdout)
     production_scores = predict_scores(production_model, holdout) if production_model is not None else None
+    perturbed = perturbed_scores(model, holdout)
     drift, drift_html = drift_report(training_data, canonical)
     target_drift, target_html = target_drift_report(training_data[TARGET], canonical[TARGET])
     evaluation = {
@@ -192,7 +194,7 @@ def stage_qa(inp: dict) -> dict:
         "drift_reference": canonical_ref | {"rows": len(canonical)},
         "performance": performance(y, scores),
         "fairness": fairness(y, scores, groups),
-        "robustness": robustness(model, holdout),
+        "robustness": robustness(y, scores, perturbed),
         "comparison": None if production is None else {
             "production_run_id": production["run_id"], "production_model": production["model"],
             **compare(y, groups, scores, production_scores)},
@@ -201,7 +203,8 @@ def stage_qa(inp: dict) -> dict:
         "prediction_fingerprint": prediction_fingerprint(scores),
     }
     gate_result = evaluate_qa(gate, holdout=holdout, candidate_score=scores, production_score=production_scores,
-                              training_labels=training_data[TARGET], reference_labels=canonical[TARGET])
+                              training_labels=training_data[TARGET], reference_labels=canonical[TARGET],
+                              perturbed_scores=perturbed)
     reports = store_reports(s3, run_id, evaluation=evaluation, gate_result=gate_result,
                             data_drift_html=drift_html, target_drift_html=target_html)
     return {"outputs": {"evaluation": evaluation, "reports": reports},

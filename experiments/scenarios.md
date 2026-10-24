@@ -136,6 +136,7 @@ disabled rule is recorded as `skipped`, and every gate result carries the config
 | qa | `max_auc_regression`, production − candidate AUC | 0.01 | – |
 | qa | `max_fairness_gap`, equalized-odds difference on SEX at score ≥ 0.5 | 0.10 | – (see biased sample) |
 | qa | `target_drift`, Evidently Jensen-Shannon on the label vs canonical | 0.10 | label shift |
+| qa | `max_robustness_drop`, largest holdout AUC drop on perturbed inputs (amount noise 5% and 20%, repayment status off by one for 10% of rows); added after Block D | 0.02 | – |
 
 The data step cannot read `processed-data/reference/`, so the reference positive rate and SEX shares are
 fixed in the gate config; a unit test checks both against `manifests/datasets.json`. Thresholds were checked

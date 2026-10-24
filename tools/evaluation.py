@@ -5,7 +5,8 @@ these functions never read, so their output can be shown to the agents as is.
 
     performance(y, scores)                       # threshold-free and at score >= 0.5
     fairness(y, scores, groups)                  # Fairlearn, per sex group
-    robustness(model, holdout)                   # metrics on perturbed copies of the holdout
+    perturbed_scores(model, holdout)             # scores on perturbed copies of the holdout
+    robustness(y, scores, perturbed)             # what those perturbations do to AUC and decisions
     compare(y, groups, candidate, production)    # candidate vs the production model
     drift_report(current, reference)             # Evidently, (summary, HTML)
     target_drift_report(current, reference)      # Evidently, label only, (summary, HTML)
@@ -152,14 +153,18 @@ def perturb(df: pd.DataFrame, name: str, seed: int = ROBUSTNESS_SEED) -> pd.Data
     return out
 
 
-def robustness(model, holdout: pd.DataFrame, seed: int = ROBUSTNESS_SEED) -> dict:
-    """AUC and decisions on perturbed holdout copies, against the clean holdout."""
-    y = holdout[TARGET].to_numpy()
-    base = predict_scores(model, holdout)
+def perturbed_scores(model, holdout: pd.DataFrame, seed: int = ROBUSTNESS_SEED) -> dict[str, np.ndarray]:
+    """{perturbation name: the model's scores on that perturbed copy of the holdout}."""
+    return {name: predict_scores(model, perturb(holdout, name, seed)) for name in PERTURBATIONS}
+
+
+def robustness(y, base, perturbed: dict[str, np.ndarray]) -> dict:
+    """AUC and decisions on each perturbed holdout copy, against the clean holdout scores."""
+    y, base = np.asarray(y), np.asarray(base)
     base_auc = roc_auc_score(y, base)
     out = {}
-    for name, spec in PERTURBATIONS.items():
-        scores = predict_scores(model, perturb(holdout, name, seed))
+    for name, scores in perturbed.items():
+        spec = PERTURBATIONS[name]
         auc = roc_auc_score(y, scores)
         out[name] = {
             **spec,

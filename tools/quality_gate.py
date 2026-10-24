@@ -3,7 +3,8 @@
     gate = load_gate()
     evaluate_data(upload_df, gate)                       # data step
     evaluate_qa(gate, holdout=..., candidate_score=...,  # QA step
-                production_score=..., training_labels=..., reference_labels=...)
+                production_score=..., training_labels=..., reference_labels=...,
+                perturbed_scores=...)
 
 Each call returns a JSON-serialisable result: the stage, whether it passed, the
 gate file's SHA-256 and one entry per rule with status "pass", "fail" or
@@ -38,6 +39,7 @@ RULE_PARAMS = {
         "max_auc_regression": {"threshold"},
         "max_fairness_gap": {"metric", "decision_threshold", "threshold"},
         "target_drift": {"method", "threshold"},
+        "max_robustness_drop": {"threshold"},
     },
 }
 FAIRNESS_METRICS = {"equalized_odds_difference", "demographic_parity_difference"}
@@ -172,7 +174,8 @@ def evaluate_data(df: pd.DataFrame, gate: dict) -> dict:
 # --- QA stage -------------------------------------------------------------------------
 
 def evaluate_qa(gate: dict, *, holdout: pd.DataFrame, candidate_score, production_score=None,
-                training_labels: pd.Series | None = None, reference_labels: pd.Series | None = None) -> dict:
+                training_labels: pd.Series | None = None, reference_labels: pd.Series | None = None,
+                perturbed_scores: dict | None = None) -> dict:
     """QA-stage rules for a trained candidate.
 
     holdout: the fixed holdout table (target and sensitive feature are read from it).
@@ -180,6 +183,8 @@ def evaluate_qa(gate: dict, *, holdout: pd.DataFrame, candidate_score, productio
         in the same order; production_score is None when no model is in production yet.
     training_labels / reference_labels: the label column of the candidate's training data and
         of the canonical reference table, for target drift (required while that rule is enabled).
+    perturbed_scores: {perturbation name: candidate scores on that perturbed copy of the holdout}
+        (tools/evaluation.py perturbed_scores; required while max_robustness_drop is enabled).
     """
     y = holdout[gate["target"]].to_numpy()
     groups = holdout[gate["sensitive_feature"]].to_numpy()
@@ -212,11 +217,21 @@ def evaluate_qa(gate: dict, *, holdout: pd.DataFrame, candidate_score, productio
         return _result(status == "SUCCESS", _r(score), p["threshold"],
                        f"Evidently {p['method']} on {gate['target']}, training data vs reference: test {status}")
 
+    def max_robustness_drop(p):
+        if not perturbed_scores:
+            raise ValueError("max_robustness_drop is enabled: pass perturbed_scores")
+        drops = {name: candidate_auc - roc_auc_score(y, scores) for name, scores in perturbed_scores.items()}
+        worst = max(drops, key=drops.get)
+        listed = ", ".join(f"{name} {drop:+.4f}" for name, drop in drops.items())
+        return _result(drops[worst] <= p["threshold"], _r(drops[worst]), p["threshold"],
+                       f"largest ROC AUC drop on perturbed holdout copies: {worst} ({listed})")
+
     return _run("qa", gate, {
         "min_roc_auc": min_roc_auc,
         "max_auc_regression": max_auc_regression,
         "max_fairness_gap": max_fairness_gap,
         "target_drift": target_drift,
+        "max_robustness_drop": max_robustness_drop,
     })
 
 

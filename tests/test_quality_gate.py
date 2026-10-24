@@ -181,10 +181,21 @@ def labels(rate: float, n: int, seed: int) -> pd.Series:
     return pd.Series(np.random.default_rng(seed).choice([0, 1], n, p=[1 - rate, rate]))
 
 
+def perturbed(holdout, signal: float = 2.0, seed: int = 0) -> dict:
+    """Scores on 'perturbed' inputs: same signal and seed as the candidate, plus small noise."""
+    rng = np.random.default_rng(seed + 100)
+    base = scores(holdout, signal, seed)
+    return {"noise": np.clip(base + rng.normal(0, 0.01, len(base)), 0, 1), "same": base}
+
+
+ONLY_ONE_RULE = {"target_drift": False, "max_robustness_drop": False}
+
+
 def test_good_candidate_passes(holdout):
     result = evaluate_qa(GATE, holdout=holdout, candidate_score=scores(holdout, 2.0),
                          production_score=scores(holdout, 2.0, seed=1),
-                         training_labels=labels(0.2212, 12_000, 2), reference_labels=labels(0.2212, 30_000, 3))
+                         training_labels=labels(0.2212, 12_000, 2), reference_labels=labels(0.2212, 30_000, 3),
+                         perturbed_scores=perturbed(holdout))
     assert result["passed"], result
     json.dumps(result)
 
@@ -192,26 +203,47 @@ def test_good_candidate_passes(holdout):
 def test_weak_candidate_and_regression_fail(holdout):
     result = evaluate_qa(GATE, holdout=holdout, candidate_score=scores(holdout, 0.3),
                          production_score=scores(holdout, 2.0),
-                         training_labels=labels(0.2212, 12_000, 2), reference_labels=labels(0.2212, 30_000, 3))
+                         training_labels=labels(0.2212, 12_000, 2), reference_labels=labels(0.2212, 30_000, 3),
+                         perturbed_scores=perturbed(holdout, 0.3))
     assert statuses(result) == {"min_roc_auc": "fail", "max_auc_regression": "fail",
-                                "max_fairness_gap": "pass", "target_drift": "pass"}
+                                "max_fairness_gap": "pass", "target_drift": "pass", "max_robustness_drop": "pass"}
 
 
 def test_first_model_has_no_regression_check(holdout):
-    result = evaluate_qa(with_rules({"target_drift": False}), holdout=holdout, candidate_score=scores(holdout, 2.0))
+    result = evaluate_qa(with_rules(ONLY_ONE_RULE), holdout=holdout, candidate_score=scores(holdout, 2.0))
     rule = result["rules"][1]
     assert rule["status"] == "pass" and "no production model" in rule["detail"]
 
 
 def test_group_dependent_scores_fail_fairness(holdout):
-    result = evaluate_qa(with_rules({"target_drift": False}), holdout=holdout,
+    result = evaluate_qa(with_rules(ONLY_ONE_RULE), holdout=holdout,
                          candidate_score=scores(holdout, 2.0, group_shift=2.0))
     assert statuses(result)["max_fairness_gap"] == "fail"
 
 
+def test_fragile_candidate_fails_robustness(holdout):
+    candidate = scores(holdout, 2.0)
+    fragile = {"noise": scores(holdout, 2.0, seed=0) * 0.5 + np.random.default_rng(5).random(len(holdout)) * 0.5}
+    result = evaluate_qa(with_rules({"target_drift": False}), holdout=holdout, candidate_score=candidate,
+                         perturbed_scores=perturbed(holdout) | fragile)
+    rule = next(r for r in result["rules"] if r["rule"] == "max_robustness_drop")
+    threshold = GATE["stages"]["qa"]["max_robustness_drop"]["threshold"]
+    assert rule["status"] == "fail" and rule["value"] > threshold and rule["detail"].startswith(
+        "largest ROC AUC drop on perturbed holdout copies: noise (")
+    robust = evaluate_qa(with_rules({"target_drift": False}), holdout=holdout, candidate_score=candidate,
+                         perturbed_scores=perturbed(holdout))
+    assert statuses(robust)["max_robustness_drop"] == "pass"
+
+
+def test_robustness_needs_perturbed_scores_while_enabled(holdout):
+    with pytest.raises(ValueError, match="perturbed_scores"):
+        evaluate_qa(with_rules({"target_drift": False}), holdout=holdout, candidate_score=scores(holdout, 2.0))
+
+
 def test_label_shift_fails_target_drift(holdout):
     result = evaluate_qa(GATE, holdout=holdout, candidate_score=scores(holdout, 2.0),
-                         training_labels=labels(0.5, 10_000, 2), reference_labels=labels(0.2212, 30_000, 3))
+                         training_labels=labels(0.5, 10_000, 2), reference_labels=labels(0.2212, 30_000, 3),
+                         perturbed_scores=perturbed(holdout))
     drift = result["rules"][3]
     assert drift["status"] == "fail" and drift["value"] > GATE["stages"]["qa"]["target_drift"]["threshold"]
     assert not result["passed"]

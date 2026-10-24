@@ -1,7 +1,8 @@
 # Quality gate shared by the classic and the agentic pipeline (tools/quality_gate.py).
 #
 # Two stages: `data` runs on an incoming upload in the data step, `qa` runs on a
-# trained candidate in the QA step (holdout metrics, regression, fairness, drift).
+# trained candidate in the QA step (holdout metrics, regression, fairness, drift,
+# robustness).
 # The gate passes when every enabled rule passes.
 #
 # Every rule must state `enabled`. A disabled rule is recorded as "skipped" in the
@@ -61,3 +62,6 @@ stages:
       enabled: true
       method: jensenshannon     # drift when the distance reaches the threshold
       threshold: 0.10
+    max_robustness_drop:        # largest holdout ROC AUC drop on perturbed inputs (tools/evaluation.py:
+      enabled: true             # amount noise 5% and 20%, repayment status off by one for 10% of rows)
+      threshold: 0.02           # measured worst drops 0.005-0.008 (Block D); 0.02 = 2x the accepted regression

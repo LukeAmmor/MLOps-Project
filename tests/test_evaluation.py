@@ -77,7 +77,10 @@ def test_perturbations_are_deterministic_and_targeted(holdout):
 
 
 def test_robustness_reports_each_perturbation(model, holdout):
-    r = ev.robustness(model, holdout)
+    perturbed = ev.perturbed_scores(model, holdout)
+    assert set(perturbed) == set(ev.PERTURBATIONS)
+    assert all(np.array_equal(v, ev.perturbed_scores(model, holdout)[k]) for k, v in perturbed.items())
+    r = ev.robustness(holdout[TARGET], predict_scores(model, holdout), perturbed)
     assert set(r) == set(ev.PERTURBATIONS)
     small, large = r["amount_noise_5pct"], r["amount_noise_20pct"]
     assert 0 <= small["decision_flip_rate"] <= large["decision_flip_rate"] <= 1
