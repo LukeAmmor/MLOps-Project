@@ -71,6 +71,9 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - group_distribution (SEX share vs reference) ships disabled. The biased-sample scenario is the intentional unanticipated-failure case. configs/ablations/group_distribution_on.yaml is the ablation with only that rule enabled.
 - Agent visibility (for the agents phase): agents never see the gate config or experiment metadata. They see evidence only (data profiles, metrics, fairness and drift reports, comparison with production). Gate results shown to agents list only rules that ran; disabled rules are omitted, not shown as skipped. The full record stays in the run record, which agents cannot read. Agents can raise concerns beyond the rules, which escalate to the human approver.
 - Tool-calling baseline for qwen3.5:9b: 10/10 valid calls, thinking on (3.7 s median) and off (0.9 s), one simple prompt only. Not yet conclusive. Extended by Block E (experiments/toolcall_eval.md).
+- Agent LLM setting (Block E recommendation, accepted by the owner 2026-10-26): thinking off, greedy (temperature 0). Thinking on may be run later as a secondary configuration (e.g. to test whether it changes H1/H2), never as the main one.
+- Agent tool rules (derived in Block E, binding for Phase 4): (1) every tool validates each ID it receives and returns a clear error for an unknown one; (2) every tool result contains every field its description promises; (3) the orchestrator treats a plain answer where a tool call was expected as a stop, never as success; (4) a request for approval gets its evidence in context or from a preceding read, never without evidence.
+- Agents receive compact JSON evidence only, never HTML reports (the Evidently HTML stays for humans).
 - Agent visibility is enforced in the agents' tools, not in storage. The registry identity can read full QA gate results (skipped rules included) in reports/qa/; the agents' tools filter what an agent sees.
 - Robustness is gated: max_robustness_drop (largest holdout ROC AUC drop on a perturbed copy of the holdout) in the QA stage, threshold 0.02, enabled in the study gate and the ablation. Block D models drop 0.005 to 0.008 at worst.
 - Run records, approval records and registry facts are write-once on the server (If-None-Match: *, supported by RustFS 1.0.3, tested live), via tools.storage.put_new.
@@ -83,31 +86,31 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - Phase 2 Block B (datasets, holdout, fault scenarios): done
 - Phase 2 Block C (quality gate, ablation config): done
 - Phase 2 Block D (shared tools, classic pipeline, run records, baseline runs): done. Results in experiments/scenarios.md
-- Phase 2 Block E (extended tool-calling evaluation): done. Results in experiments/toolcall_eval.md. Pilot documented there and excluded from results. Recommended agent setting (not yet decided by the owner): thinking off, greedy (temperature 0), 144/144 steps correct and fully repeatable. Result CSVs stay out of git; raw JSON lines are committed.
+- Phase 2 Block E (extended tool-calling evaluation): done. Results in experiments/toolcall_eval.md. Pilot documented there and excluded from results. Agent setting accepted by the owner (2026-10-26): thinking off, greedy (temperature 0), 144/144 steps correct and fully repeatable. Result CSVs stay out of git; raw JSON lines are committed.
+- Phase 3 Block F (serving and release on Kubernetes): in progress
 
-## Phase 2, Blocks D and E (done)
+## Current task: Phase 3, completing the classic pipeline
 
-Work block by block. After each block: commit, push, stop and summarize.
+Goal: the classic pipeline runs end to end as the spec requires (CI/CD trigger, deployed model, approval interface). No agents yet. Work block by block; after each block commit, push, stop and summarize.
 
-### Block D: shared tools and the classic pipeline (done)
-1. In tools/, reusable functions shared by both pipelines (reuse what exists):
-   - cleaning and versioning with SHA-256
-   - training: scikit-learn pipeline, fixed seeds, logging params, metrics, dataset hash and git commit to MLflow. Pick a simple, defensible model (logistic regression or histogram gradient boosting) and explain the choice. ROC AUC is the main metric (imbalanced classes).
-   - evaluation: performance, fairness (Fairlearn), robustness on perturbed inputs, drift and target-drift reports (Evidently, HTML to the reports bucket)
-   - comparison with the current production model
-   - gate evaluation via tools/quality_gate.py
-   - model registry in the models bucket: model plus metadata (dataset hash, git commit, metrics, author, timestamp, gate decision)
-2. In pipeline_classic/, chain the steps with fixed rules through the step services. Any failure stops the pipeline.
-3. Every run writes a structured run record (JSON, to reports): run id, gate config hash, dataset id and hash, per-stage start and end times, each decision and its reason, final outcome. The agentic pipeline will write the same schema, so design it carefully.
-4. Unit tests for the tools.
-5. Run the pipeline on v1, v2 and every fault upload, with the default gate and with the ablation config. Report which stage stopped each run and why.
+### Block F: serving and release on Kubernetes
+- FastAPI serving image that loads a registered skops model and exposes prediction and health endpoints. Do not use port 8000.
+- Dedicated Kubernetes namespace. Only the release container gets cluster access, through credentials limited by RBAC to that namespace. Add access tests proving no other step can reach the cluster.
+- Release deploys only models with a recorded human approval. Refuse anything else, and test that refusal.
+- Progressive deployment (canary): new version receives part of the traffic, passes health and smoke-prediction checks, then is promoted. Automatic rollback if checks fail, plus a manual rollback command.
+- Add a "failing deployment" scenario (e.g. a deliberately broken serving image) to prove automatic rollback.
+- Deployment report written to reports. Deploy v1 to production in the cluster and show it answering predictions.
 
-### Block E: extended tool-calling evaluation (done)
-Before any agent is built, a rerunnable evaluation in experiments/:
-- 4 to 5 tools resembling what the agents will need (read a data profile, query metrics, compare two models, raise a concern, request approval)
-- single-turn and multi-turn conversations with tool results fed back
-- varied phrasings of the same request
-- thinking on and off, several runs each
-Record per configuration: valid structured call rate, correct tool, correct arguments, calls printed as text, median latency. Save raw results to CSV and summarize in a table.
+### Block G: CI/CD and notifications
+- GitHub Actions workflow that triggers the classic pipeline (manual dispatch with an upload ID, plus any trigger you justify). Runs on a self-hosted runner in WSL.
+- Runner registration needs a token from GitHub: give the owner the exact steps to do it themselves. Never handle the token.
+- Human approval stays outside CI: the workflow stops at "awaiting approval".
+- Discord webhook notifications on failure and on awaiting approval. The webhook URL goes in .env; tell the owner how to create it.
 
-Out of scope: agents, Kubernetes deployment, GitHub runner, Streamlit, Discord notifications.
+### Block H: approval interface (Streamlit)
+- Lists runs with stages, timings, decisions and reasons, links to reports, and deployment status.
+- Approve and Reject buttons with approver name and reason, going through the same approval logic and checks as the command line.
+- Its own least-privilege identity: read what it displays, write nothing except through the approval path. Add access tests.
+- Must not show gate configuration internals beyond what an approver needs.
+
+Out of scope: agents (Phase 4).
