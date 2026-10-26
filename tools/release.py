@@ -32,6 +32,10 @@ Deploy (deploy):
      promoted version fails its checks, the stable Deployment is rolled back to its
      previous revision. Rollback: the canary is scaled to 0, stable untouched;
   6. deployment report, written once to reports/deployments/<deployment_id>/report.json.
+     `requested`: who asked ("by"), how ("via": manual | ci, with "ci_run", the link to
+     the CI run), for a deploy which model ("target": a run id or "production"), for a
+     manual rollback why ("reason"). Schema 2; the Block F reports are schema 1, which
+     had no "target" and no "ci_run".
 Manual rollback (rollback): the stable Deployment goes back to its previous revision
 (kubectl rollout undo), after re-checking that revision's model approval and file,
 then every stable pod is checked.
@@ -73,7 +77,7 @@ IMAGE_PATTERN = re.compile(rf"^{re.escape(REPOSITORY)}@sha256:[0-9a-f]{{64}}$")
 
 REPORTS_BUCKET = "reports"
 REPORTS_PREFIX = "deployments/"
-REPORT_SCHEMA_VERSION = 1
+REPORT_SCHEMA_VERSION = 2
 DEPLOYMENT_ID_PATTERN = re.compile(r"^deploy-\d{8}T\d{6}Z-[0-9a-f]{6}$")
 KINDS = {"deploy", "rollback"}
 VIA = {"manual", "ci"}
@@ -632,8 +636,16 @@ def validate_report(report: dict) -> dict:
     requested = report["requested"]
     _require(isinstance(requested, dict) and str(requested.get("by", "")).strip() != ""
              and requested.get("via") in VIA, "requested needs by and via (manual | ci)")
-    if report["kind"] == "rollback":
-        _require(str(requested.get("reason", "")).strip() != "", "a manual rollback needs a reason")
+    expected = {"by", "via"} | ({"ci_run"} if requested["via"] == "ci" else set()) | (
+        {"target"} if report["kind"] == "deploy" else {"reason"})
+    _require(set(requested) == expected, f"requested: fields must be exactly {sorted(expected)}")
+    if requested["via"] == "ci":
+        _require(str(requested["ci_run"]).startswith("https://"), "requested.ci_run must link to the CI run")
+    if report["kind"] == "deploy":  # what was asked, valid or not: a refusal records it as asked
+        _require(isinstance(requested["target"], str) and requested["target"].strip() != "",
+                 "requested.target must be a run id or production")
+    else:
+        _require(str(requested["reason"]).strip() != "", "a manual rollback needs a reason")
     outcome = report["outcome"]
     _require(isinstance(outcome, dict) and outcome.get("status") in OUTCOMES, f"outcome must be one of {sorted(OUTCOMES)}")
     _require(str(outcome.get("reason", "")).strip() != "", "outcome needs a reason")

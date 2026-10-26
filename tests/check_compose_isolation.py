@@ -2,7 +2,8 @@
 recorder) gets only its own credentials and only the networks it needs, and none mounts
 anything from the host (experiments/ holds the upload -> scenario mapping, which
 only setup and the unit tests may mount). Only release gets the cluster credential and
-the image with kubectl; the image registry listens on localhost only.
+the image with kubectl; the image registry listens on localhost only; no service gets
+the Discord webhook URL, which stays on the host (pipeline_classic/notify.py).
 
 Runs on the host (standard library only), reading the fully interpolated
 `docker compose config`. Secret values are compared in memory, never printed.
@@ -10,22 +11,33 @@ Runs on the host (standard library only), reading the fully interpolated
     python3 tests/check_compose_isolation.py
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+ENV_FILE = Path(os.environ.get("MLOPS_ENV_FILE") or ROOT / ".env")  # as pipeline_classic/run.py
 STEPS = ["data", "training", "qa", "registry", "release"]
 IDENTITIES = STEPS + ["recorder"]  # the recorder writes run records; same isolation rules
 MLFLOW_STEPS = {"training", "registry"}
 EXPERIMENTS_MOUNTS = {"setup", "unit-tests"}  # services allowed to see experiments/datasets.yaml
 CLUSTER_STEPS = {"release"}  # the only service with a cluster credential and kubectl
 KUBE_VARS = ("KUBE_API_SERVER", "KUBE_CA_DATA", "KUBE_TOKEN", "KUBECONFIG")
+WEBHOOK_VARIABLE = "DISCORD_WEBHOOK_URL"
+
+
+def env_file_value(key: str) -> str:
+    for line in ENV_FILE.read_text().splitlines():
+        name, sep, value = line.partition("=")
+        if sep and name.strip() == key:
+            return value.strip().strip("'\"")
+    return ""
 
 
 def main() -> int:
     config = json.loads(subprocess.run(
-        ["docker", "compose", "--env-file", str(ROOT / ".env"), "-f", str(ROOT / "infra/docker-compose.yml"),
+        ["docker", "compose", "--env-file", str(ENV_FILE), "-f", str(ROOT / "infra/docker-compose.yml"),
          "--profile", "pipeline", "--profile", "setup", "--profile", "test", "config", "--format", "json"],
         check=True, capture_output=True, text=True,
     ).stdout)
@@ -80,6 +92,12 @@ def main() -> int:
                 failures.append(f"{name}: holds the release cluster token")
             if service.get("build", {}).get("target") == "release":
                 failures.append(f"{name}: runs the release image")
+
+    webhook = env_file_value(WEBHOOK_VARIABLE)
+    for name, service in services.items():
+        env = service.get("environment", {})
+        if WEBHOOK_VARIABLE in env or (webhook and any(webhook in str(v) for v in env.values())):
+            failures.append(f"{name}: holds the Discord webhook URL (host only)")
 
     for port in services["image-registry"].get("ports", []):
         if port.get("host_ip") != "127.0.0.1":

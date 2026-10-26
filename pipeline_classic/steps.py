@@ -259,7 +259,8 @@ def stage_approve(inp: dict) -> dict:
 # --- release (the only step with cluster credentials) ------------------------------------
 
 def _requested(inp: dict) -> dict:
-    return {"by": inp["requested_by"], "via": inp["via"]} | ({"reason": inp["reason"]} if inp.get("reason") else {})
+    """Who asked, how and for what, as the host built it (checked by the report's validation)."""
+    return dict(inp["requested"])
 
 
 def _decide_release(checks: list[dict]) -> dict:

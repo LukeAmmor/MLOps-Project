@@ -215,10 +215,10 @@ def test_stage_refuses_the_wrong_step_identity(monkeypatch):
 
 # The orchestrator runs on the host, where only the standard library is available.
 HOST_MODULES = ["tools/run_record.py", "pipeline_classic/run.py", "pipeline_classic/approve.py",
-                "pipeline_classic/release.py", "pipeline_classic/rules.py", "pipeline_classic/__init__.py",
-                "tools/__init__.py"]
+                "pipeline_classic/release.py", "pipeline_classic/notify.py", "pipeline_classic/rules.py",
+                "pipeline_classic/__init__.py", "tools/__init__.py"]
 PROJECT_STDLIB_ONLY = {"tools", "tools.run_record", "pipeline_classic", "pipeline_classic.run",
-                       "pipeline_classic.rules"}
+                       "pipeline_classic.rules", "pipeline_classic.notify"}
 
 
 @pytest.mark.parametrize("path", HOST_MODULES)
@@ -234,3 +234,35 @@ def test_host_side_modules_import_only_the_standard_library(path):
             top = name.split(".")[0]
             assert top in sys.stdlib_module_names or name in PROJECT_STDLIB_ONLY or (
                 name.rsplit(".", 1)[0] in PROJECT_STDLIB_ONLY), f"{path} imports {name} at module level"
+
+
+def test_host_upload_id_check_mirrors_the_data_step():
+    from pipeline_classic import run as host_run
+
+    assert host_run.UPLOAD_ID_PATTERN.pattern == data._UPLOAD_ID.pattern
+
+
+CI_ENV = {"CI": "true", "GITHUB_ACTOR": "LukeAmmor", "GITHUB_SERVER_URL": "https://github.com",
+          "GITHUB_REPOSITORY": "LukeAmmor/MLOps-Project", "GITHUB_RUN_ID": "42"}
+
+
+def test_trigger_names_the_github_user_and_links_the_ci_run(monkeypatch):
+    from pipeline_classic import run as host_run
+
+    for key, value in CI_ENV.items():
+        monkeypatch.setenv(key, value)
+    assert host_run.trigger() == {"by": "LukeAmmor", "via": "ci",
+                                  "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/42"}
+    assert host_run.trigger("Amine Ammor")["by"] == "Amine Ammor"
+    monkeypatch.delenv("GITHUB_RUN_ID")  # CI without a run to link: refuse rather than invent one
+    with pytest.raises(host_run.PipelineError, match="no GitHub Actions run"):
+        host_run.trigger()
+    monkeypatch.setenv("CI", "false")
+    assert host_run.trigger("tester") == {"by": "tester", "via": "manual"}
+
+
+def test_a_ci_run_record_keeps_the_link_to_its_ci_run():
+    runner, _ = fake_runner()
+    record = execute(upload_id="upload-01", gate=GATE_REF, author="LukeAmmor", via="ci", code=CODE, runner=runner,
+                     ci_run="https://github.com/LukeAmmor/MLOps-Project/actions/runs/42")
+    assert rr.validate(record)["trigger"]["ci_run"].endswith("/runs/42")

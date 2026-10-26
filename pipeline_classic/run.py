@@ -14,9 +14,14 @@ CI runner later), and it holds no storage or MLflow credentials itself. One run:
   3. stops at the first stop decision or failure. After QA the registry records the
      gate decision either way, so no candidate is left undecided;
   4. validates the run record (tools/run_record.py) and stores it with the recorder
-     identity at reports/runs/<run_id>/run_record.json; --out also keeps a local copy.
+     identity at reports/runs/<run_id>/run_record.json; --out also keeps a local copy;
+  5. announces the outcome on Discord, and in the job summary under CI
+     (pipeline_classic/notify.py), unless --no-notify; also when it cannot finish.
 A run never reaches production: it ends at best awaiting human approval
 (pipeline_classic/approve.py).
+
+Secrets come from MLOPS_ENV_FILE (default: the repository's .env), so the CI runner's
+checkout uses the one .env in ~/MLOps-Project without copying it.
 
 Exit code: 0 awaiting approval, 2 stopped by a decision, 1 failed.
 """
@@ -24,21 +29,26 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 from collections import deque
 from pathlib import Path
 
+from pipeline_classic import notify
 from tools import run_record as rr
 
 ROOT = Path(__file__).resolve().parent.parent
-COMPOSE = ["docker", "compose", "--env-file", str(ROOT / ".env"), "-f", str(ROOT / "infra" / "docker-compose.yml")]
+ENV_FILE = Path(os.environ.get("MLOPS_ENV_FILE") or ROOT / ".env")
+COMPOSE = ["docker", "compose", "--env-file", str(ENV_FILE), "-f", str(ROOT / "infra" / "docker-compose.yml")]
 IMAGE = "mlops-pipeline:local"
 DEFAULT_GATE = "configs/quality_gate.yaml"
 PIPELINE = "classic"
 DECISION_LAYER = {"kind": "fixed_rules", "module": "pipeline_classic/rules.py"}
 STAGE_TIMEOUT_S = 1800
+# tools/data.py (_UPLOAD_ID), mirrored here: the host side imports no pipeline library.
+UPLOAD_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 # What the pipeline image contains (infra/pipeline/Dockerfile, .dockerignore): uncommitted
 # changes here would make the recorded commit lie about the code that ran.
 IMAGE_PATHS = ["pytest.ini", "tools", "pipeline_classic", "serving", "configs", "experiments", "tests",
@@ -65,6 +75,23 @@ def git_user() -> str:
         return _out("git", "-C", str(ROOT), "config", "user.name") or os.environ.get("USER", "unknown")
     except subprocess.CalledProcessError:
         return os.environ.get("USER", "unknown")
+
+
+def trigger(by: str | None = None) -> dict:
+    """Who starts this and how: under CI, the GitHub user who started the workflow and
+    the link to its run; otherwise --by or git user.name."""
+    if os.environ.get("CI") == "true":
+        ci_run = notify.ci_run_url()
+        if not ci_run:
+            raise PipelineError("CI=true but no GitHub Actions run to link (GITHUB_SERVER_URL, GITHUB_REPOSITORY, "
+                                "GITHUB_RUN_ID unset)")
+        return {"by": by or os.environ.get("GITHUB_ACTOR") or git_user(), "via": "ci", "ci_run": ci_run}
+    return {"by": by or git_user(), "via": "manual"}
+
+
+def announce(content: str, enabled: bool = True) -> None:
+    if enabled:
+        notify.announce(content, env_file=ENV_FILE)
 
 
 def gate_ref(path: str) -> dict:
@@ -150,12 +177,13 @@ def store_with_recorder(kind: str, document: dict) -> dict:
     return res["result"]
 
 
-def execute(*, upload_id: str, gate: dict, author: str, via: str, code: dict, runner=run_stage) -> dict:
+def execute(*, upload_id: str, gate: dict, author: str, via: str, code: dict, runner=run_stage,
+            ci_run: str | None = None) -> dict:
     """Run every stage for one upload and return the finished (unvalidated) run record.
     `runner(stage, step, inputs)` runs one stage; tests pass a fake."""
     run_id = rr.new_run_id(PIPELINE)
     record = rr.start(run_id=run_id, pipeline=PIPELINE, decision_layer=DECISION_LAYER,
-                      trigger={"by": author, "via": via}, code=code, gate=gate,
+                      trigger={"by": author, "via": via} | ({"ci_run": ci_run} if ci_run else {}), code=code, gate=gate,
                       dataset={"id": upload_id, "bucket": None, "key": None, "version_id": None, "sha256": None})
 
     def stage(name: str, step: str, inputs: dict) -> tuple[bool, dict]:
@@ -223,11 +251,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--upload", required=True, help="upload id, e.g. upload-01")
     parser.add_argument("--gate", default=DEFAULT_GATE, help=f"gate config under configs/ (default {DEFAULT_GATE})")
-    parser.add_argument("--author", default=None, help="who triggers the run (default: git user.name)")
+    parser.add_argument("--author", default=None, help="who triggers the run (default: the GitHub user under CI, else git user.name)")
     parser.add_argument("--out", type=Path, help="also write the run record to this directory")
     parser.add_argument("--allow-dirty", action="store_true", help="run with uncommitted changes (recorded)")
+    parser.add_argument("--no-notify", action="store_true", help="no Discord message (e.g. batches of study runs)")
     args = parser.parse_args()
+    try:
+        return run(args)
+    except Exception as e:
+        announce(notify.error_message(f"Pipeline run of upload {args.upload!r}", str(e)), not args.no_notify)
+        raise
 
+
+def run(args) -> int:
+    if not UPLOAD_ID_PATTERN.match(args.upload):
+        raise PipelineError(f"invalid upload id {args.upload!r}")
+    started_by = trigger(args.author)
     commit, dirty = git_state()
     if dirty and not args.allow_dirty:
         raise PipelineError("uncommitted changes in files that go into the image: commit them or pass --allow-dirty")
@@ -235,8 +274,8 @@ def main() -> int:
     image_id = build_image(commit)
     check_services()
 
-    record = execute(upload_id=args.upload, gate=gate, author=args.author or git_user(),
-                     via="ci" if os.environ.get("CI") == "true" else "manual",
+    record = execute(upload_id=args.upload, gate=gate, author=started_by["by"], via=started_by["via"],
+                     ci_run=started_by.get("ci_run"),
                      code={"git_commit": commit, "git_dirty": dirty, "image_id": image_id})
     rr.validate(record)
     if args.out:
@@ -247,6 +286,7 @@ def main() -> int:
     outcome = record["outcome"]
     print(f"\n{record['run_id']}: {outcome['status']} at {outcome['stage']}: {outcome['reason']}", file=sys.stderr)
     print(json.dumps({"run_id": record["run_id"], "outcome": outcome, "run_record": stored}))
+    announce(notify.pipeline_message(record), not args.no_notify)
     return EXIT_CODES[outcome["status"]]
 
 

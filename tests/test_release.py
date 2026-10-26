@@ -199,7 +199,8 @@ def world(models):
 
 def deploy(s3, cluster, ref, run_id=None, **kwargs):
     return release.deploy(s3, cluster, deployment_id=DEPLOYMENT, run_id=run_id,
-                          image={"ref": ref, "git_commit": COMMIT, "fault": None}, requested=REQUESTED,
+                          image={"ref": ref, "git_commit": COMMIT, "fault": None},
+                          requested=REQUESTED | {"target": run_id or "production"},
                           decide=decide, sleep=lambda _: None, **kwargs)
 
 
@@ -312,7 +313,8 @@ def test_deploys_only_images_by_registry_digest(world):
 def test_an_invalid_decision_fails_the_release_and_removes_the_canary(world):
     s3, cluster = world
     report = release.deploy(s3, cluster, deployment_id=DEPLOYMENT, run_id=None,
-                            image={"ref": image("a"), "git_commit": COMMIT, "fault": None}, requested=REQUESTED,
+                            image={"ref": image("a"), "git_commit": COMMIT, "fault": None},
+                            requested=REQUESTED | {"target": "production"},
                             decide=lambda checks: {"decision": "ship it", "reason": "looks fine"},
                             sleep=lambda _: None)
     assert report["outcome"]["status"] == "failed"
@@ -399,6 +401,40 @@ def test_report_validation_rejects_a_promotion_without_approval_or_checks(world)
         release.validate_report(broken)
 
 
+CI_RUN = "https://github.com/LukeAmmor/MLOps-Project/actions/runs/42"
+
+
+@pytest.mark.parametrize("kind, requested, message", [
+    ("deploy", {"by": "tester", "via": "manual"}, "fields must be exactly"),  # no target
+    ("deploy", {"by": "tester", "via": "ci", "target": "production"}, "fields must be exactly"),  # no CI link
+    ("deploy", {"by": "tester", "via": "ci", "target": "production", "ci_run": "run 42"}, "link to the CI run"),
+    ("deploy", {"by": "tester", "via": "manual", "target": " "}, "run id or production"),
+    ("rollback", {"by": "tester", "via": "manual", "target": "production", "reason": "why"}, "fields must be"),
+    ("rollback", {"by": "tester", "via": "manual", "reason": " "}, "needs a reason"),
+])
+def test_report_records_who_asked_how_and_for_what(kind, requested, message):
+    report = release.closed_report(deployment_id=DEPLOYMENT, kind=kind, requested=REQUESTED | {"target": "production"}
+                                   if kind == "deploy" else REQUESTED | {"reason": "why"}, status="refused",
+                                   reason="test")
+    assert report["schema_version"] == 2
+    report["requested"] = requested
+    with pytest.raises(ValueError, match=message):
+        release.validate_report(report)
+    report["requested"] = {"by": "tester", "via": "ci", "ci_run": CI_RUN} | (
+        {"target": RUN_A} if kind == "deploy" else {"reason": "why"})
+    assert release.validate_report(report)
+
+
+def test_a_failed_image_build_keeps_the_request_as_asked(monkeypatch):
+    # The failure reason is the outcome's, not the requester's (a rollback reason).
+    monkeypatch.setattr(steps, "s3_client", MemoryS3)
+    requested = {"by": "tester", "via": "manual", "target": "production"}
+    out = steps.STAGES["release_failed"]({"deployment_id": DEPLOYMENT, "requested": requested,
+                                          "reason": "image build or push failed: no space left"})["outputs"]
+    assert out["report"]["requested"] == requested
+    assert out["report"]["outcome"] == {"status": "failed", "reason": "image build or push failed: no space left"}
+
+
 def test_smoke_scores_are_the_registry_model_scores(models):
     expected = release.expected_scores(models[1])
     assert expected == [float(s) for s in predict_scores(load_model(models[1]), release.smoke_frame())]
@@ -439,12 +475,13 @@ def test_host_deploy_stops_at_a_refusal_without_building(monkeypatch, tmp_path):
     monkeypatch.setattr(host_release, "check_services", lambda: None)
     monkeypatch.setattr(host_release, "release_stage", release_stage)
     monkeypatch.setattr(host_release, "build_serving_image", must_not_build)
-    args = argparse.Namespace(run=RUN_A, fault=None, allow_dirty=False, out=tmp_path)
-    assert host_release.deploy(args, {"requested_by": "tester", "via": "manual"}) == 3
+    args = argparse.Namespace(run=RUN_A, fault=None, allow_dirty=False, out=tmp_path, no_notify=True)
+    assert host_release.deploy(args, {"by": "tester", "via": "manual"}) == 3
     assert stages == ["release_prepare"]
     [saved] = tmp_path.glob("deploy-*.json")
     report = json.loads(saved.read_text())
     assert report["outcome"]["status"] == "refused" and RUN_A in report["outcome"]["reason"]
+    assert report["requested"] == {"by": "tester", "via": "manual", "target": RUN_A}
 
 
 @pytest.fixture

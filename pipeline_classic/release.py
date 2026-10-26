@@ -21,6 +21,8 @@ deploy:
      deployment report in reports/deployments/<id>/report.json (tools/release.py).
 rollback: the stable Deployment back to its previous revision, an operator's decision
 with a reason. status: what the cluster serves.
+deploy and rollback announce their outcome on Discord, and in the job summary under CI
+(pipeline_classic/notify.py), unless --no-notify; also when they cannot finish.
 
 Exit code: 0 promoted, unchanged or (rollback) rolled back; 2 rolled back by the
 checks; 3 refused; 1 failed.
@@ -29,7 +31,6 @@ import argparse
 import base64
 import hashlib
 import json
-import os
 import secrets
 import subprocess
 import sys
@@ -37,7 +38,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from pipeline_classic.run import COMPOSE, IMAGE, ROOT, PipelineError, _out, git_state, git_user, run_container
+from pipeline_classic import notify
+from pipeline_classic.run import COMPOSE, IMAGE, ROOT, PipelineError, _out, announce, git_state, run_container, trigger
 from tools import run_record as rr
 
 RELEASE_IMAGE = "mlops-release:local"
@@ -156,27 +158,30 @@ def summarize(report: dict) -> str:
     return "\n".join(lines)
 
 
-def finish(report: dict, stored: dict, out: Path | None) -> int:
-    if out:
-        out.mkdir(parents=True, exist_ok=True)
-        (out / f"{report['deployment_id']}.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+def finish(report: dict, stored: dict, args) -> int:
+    if args.out:
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / f"{report['deployment_id']}.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print("\n" + summarize(report), file=sys.stderr)
     print(json.dumps({"deployment_id": report["deployment_id"], "outcome": report["outcome"], "report": stored}))
+    announce(notify.release_message(report), not args.no_notify)
     return EXIT_CODES[report["outcome"]["status"]]
 
 
 def deploy(args, requested: dict) -> int:
+    """`requested`: who and how (run.trigger); the model asked for is added here."""
     commit, dirty = git_state()  # serving/ included: it goes into the serving image
     if dirty and not args.allow_dirty:
         raise PipelineError("uncommitted changes in files that go into the images: commit them or pass --allow-dirty")
     build_step_images(commit)
     check_services()
     deployment_id = new_deployment_id()
-    base = {"deployment_id": deployment_id, "target_run_id": args.run} | requested
+    base = {"deployment_id": deployment_id, "target_run_id": args.run,
+            "requested": requested | {"target": args.run or "production"}}
 
     prepared = release_stage("release_prepare", base, timeout=300)
     if "report" in prepared:  # refused: the release step wrote the report, nothing was built
-        return finish(prepared["report"], prepared["report_ref"], args.out)
+        return finish(prepared["report"], prepared["report_ref"], args)
     target = prepared["target"]
     phases = []
     try:
@@ -184,12 +189,12 @@ def deploy(args, requested: dict) -> int:
     except (subprocess.CalledProcessError, PipelineError) as e:
         failed = release_stage("release_failed", base | {"reason": f"image build or push failed: {str(e)[-300:]}",
                                                          "target": target, "host_phases": phases}, timeout=300)
-        return finish(failed["report"], failed["report_ref"], args.out)
+        return finish(failed["report"], failed["report_ref"], args)
 
     deployed = release_stage("release_deploy", base | {
         "target_run_id": target["run_id"], "host_phases": phases,
         "image": {"ref": image, "git_commit": commit, "fault": args.fault}})
-    return finish(deployed["report"], deployed["report_ref"], args.out)
+    return finish(deployed["report"], deployed["report_ref"], args)
 
 
 def new_deployment_id() -> str:
@@ -207,23 +212,38 @@ def main() -> int:
     back = sub.add_parser("rollback", help="stable Deployment back to its previous revision")
     back.add_argument("--reason", required=True, help="why (kept in the deployment report)")
     for p in (dep, back):
-        p.add_argument("--by", default=None, help="who asks (default: git user.name)")
+        p.add_argument("--by", default=None, help="who asks (default: the GitHub user under CI, else git user.name)")
         p.add_argument("--out", type=Path, help="also write the deployment report to this directory")
+        p.add_argument("--no-notify", action="store_true", help="no Discord message")
     sub.add_parser("status", help="what the cluster serves")
     args = parser.parse_args()
 
     if args.command == "status":
         print(json.dumps(release_stage("release_status", {}, timeout=120), indent=2))
         return 0
-    requested = {"requested_by": args.by or git_user(), "via": "ci" if os.environ.get("CI") == "true" else "manual"}
+    try:
+        return release(args)
+    except Exception as e:
+        what = "Manual rollback" if args.command == "rollback" else f"Release of {args.run or 'production'}"
+        announce(notify.error_message(what, str(e)), not args.no_notify)
+        raise
+
+
+def release(args) -> int:
+    requested = trigger(args.by)
     if args.command == "deploy":
         if args.run is not None:
-            rr.check_run_id(args.run)
+            try:
+                rr.check_run_id(args.run)
+            except rr.RunRecordError as e:
+                raise PipelineError(str(e)) from None
         return deploy(args, requested)
+    if not args.reason.strip():
+        raise PipelineError("a manual rollback needs a reason")
     check_services()
-    result = release_stage("release_rollback", {"deployment_id": new_deployment_id(), "reason": args.reason}
-                           | requested)
-    code = finish(result["report"], result["report_ref"], args.out)
+    result = release_stage("release_rollback", {"deployment_id": new_deployment_id(),
+                                                "requested": requested | {"reason": args.reason}})
+    code = finish(result["report"], result["report_ref"], args)
     return 0 if result["report"]["outcome"]["status"] == "rolled_back" else code
 
 

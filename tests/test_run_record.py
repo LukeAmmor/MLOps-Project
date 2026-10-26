@@ -106,6 +106,9 @@ def broken(build, edit):
     (awaiting, lambda r: r["outcome"].update(status="done"), "outcome.status"),
     (awaiting, lambda r: r["code"].update(git_commit="abc"), "full commit hash"),
     (awaiting, lambda r: r["trigger"].update(via="cron"), "trigger.via"),
+    (awaiting, lambda r: r["trigger"].update(via="ci"), "trigger: fields must be exactly"),  # no CI link
+    (awaiting, lambda r: r["trigger"].update(ci_run="https://github.com/o/r/actions/runs/1"), "trigger: fields"),
+    (awaiting, lambda r: r["trigger"].update(via="ci", ci_run="run 1"), "ci_run must link"),
     (awaiting, lambda r: r.update(run_id="agentic-20261024T153012Z-abc123"), "start with the pipeline"),
     (awaiting, lambda r: r["stages"][0]["outputs"].update(x=float("nan")), "Out of range float"),
     (awaiting, lambda r: r["decisions"][0].update(stage="deploy"), "did not run"),
@@ -144,3 +147,10 @@ def test_recorder_writes_each_record_once(monkeypatch):
         rr.write("record", record)
     with pytest.raises(rr.RunRecordError):
         rr.write("record", record | {"outcome": None})
+
+
+def test_a_ci_run_links_to_the_ci_run_that_started_it():
+    record = awaiting()
+    record["trigger"] = {"by": "LukeAmmor", "via": "ci",
+                         "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/123"}
+    assert rr.validate(record)["trigger"]["ci_run"].endswith("/runs/123")

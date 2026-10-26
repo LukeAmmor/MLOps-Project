@@ -21,7 +21,8 @@ Top-level fields (validate() enforces types, enums and consistency):
   run_id          "<pipeline>-<yyyymmddThhmmssZ>-<6 hex>", e.g. classic-20261024T153012Z-a1b2c3
   pipeline        "classic" | "agentic"
   decision_layer  {"kind": "fixed_rules" | "llm_agents", ...}  what made the decisions
-  trigger         {"by": who started the run, "via": "manual" | "ci"}
+  trigger         {"by": who started the run, "via": "manual" | "ci"}, plus "ci_run" (link
+                  to the GitHub Actions run that started it) when via is "ci"
   code            {"git_commit", "git_dirty", "image_id"}
   gate            {"path", "sha256", "results": {"data": ..., "qa": ...}}  full gate results,
                   disabled rules included; None for a stage that did not run
@@ -216,9 +217,13 @@ def validate(record: dict) -> dict:
     layer = record["decision_layer"]
     _require(isinstance(layer, dict) and layer.get("kind") in DECISION_LAYERS,
              f"decision_layer.kind must be one of {sorted(DECISION_LAYERS)}")
-    _fields(record["trigger"], {"by", "via"}, "trigger")
-    _text(record["trigger"]["by"], "trigger.by")
-    _require(record["trigger"]["via"] in TRIGGERS, f"trigger.via must be one of {sorted(TRIGGERS)}")
+    trigger = record["trigger"]
+    _require(isinstance(trigger, dict), "trigger must be an object")
+    _fields(trigger, {"by", "via", "ci_run"} if trigger.get("via") == "ci" else {"by", "via"}, "trigger")
+    _text(trigger["by"], "trigger.by")
+    _require(trigger["via"] in TRIGGERS, f"trigger.via must be one of {sorted(TRIGGERS)}")
+    if trigger["via"] == "ci":
+        _require(str(trigger["ci_run"]).startswith("https://"), "trigger.ci_run must link to the CI run")
     _fields(record["code"], {"git_commit", "git_dirty", "image_id"}, "code")
     _require(re.fullmatch(r"[0-9a-f]{40}", str(record["code"]["git_commit"])) is not None,
              "code.git_commit must be a full commit hash")
