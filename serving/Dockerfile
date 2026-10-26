@@ -22,7 +22,11 @@ RUN pip install --no-deps -r /tmp/requirements.lock.txt \
     && rm /tmp/requirements.lock.txt
 
 # Numeric user, so Kubernetes can verify runAsNonRoot (restricted Pod Security).
-RUN useradd --uid 10020 --user-group --no-create-home serving
+# /models exists before the model is copied in: COPY --chmod would otherwise give the
+# directory it creates the file's mode (444, not searchable), and the user could not
+# open the file (found by the first canary, see experiments/deployments.md).
+RUN useradd --uid 10020 --user-group --no-create-home serving \
+    && install -d -m 0755 /models
 
 WORKDIR /app
 COPY tools/__init__.py tools/model_file.py tools/
