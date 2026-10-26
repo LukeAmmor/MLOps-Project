@@ -14,6 +14,14 @@ result. Logs go to stderr. pipeline_classic/run.py chains the stages.
     qa                    qa        candidate, production, reference   reports/qa/<run>/
     record_gate_decision  registry  reports/qa/<run>/                  models/candidates/<run>/gate_decision.json
     approve               registry  registry                           approval.json, production.json
+    release_prepare       release   registry (approval, model file)    (refusal report)
+    release_deploy        release   registry, cluster                  cluster, reports/deployments/<id>/
+    release_rollback      release   registry, cluster                  cluster, reports/deployments/<id>/
+    release_failed        release   -                                  reports/deployments/<id>/
+    release_status        release   cluster                            -
+
+The release stages run outside a pipeline run, after a human approval, driven by
+pipeline_classic/release.py; their record is the deployment report (tools/release.py).
 
 Result: {"outputs", "decision" (or None), "gate" (gate result or None),
 "artifacts" (reports written), "step_runtime_s", "cpu_s"}. step_runtime_s and
@@ -52,7 +60,13 @@ STEP_OF = {
     "qa": "qa",
     "record_gate_decision": "registry",
     "approve": "registry",
+    "release_prepare": "release",
+    "release_deploy": "release",
+    "release_rollback": "release",
+    "release_failed": "release",
+    "release_status": "release",
 }
+RELEASE_STAGES = {stage for stage, step in STEP_OF.items() if step == "release"}
 
 
 def git_commit() -> str:
@@ -242,6 +256,72 @@ def stage_approve(inp: dict) -> dict:
                                        approver=inp["approver"], reason=inp["reason"])}
 
 
+# --- release (the only step with cluster credentials) ------------------------------------
+
+def _requested(inp: dict) -> dict:
+    return {"by": inp["requested_by"], "via": inp["via"]} | ({"reason": inp["reason"]} if inp.get("reason") else {})
+
+
+def _decide_release(checks: list[dict]) -> dict:
+    return {"decided_by": rules.DECIDED_BY} | rules.after_canary_checks(checks)
+
+
+def _stored_report(s3, report: dict) -> dict:
+    from tools.release import write_report
+
+    ref = write_report(s3, report)
+    return {"outputs": {"report": report, "report_ref": ref}, "artifacts": [ref | {"kind": "deployment_report"}]}
+
+
+def stage_release_prepare(inp: dict) -> dict:
+    """Check the approval and the model file; hand the verified file to the host-side
+    image build. A refusal is reported here, before anything is built."""
+    from tools import release
+
+    s3 = s3_client()
+    try:
+        target, model_bytes = release.resolve_target(s3, inp["target_run_id"])
+    except release.ReleaseRefused as e:
+        return _stored_report(s3, release.closed_report(
+            deployment_id=inp["deployment_id"], kind="deploy", requested=_requested(inp), status="refused",
+            reason=str(e)))
+    return {"outputs": {"target": target, "model_b64": release.model_b64(model_bytes)}}
+
+
+def stage_release_deploy(inp: dict) -> dict:
+    from tools import release
+
+    s3 = s3_client()
+    report = release.deploy(s3, release.KubectlCluster(), deployment_id=inp["deployment_id"],
+                            run_id=inp["target_run_id"], image=inp["image"], requested=_requested(inp),
+                            decide=_decide_release, host_phases=inp.get("host_phases", []))
+    return _stored_report(s3, report)
+
+
+def stage_release_rollback(inp: dict) -> dict:
+    from tools import release
+
+    s3 = s3_client()
+    report = release.rollback(s3, release.KubectlCluster(), deployment_id=inp["deployment_id"],
+                              requested=_requested(inp))
+    return _stored_report(s3, report)
+
+
+def stage_release_failed(inp: dict) -> dict:
+    """The host could not build or push the image: record the failed release."""
+    from tools import release
+
+    return _stored_report(s3_client(), release.closed_report(
+        deployment_id=inp["deployment_id"], kind="deploy", requested=_requested(inp), status="failed",
+        reason=inp["reason"], target=inp.get("target"), phases=inp.get("host_phases", [])))
+
+
+def stage_release_status(inp: dict) -> dict:
+    from tools import release
+
+    return {"outputs": release.status(release.KubectlCluster())}
+
+
 STAGES = {
     "data": stage_data,
     "training": stage_training,
@@ -249,11 +329,17 @@ STAGES = {
     "qa": stage_qa,
     "record_gate_decision": stage_record_gate_decision,
     "approve": stage_approve,
+    "release_prepare": stage_release_prepare,
+    "release_deploy": stage_release_deploy,
+    "release_rollback": stage_release_rollback,
+    "release_failed": stage_release_failed,
+    "release_status": stage_release_status,
 }
 
 
 def run(stage: str, inputs: dict) -> dict:
-    check_run_id(inputs["run_id"])
+    if stage not in RELEASE_STAGES:  # release stages check their own ids (tools/release.py)
+        check_run_id(inputs["run_id"])
     result = {"decision": None, "gate": None, "artifacts": []} | STAGES[stage](inputs)
     if result["decision"]:
         result["decision"] = {"decided_by": rules.DECIDED_BY} | result["decision"]

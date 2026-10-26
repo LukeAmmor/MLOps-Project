@@ -3,7 +3,18 @@
 # Python 3.13: the newest version that every planned package declares support
 # for (Evidently 0.7.23 and LangGraph 1.2.16 stop at 3.13; NumPy/SciPy need >= 3.12).
 # Pinned by tag and digest. Build context is the repository root (see .dockerignore).
-FROM python:3.13.17-slim-trixie@sha256:fe14fd57a4c0361110eaa0c284112b189750bcb43fb04bb5d1ee7b7744027ccf
+#
+# Two targets: pipeline (every step, setup and the unit tests) and release (the same
+# image plus kubectl, for the release step only: no other step has a cluster client).
+
+# kubectl, pinned by version and SHA-256 (published at dl.k8s.io next to the binary).
+# Same version as the cluster (Docker Desktop's Kubernetes v1.36.1).
+FROM scratch AS kubectl
+ARG KUBECTL_VERSION=v1.36.1
+ADD --checksum=sha256:629d3f410e09bf49b64ae7079f7f0bda1191efed311f7d37fdbab0ad5b0ec2b7 --chmod=755 \
+    https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl /kubectl
+
+FROM python:3.13.17-slim-trixie@sha256:fe14fd57a4c0361110eaa0c284112b189750bcb43fb04bb5d1ee7b7744027ccf AS pipeline
 
 # The last three disable library usage telemetry: everything stays local.
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -29,6 +40,7 @@ WORKDIR /app
 COPY pytest.ini ./
 COPY tools/ tools/
 COPY pipeline_classic/ pipeline_classic/
+COPY serving/ serving/
 COPY configs/ configs/
 COPY experiments/ experiments/
 COPY tests/ tests/
@@ -43,3 +55,6 @@ ENV PIPELINE_GIT_COMMIT=${GIT_COMMIT} \
 
 USER pipeline
 CMD ["python", "--version"]
+
+FROM pipeline AS release
+COPY --from=kubectl /kubectl /usr/local/bin/kubectl

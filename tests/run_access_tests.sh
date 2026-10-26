@@ -15,7 +15,7 @@ PROBES=("${COMPOSE[@]}" run --rm --no-deps -T setup python -m tests.access_probe
 status=0
 python3 tests/check_compose_isolation.py || status=1
 
-"${COMPOSE[@]}" --profile pipeline build --quiet data  # one image for steps, setup and unit tests
+"${COMPOSE[@]}" --profile pipeline build --quiet data release  # pipeline image (steps, setup, unit tests) and release image (+ kubectl)
 
 cleanup_probes() {
   echo "== probe cleanup"

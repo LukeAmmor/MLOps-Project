@@ -9,6 +9,11 @@
 #   backend   rustfs <-> mlflow server and the bootstrap jobs; no pipeline step joins it
 #   storage   pipeline steps -> rustfs
 #   tracking  pipeline steps allowed to use MLflow (training, registry) -> mlflow
+#   registry  the local image registry alone (the host pushes, the cluster pulls via localhost:5001)
+#
+# Kubernetes: only the release service holds a cluster credential (KUBE_TOKEN, a
+# ServiceAccount token limited by RBAC to the credit-serving namespace, written to .env
+# by infra/k8s/setup_cluster.py) and only its image contains kubectl.
 name: mlops
 
 x-root-s3-env: &root-s3-env
@@ -29,6 +34,7 @@ x-pipeline-image: &pipeline-image
   build:
     context: ..
     dockerfile: infra/pipeline/Dockerfile
+    target: pipeline
 
 x-step: &step
   <<: *pipeline-image
@@ -220,13 +226,48 @@ services:
       MLFLOW_TRACKING_USERNAME: registry
       MLFLOW_TRACKING_PASSWORD: ${REGISTRY_MLFLOW_PASSWORD:?REGISTRY_MLFLOW_PASSWORD missing, run infra/init_env.py}
 
+  # Same image plus kubectl (Dockerfile target release); the only step with a cluster
+  # credential. The API server is Docker Desktop's, reached from containers by name.
+  # Empty KUBE_* until infra/k8s/setup_cluster.py has run: tools/release.py then refuses
+  # to start instead of the whole stack failing to parse.
   release:
     <<: *step
+    image: mlops-release:local
+    build:
+      context: ..
+      dockerfile: infra/pipeline/Dockerfile
+      target: release
     environment:
       <<: *step-env
       PIPELINE_STEP: release
       S3_ACCESS_KEY: pipeline-release
       S3_SECRET_KEY: ${RELEASE_S3_SECRET_KEY:?RELEASE_S3_SECRET_KEY missing, run infra/init_env.py}
+      KUBE_API_SERVER: https://kubernetes.docker.internal:6443
+      KUBE_CA_DATA: ${RELEASE_KUBE_CA_DATA:-}
+      KUBE_TOKEN: ${RELEASE_KUBE_TOKEN:-}
+
+  # Local image registry (CNCF Distribution) for the serving images: the release
+  # orchestrator builds and pushes on the host, the cluster pulls by digest. Docker
+  # Desktop's Kubernetes uses this Docker engine, which reaches it as localhost:5001
+  # (5000 is MLflow). Bound to localhost only; deleting images is disabled.
+  image-registry:
+    image: registry:3.1.2@sha256:d4032d4cc323c1731c707931ecada07a53076eac38e3b61ae57533f170f2c6c3
+    environment:
+      REGISTRY_STORAGE_DELETE_ENABLED: "false"  # the image's default config enables it
+      REGISTRY_LOG_LEVEL: info                  # default debug logs a trace span per request
+      OTEL_TRACES_EXPORTER: none                # no tracing export: everything stays local
+    ports:
+      - "127.0.0.1:5001:5000"
+    volumes:
+      - registry-data:/var/lib/registry
+    networks: [registry]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:5000/v2/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+    restart: unless-stopped
 
   # Writes run records (tools/run_record.py) to reports/runs/ and nothing else:
   # write-only, so it cannot read a record back either. Not a pipeline step; the
@@ -276,7 +317,9 @@ networks:
   backend:
   storage:
   tracking:
+  registry:
 
 volumes:
   rustfs-data:
   mlflow-db:
+  registry-data:

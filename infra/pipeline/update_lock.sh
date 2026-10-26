@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-BASE_IMAGE=$(sed -n 's/^FROM \([^ ]*\).*/\1/p' Dockerfile | head -n 1)
+BASE_IMAGE=$(sed -n 's/^FROM \(python[^ ]*\).*/\1/p' Dockerfile | head -n 1)
 echo "resolving requirements.txt in $BASE_IMAGE" >&2
 
 docker run --rm -v "$PWD/requirements.txt:/tmp/requirements.txt:ro" "$BASE_IMAGE" sh -c '

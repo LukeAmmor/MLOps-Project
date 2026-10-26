@@ -4,6 +4,7 @@
 !pytest.ini
 !tools/
 !pipeline_classic/
+!serving/
 !configs/
 !experiments/
 !tests/

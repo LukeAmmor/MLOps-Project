@@ -1,0 +1,25 @@
+# Namespace of the model API (operator setup: infra/k8s/setup_cluster.py, admin context).
+# Restricted Pod Security: every pod must run as non-root, without privilege escalation
+# or Linux capabilities, with the default seccomp profile.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: credit-serving
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# Ceiling on what the release identity can start here: 3 stable pods, 1 surge pod
+# during a rolling update and 1 canary = 5, plus one spare.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: serving-quota
+  namespace: credit-serving
+spec:
+  hard:
+    pods: "6"
+    requests.cpu: "1"
+    requests.memory: 1536Mi
+    limits.cpu: "6"
+    limits.memory: 3Gi

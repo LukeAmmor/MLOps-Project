@@ -14,8 +14,12 @@ infra/scripts/init_mlflow_users.py implement it. Skipped outside those container
 import base64
 import json
 import os
+import shutil
+import ssl
+import subprocess
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 from botocore.exceptions import ClientError
@@ -280,3 +284,113 @@ def test_ollama_reachable():
     # Phase 1 decision: pipeline code reaches Ollama from containers only.
     with urllib.request.urlopen(os.environ["OLLAMA_URL"] + "/api/version", timeout=5) as r:
         assert json.load(r)["version"]
+
+
+# --- Kubernetes ----------------------------------------------------------------
+
+# Only release may change the cluster (Block F). It alone holds a credential (a token of
+# the release ServiceAccount, written to .env by infra/k8s/setup_cluster.py) and a
+# cluster client (kubectl, in the release image only). The API server is reachable
+# from every container; without that token every request is refused.
+CLUSTER_STEPS = {"release"}
+KUBE_API = "https://kubernetes.docker.internal:6443"
+SERVING_NAMESPACE = "credit-serving"
+KUBE_VARS = ("KUBE_API_SERVER", "KUBE_CA_DATA", "KUBE_TOKEN")
+
+
+def test_cluster_credentials_and_client_only_in_release():
+    if STEP in CLUSTER_STEPS:
+        assert all(os.environ.get(k) for k in KUBE_VARS), "empty: run python3 infra/k8s/setup_cluster.py"
+        assert shutil.which("kubectl"), "the release image must contain kubectl"
+    else:
+        assert not any(k in os.environ for k in KUBE_VARS + ("KUBECONFIG",))
+        assert shutil.which("kubectl") is None, f"kubectl is installed in the {STEP} image"
+        assert not (Path.home() / ".kube").exists()
+
+
+@pytest.mark.parametrize("path", [
+    f"/apis/apps/v1/namespaces/{SERVING_NAMESPACE}/deployments",
+    f"/api/v1/namespaces/{SERVING_NAMESPACE}/pods",
+    "/api/v1/namespaces/kube-system/secrets",
+    "/api/v1/nodes",
+])
+def test_cluster_refuses_requests_without_a_token(path):
+    # What any step could try: the API server answers, but an anonymous request is refused.
+    # No CA outside release, and only the status code matters here, so the certificate
+    # is not verified.
+    context = ssl.create_default_context()
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        urllib.request.urlopen(KUBE_API + path, context=context, timeout=5)
+    assert exc.value.code in (401, 403)
+
+
+def kubectl_as_release(*args: str) -> subprocess.CompletedProcess:
+    from tools.release import KubectlCluster
+
+    cluster = KubectlCluster(SERVING_NAMESPACE)
+    return subprocess.run(["kubectl", "--kubeconfig", cluster.kubeconfig, *args], capture_output=True, text=True,
+                          timeout=30)
+
+
+# What the release Role grants (infra/k8s/release-rbac.yaml), and what it must not, as
+# `kubectl auth can-i` arguments. Subresources go through --subresource: "pods/exec" would
+# be read as TYPE/NAME, i.e. a pod named "exec".
+RELEASE_ALLOWED = [
+    "get deployments/credit-api", "patch deployments/credit-api",
+    "get deployments/credit-api-canary", "patch deployments/credit-api-canary",
+    "create deployments", "get replicasets", "list replicasets", "get pods", "list pods",
+    "get pods --subresource=proxy", "create pods --subresource=proxy",
+    "get services --subresource=proxy", "create services --subresource=proxy",
+]
+RELEASE_DENIED = [
+    "delete deployments/credit-api", "deletecollection deployments", "list deployments", "watch deployments",
+    "get deployments/other", "patch deployments/other", "patch deployments/credit-api --subresource=scale",
+    "delete replicasets", "delete pods", "create pods", "create pods --subresource=exec",
+    "create pods --subresource=attach", "create pods --subresource=portforward", "get pods --subresource=log",
+    "get secrets", "list secrets", "create services", "patch services/credit-api", "delete services/credit-api",
+    "create configmaps", "create roles", "create rolebindings", "patch roles/release",
+    "patch resourcequotas/serving-quota", "create serviceaccounts --subresource=token", "patch namespaces",
+]
+OTHER_NAMESPACES = ["list pods -n default", "create deployments -n default", "get secrets -n kube-system",
+                    "list deployments -n kube-system"]
+CLUSTER_SCOPED = ["list nodes", "list namespaces", "create namespaces", "create clusterrolebindings",
+                  "list persistentvolumes"]
+
+release_only = pytest.mark.skipif(STEP not in CLUSTER_STEPS, reason="the release identity only")
+
+
+def can_i(question: str) -> str:
+    args = question.split()
+    scope = [] if "-n" in args else ["-n", SERVING_NAMESPACE]
+    return kubectl_as_release("auth", "can-i", *args, *scope).stdout.strip()
+
+
+@release_only
+def test_release_token_is_the_release_service_account():
+    res = kubectl_as_release("auth", "whoami", "-o", "jsonpath={.status.userInfo.username}")
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == f"system:serviceaccount:{SERVING_NAMESPACE}:release"
+
+
+@release_only
+@pytest.mark.parametrize("question", RELEASE_ALLOWED)
+def test_release_role_allows(question):
+    assert can_i(question) == "yes", f"release cannot: {question}"
+
+
+@release_only
+@pytest.mark.parametrize("question", RELEASE_DENIED + OTHER_NAMESPACES + CLUSTER_SCOPED)
+def test_release_role_denies(question):
+    assert can_i(question) == "no", f"release may: {question}"
+
+
+@release_only
+def test_release_real_requests_follow_the_role():
+    # Allowed: read its own Deployment by name. Refused: another namespace, and listing
+    # Deployments (it may read only the two serving Deployments, by name).
+    res = kubectl_as_release("get", "deployment", "credit-api", "-n", SERVING_NAMESPACE, "--ignore-not-found")
+    assert res.returncode == 0, res.stderr
+    for args in (("get", "pods", "-n", "kube-system"), ("get", "deployments", "-n", SERVING_NAMESPACE)):
+        res = kubectl_as_release(*args)
+        assert res.returncode != 0 and "Forbidden" in res.stderr, args

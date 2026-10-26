@@ -41,7 +41,7 @@ DECISION_LAYER = {"kind": "fixed_rules", "module": "pipeline_classic/rules.py"}
 STAGE_TIMEOUT_S = 1800
 # What the pipeline image contains (infra/pipeline/Dockerfile, .dockerignore): uncommitted
 # changes here would make the recorded commit lie about the code that ran.
-IMAGE_PATHS = ["pytest.ini", "tools", "pipeline_classic", "configs", "experiments", "tests",
+IMAGE_PATHS = ["pytest.ini", "tools", "pipeline_classic", "serving", "configs", "experiments", "tests",
                "infra/pipeline", ":(exclude)experiments/results", ":(exclude)experiments/manifests",
                ":(exclude)experiments/datasets.yaml", ":(exclude)experiments/*.md"]
 

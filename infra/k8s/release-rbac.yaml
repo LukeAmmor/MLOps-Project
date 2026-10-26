@@ -1,0 +1,64 @@
+# The release step's cluster identity (operator setup: infra/k8s/setup_cluster.py).
+# Its token goes into .env and only the release container receives it
+# (infra/docker-compose.yml). A Role, not a ClusterRole: nothing outside credit-serving.
+# It can roll the two serving Deployments and read what they run. It cannot delete,
+# exec into pods, read Secrets, create pods or Services, or change RBAC.
+# tests/test_access.py checks every line of this, from inside the release container.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: release
+  namespace: credit-serving
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: release
+  namespace: credit-serving
+rules:
+  # Read and roll only the two serving Deployments (apply, scale to 0, rollout undo).
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["credit-api", "credit-api-canary"]
+    verbs: ["get", "patch"]
+  # Creating cannot be limited by name (Kubernetes RBAC); first deployment only.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["create"]
+  # Revisions of a Deployment (rollout history and undo).
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list"]
+  # Pod states, for readiness and failure diagnostics.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  # Health and smoke-prediction checks, through the API server's proxy.
+  - apiGroups: [""]
+    resources: ["pods/proxy", "services/proxy"]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: release
+  namespace: credit-serving
+subjects:
+  - kind: ServiceAccount
+    name: release
+    namespace: credit-serving
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: release
+---
+# Long-lived token of the release ServiceAccount, revocable by deleting this Secret.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: release-token
+  namespace: credit-serving
+  annotations:
+    kubernetes.io/service-account.name: release
+type: kubernetes.io/service-account-token

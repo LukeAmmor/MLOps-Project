@@ -1,0 +1,8 @@
+# Allow-list for the serving image build (context: repository root). Replaces the root
+# .dockerignore for this Dockerfile only (BuildKit: <Dockerfile>.dockerignore).
+*
+!tools/__init__.py
+!tools/model_file.py
+!serving/__init__.py
+!serving/app.py
+!serving/requirements.lock.txt

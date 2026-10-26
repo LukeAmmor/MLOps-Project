@@ -1,0 +1,11 @@
+# Direct dependencies of the serving image (Python 3.13), pinned to the exact versions
+# of the pipeline image's lock, so a model is served by the same libraries that
+# trained and evaluated it. No package here is new to the project.
+# The image installs requirements.lock.txt, resolved with the pipeline lock as constraints:
+#   serving/update_lock.sh
+
+fastapi==0.161.0
+uvicorn==0.54.0
+pandas==3.0.6
+scikit-learn==1.9.1
+skops==0.16.0

@@ -1,7 +1,8 @@
 """Static check of infra/docker-compose.yml: every pipeline step container (and the
 recorder) gets only its own credentials and only the networks it needs, and none mounts
 anything from the host (experiments/ holds the upload -> scenario mapping, which
-only setup and the unit tests may mount).
+only setup and the unit tests may mount). Only release gets the cluster credential and
+the image with kubectl; the image registry listens on localhost only.
 
 Runs on the host (standard library only), reading the fully interpolated
 `docker compose config`. Secret values are compared in memory, never printed.
@@ -18,6 +19,8 @@ STEPS = ["data", "training", "qa", "registry", "release"]
 IDENTITIES = STEPS + ["recorder"]  # the recorder writes run records; same isolation rules
 MLFLOW_STEPS = {"training", "registry"}
 EXPERIMENTS_MOUNTS = {"setup", "unit-tests"}  # services allowed to see experiments/datasets.yaml
+CLUSTER_STEPS = {"release"}  # the only service with a cluster credential and kubectl
+KUBE_VARS = ("KUBE_API_SERVER", "KUBE_CA_DATA", "KUBE_TOKEN", "KUBECONFIG")
 
 
 def main() -> int:
@@ -56,6 +59,31 @@ def main() -> int:
         check(networks <= {"storage", "tracking"}, f"unexpected networks {sorted(networks)}")
         check("backend" not in networks, "attached to the backend network")
         check(not services[step].get("volumes"), "mounts host paths (blinding: steps must not see experiments/)")
+
+        build = services[step].get("build", {})
+        if step in CLUSTER_STEPS:
+            check(len(env.get("KUBE_TOKEN", "")) >= 20, "KUBE_TOKEN empty: run python3 infra/k8s/setup_cluster.py")
+            check(env.get("KUBE_CA_DATA", "") != "", "KUBE_CA_DATA empty: run python3 infra/k8s/setup_cluster.py")
+            check(build.get("target") == "release" and services[step]["image"] == "mlops-release:local",
+                  "must run the release image (pipeline image plus kubectl)")
+        else:
+            check(build.get("target") == "pipeline" and services[step]["image"] == "mlops-pipeline:local",
+                  "must run the pipeline image (no kubectl)")
+
+    kube_token = services["release"].get("environment", {}).get("KUBE_TOKEN")
+    for name, service in services.items():
+        env = service.get("environment", {})
+        if name not in CLUSTER_STEPS:
+            if any(k in env for k in KUBE_VARS):
+                failures.append(f"{name}: has cluster variables (only {sorted(CLUSTER_STEPS)} may)")
+            if kube_token and kube_token in set(env.values()):
+                failures.append(f"{name}: holds the release cluster token")
+            if service.get("build", {}).get("target") == "release":
+                failures.append(f"{name}: runs the release image")
+
+    for port in services["image-registry"].get("ports", []):
+        if port.get("host_ip") != "127.0.0.1":
+            failures.append(f"image-registry: port {port.get('published')} is not bound to 127.0.0.1")
 
     for name, service in services.items():
         for volume in service.get("volumes", []):
