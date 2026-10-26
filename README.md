@@ -21,18 +21,22 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
   - [x] Block C: quality gate (`configs/quality_gate.yaml`, rules switchable, ablations in `configs/ablations/`), with the scenario mapping kept out of the pipeline image
   - [x] Block D: shared tools, classic pipeline, run records, baseline runs (results in [`experiments/scenarios.md`](experiments/scenarios.md#classic-pipeline-runs-block-d))
   - [x] Block E: tool-calling evaluation (five agent-like tools, single and multi turn, thinking on/off; results in [`experiments/toolcall_eval.md`](experiments/toolcall_eval.md))
-- [ ] Agents, Kubernetes canary release, CI/CD, interface
+- [ ] Phase 3: completing the classic pipeline
+  - [x] Block F: model API, canary release on Kubernetes with automatic and manual rollback, deployment reports (see [Release](#release-kubernetes))
+  - [ ] Block G: CI/CD and notifications
+  - [ ] Block H: approval interface
+- [ ] Phase 4: agents
 
 ## Layout
 
 | Path | Content |
 |---|---|
-| `infra/` | Compose stack, MLflow and pipeline images, IAM policies, bootstrap jobs (later: Kubernetes manifests) |
+| `infra/` | Compose stack, MLflow, pipeline and release images, IAM policies, bootstrap jobs, Kubernetes namespace and release identity (`k8s/`) |
 | `configs/` | Declarative settings: `quality_gate.yaml` (data and QA rules, each switchable), `ablations/` (gate copies with one switch flipped) |
 | `agents/` | Data, Training, QA and Release agents (agentic version) |
 | `pipeline_classic/` | Scripted version: `rules.py` (the fixed decision rules), `steps.py` (stages run in the step containers), `run.py` (host orchestrator), `approve.py` (human approval) |
 | `tools/` | Tools shared by both versions: `data`, `training`, `evaluation`, `quality_gate`, `registry`, `run_record`, `storage` |
-| `serving/` | FastAPI model API and its Dockerfile |
+| `serving/` | FastAPI model API (`app.py`), its image (one approved model baked in), and deliberately broken variants for the failing-deployment scenarios (`faults/`) |
 | `ui/` | Streamlit interface |
 | `experiments/` | Dataset design (`datasets.yaml`), dataset preparation, fault generator, manifests, comparison runs, tool-calling evaluation (`toolcall_eval.py`, results in `toolcall_eval.md`). Not in the pipeline image; mounted only into `setup` and `unit-tests` |
 | `tests/` | Tests: unit tests for every tool and the classic pipeline, access/isolation, runtime compatibility, smoke tests |
@@ -74,6 +78,15 @@ docker run --rm -v "$PWD/experiments":/app/experiments:ro mlops-pipeline:local \
     > experiments/results/block_e/toolcall_eval_$(date -u +%Y%m%dT%H%M%SZ).jsonl
 python3 -m experiments.toolcall_eval summarize experiments/results/block_e/toolcall_eval_<stamp>.jsonl
 
+# Kubernetes, once (operator, admin context of Docker Desktop's cluster): namespace, release
+# identity and Service; writes the release token into .env. Then release an approved model.
+# Ends promoted (exit 0), rolled back by the checks (2), refused (3) or failed (1).
+python3 infra/k8s/setup_cluster.py
+python3 -m pipeline_classic.release deploy [--run <run_id>] [--fault crash|wrong_scores] [--out DIR]
+python3 -m pipeline_classic.release rollback --reason "..."     # stable back to its previous revision
+python3 -m pipeline_classic.release status                      # what the cluster serves
+curl -s localhost:8080/predict -H 'content-type: application/json' -d @serving/example_request.json
+
 # Run one pipeline step container (same image, each with only its own credentials)
 docker compose --env-file .env -f infra/docker-compose.yml run --rm <data|training|qa|registry|release> <command>
 
@@ -91,6 +104,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.lock.txt   # once
 | Service | URL | Login |
 |---|---|---|
 | RustFS S3 API | http://localhost:9000 | per-identity keys |
+| Model API (Kubernetes) | http://localhost:8080 (`/health`, `/ready`, `/model`, `POST /predict`) | none |
+| Image registry | http://localhost:5001/v2/ (host only) | none |
 | RustFS console | http://localhost:9001/rustfs/console/ | `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` from `.env` |
 | MLflow UI / API | http://localhost:5000 | `MLFLOW_ADMIN_USERNAME` / `MLFLOW_ADMIN_PASSWORD` from `.env` |
 
@@ -99,18 +114,19 @@ Use `localhost`, never `127.0.0.1:5000` (a stale Windows portproxy rule captures
 ## Access model
 
 Every pipeline step runs in its own container from one image (`infra/pipeline/Dockerfile`,
-Python 3.13.17) and receives only its own credentials. Enforcement is technical, and
-`tests/run_access_tests.sh` proves it against the live servers.
+Python 3.13.17; the release step uses the same image plus kubectl) and receives only its own
+credentials. Enforcement is technical, and `tests/run_access_tests.sh` proves it against the live
+servers and the live cluster.
 
-| Identity | raw-data | processed-data | models | reports | MLflow |
-|---|---|---|---|---|---|
-| `data` | read/write | read/write | – | – | – |
-| `training` | – | read | – | – | write (own runs) |
-| `qa` | – | read | read | write | – |
-| `registry` | – | – | read/write | read (list `qa/` only) | read |
-| `release` | – | – | read | write | – |
-| `recorder` | – | – | – | write `runs/` only | – |
-| `mlflow-server` | – | – | – | – | owns `mlflow-artifacts` |
+| Identity | raw-data | processed-data | models | reports | MLflow | Kubernetes |
+|---|---|---|---|---|---|---|
+| `data` | read/write | read/write | – | – | – | – |
+| `training` | – | read | – | – | write (own runs) | – |
+| `qa` | – | read | read | write | – | – |
+| `registry` | – | – | read/write | read (list `qa/` only) | read | – |
+| `release` | – | – | read | write | – | `credit-serving` only (Role) |
+| `recorder` | – | – | – | write `runs/` only | – | – |
+| `mlflow-server` | – | – | – | – | owns `mlflow-artifacts` | – |
 
 - **Storage**: one RustFS user per identity with one policy (`infra/iam/policies/*.json`), applied by the
   `iam-init` job with the RustFS CLI (`rustfs/rc`). No identity can delete objects, create buckets or
@@ -142,6 +158,16 @@ Python 3.13.17) and receives only its own credentials. Enforcement is technical,
 - **Agent visibility is enforced in the agents' tools, not in storage**: the registry identity can read the
   full QA gate results in `reports/qa/` (skipped rules included); what an agent is shown is filtered by the
   tools it is given.
+- **Kubernetes**: only `release` holds a cluster credential, a token of the `release` ServiceAccount
+  (`infra/k8s/release-rbac.yaml`), written to `.env` by the operator setup and passed to that service
+  alone; only its image contains kubectl. Its Role, in the `credit-serving` namespace only, lets it
+  read and roll the two serving Deployments (by name), create them the first time, read pods and
+  ReplicaSets, and reach pods through the API server's proxy for the checks. It cannot delete
+  anything, exec into pods, read Secrets, create pods or Services, touch RBAC or the quota, or act in
+  any other namespace. Every container can reach the API server, but without that token every
+  request is refused (401/403). The namespace enforces restricted Pod Security and a resource quota,
+  and serving pods get no service account token. Tested in every container (`tests/test_access.py`,
+  `kubectl auth can-i` for each allowed and denied verb).
 - **Study reference data** (`processed-data/reference/`: canonical table and fixed holdout): written by
   setup, readable only by QA. The `data` and `training` policies carry an explicit Deny on it, so
   training can never see the holdout and no step can change it.
@@ -172,6 +198,60 @@ whose holdout ROC AUC drops by more than 0.02 on any perturbed copy of the holdo
 run id, trigger, git commit and image, gate path and SHA-256 with the full gate results, dataset id and hash,
 each stage with its times, CPU seconds and LLM usage (zero here), every decision with its reason, concerns
 (agents only), candidate, reports and outcome.
+
+## Release (Kubernetes)
+
+`python3 -m pipeline_classic.release` runs on the host like `run.py` and holds no credentials; the release
+step container (`tools/release.py`) is the only one with a cluster credential. Release only ever starts
+from a recorded human approval: it never runs as part of a pipeline run.
+
+| Phase | Where | Does |
+|---|---|---|
+| prepare | release container | refuses unless the run (default: the registry's production model) has `approval.json` with decision approve and its model file matches the SHA-256 recorded at registration; hands over the verified file |
+| build, push | host | serving image = serving code + that model file (`serving/Dockerfile`), pushed to the local registry; deployed by digest |
+| canary | release container | one canary pod next to the 3 stable pods behind one Service, so about 25% of the traffic once it is ready (the first deployment has no stable version: the canary alone) |
+| checks | release container | canary ready; on every canary pod, health (serves the expected model, image commit and track) and smoke predictions (its scores on 6 synthetic clients equal the registry model's); then 24 requests through the Service: all answered, some by the canary, its answers correct. Stops at the first failure |
+| decide | `pipeline_classic/rules.py` | promote only if every check passed, else roll back |
+| promote / roll back | release container | promote: the stable Deployment rolls to the new version one pod at a time with none down, every stable pod is checked again (if one fails: back to the previous revision), the canary is scaled to 0. Roll back: the canary is scaled to 0, stable untouched and re-checked |
+| report | release container | `reports/deployments/<deployment_id>/report.json`, written once: target and its approval, image, cluster state before and after, every phase with times, every check, the decision, the outcome |
+
+- **Startup check in the pod**: the release step sets `MODEL_SHA256` in the Deployment from the registry;
+  the API refuses to start unless the baked model file has that hash, then loads it with the pipeline's
+  allow-list (`tools/model_file.py`). A pod can serve only the file the registry recorded and a person
+  approved.
+- **Failing-deployment scenarios** (`--fault`, `serving/faults/`): a real serving image plus one layer.
+  `crash` exits at startup: the canary never becomes ready, never receives traffic, and is rolled back
+  with the crash message from the pod status. `wrong_scores` is healthy and ready but returns 1 - p: only
+  the smoke predictions catch it. The production image never contains this code.
+- **Manual rollback**: `release rollback --reason ...` puts the stable Deployment back on the revision
+  before the current one (`kubectl rollout undo`), after re-checking that revision's model approval and
+  file, then checks every pod; Kubernetes keeps the revisions (`kubectl -n credit-serving rollout history
+  deployment/credit-api`). The registry's production pointer does not move: what was approved stays
+  recorded, the report says what the cluster serves.
+- **Release never deletes**: a failed canary is scaled to 0 and a bad stable version is rolled back, so
+  the cluster keeps every revision, as the buckets keep every version.
+
+Release design choices:
+
+- **Model baked into the image** (not pulled at startup): one digest names code and model together, the
+  cluster holds no storage credential and keeps serving if RustFS is down, and a rollback is just an
+  earlier digest. The host builds it because only the host has Docker; it never holds credentials, and
+  the pod re-checks the file's hash against the registry, so the host cannot swap the model unnoticed.
+- **Local registry** (CNCF Distribution, pinned): makes build, push and deploy-by-digest real. Docker
+  Desktop's Kubernetes pulls through the same Docker engine at `localhost:5001`; host only, delete off.
+- **kubectl in the release image**, pinned and checksum-verified, as the only cluster client: every cluster
+  call is a kubectl command one can rerun by hand in a demo, and it maps one to one onto the Role's verbs.
+- **Canary by replica ratio** (3 stable : 1 canary behind one Service), not a service mesh or ingress
+  weights: no new component, and the split is what kube-proxy does. Limit: until the checks finish (a few
+  seconds), a ready but wrong canary answers about a quarter of the requests; a crashing one gets none,
+  because unready pods receive no traffic.
+- **Checks through the API server's proxy** (`pods/proxy`, `services/proxy`): the release container needs
+  no network path into the cluster, and RBAC decides who may call the pods. The requests go through a
+  local `kubectl proxy` holding the release credentials: `kubectl create --raw` posts JSON without a
+  Content-Type, which FastAPI refuses (found by the second canary of v1).
+- **The operator setup** (`infra/k8s/setup_cluster.py`) is the cluster's iam-init: the admin context creates
+  the namespace, the quota, the release identity and the Service once. Pipeline code never uses the admin
+  context. Note for CI (Block G): the runner's user also has Docker Desktop's admin kubeconfig.
 
 ## Design choices
 
