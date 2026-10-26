@@ -22,7 +22,7 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
   - [x] Block D: shared tools, classic pipeline, run records, baseline runs (results in [`experiments/scenarios.md`](experiments/scenarios.md#classic-pipeline-runs-block-d))
   - [x] Block E: tool-calling evaluation (five agent-like tools, single and multi turn, thinking on/off; results in [`experiments/toolcall_eval.md`](experiments/toolcall_eval.md))
 - [ ] Phase 3: completing the classic pipeline
-  - [x] Block F: model API, canary release on Kubernetes with automatic and manual rollback, deployment reports (see [Release](#release-kubernetes))
+  - [x] Block F: model API, canary release on Kubernetes with automatic and manual rollback, deployment reports (see [Release](#release-kubernetes); runs in [`experiments/deployments.md`](experiments/deployments.md))
   - [ ] Block G: CI/CD and notifications
   - [ ] Block H: approval interface
 - [ ] Phase 4: agents

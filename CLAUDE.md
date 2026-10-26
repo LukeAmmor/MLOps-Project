@@ -79,6 +79,7 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - Run records, approval records and registry facts are write-once on the server (If-None-Match: *, supported by RustFS 1.0.3, tested live), via tools.storage.put_new.
 - Recorded facts are never rewritten. A mistake gets a correction record next to it, written with setup credentials (python -m tools.registry correct-approver), and every reader in tools/registry.py applies it, keeping the recorded value. The v1 approval of classic-20261024T162052Z-f2f41d was recorded as "Elmine Sidi Mohamed" and corrected to "Amine Ammor" (corrected by Amine Ammor, 2026-10-24).
 - Production: v1 (classic-20261024T162052Z-f2f41d) stays production for all experiment runs. v2 stays undecided (awaiting approval). Approvals and rejections are run by the owner only.
+- Release (Block F, chosen by the owner): the model is baked into the serving image and the pod refuses to start unless the file's SHA-256 equals the registry's; local registry (CNCF Distribution 3.1.2, pinned) at localhost:5001, deploy by digest; kubectl v1.36.1 (checksum pinned) only in the release image. Canary by replica ratio (3 stable : 1 canary behind one Service). Release checks go through the API server proxy (via a local kubectl proxy holding the release credentials). Release never deletes: a failed canary is scaled to 0.
 
 ## Status
 - Phase 1 (core services): done
@@ -87,13 +88,14 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - Phase 2 Block C (quality gate, ablation config): done
 - Phase 2 Block D (shared tools, classic pipeline, run records, baseline runs): done. Results in experiments/scenarios.md
 - Phase 2 Block E (extended tool-calling evaluation): done. Results in experiments/toolcall_eval.md. Pilot documented there and excluded from results. Agent setting accepted by the owner (2026-10-26): thinking off, greedy (temperature 0), 144/144 steps correct and fully repeatable. Result CSVs stay out of git; raw JSON lines are committed.
-- Phase 3 Block F (serving and release on Kubernetes): in progress
+- Phase 3 Block F (serving and release on Kubernetes): done. Results in experiments/deployments.md. v1 serves on localhost:8080 (namespace credit-serving).
+- Phase 3 Block G (CI/CD and notifications): next
 
 ## Current task: Phase 3, completing the classic pipeline
 
 Goal: the classic pipeline runs end to end as the spec requires (CI/CD trigger, deployed model, approval interface). No agents yet. Work block by block; after each block commit, push, stop and summarize.
 
-### Block F: serving and release on Kubernetes
+### Block F: serving and release on Kubernetes (done)
 - FastAPI serving image that loads a registered skops model and exposes prediction and health endpoints. Do not use port 8000.
 - Dedicated Kubernetes namespace. Only the release container gets cluster access, through credentials limited by RBAC to that namespace. Add access tests proving no other step can reach the cluster.
 - Release deploys only models with a recorded human approval. Refuse anything else, and test that refusal.
