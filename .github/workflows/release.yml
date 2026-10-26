@@ -1,0 +1,77 @@
+# Release to Kubernetes, started by hand after the owner has approved a run, or a
+# manual rollback. Release refuses anything without a recorded human approval
+# (tools/release.py). The orchestrator posts every outcome on Discord and writes it to
+# the job summary: promoted, rolled back by the checks, rolled back by an operator,
+# unchanged, refused, failed. This workflow posts only when the job fails or is
+# cancelled before the orchestrator could.
+# Job: green promoted, unchanged or manual rollback; red rolled back by the checks,
+# refused or failed.
+name: Release
+run-name: "${{ inputs.action == 'rollback' && 'Manual rollback' || format('Release {0}', inputs.run_id || 'production') }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: deploy a model, or roll the stable version back to its previous revision
+        type: choice
+        options: [deploy, rollback]
+        default: deploy
+      run_id:
+        description: "deploy: run id of an approved run (empty: the registry's production model)"
+        type: string
+        required: false
+      fault:
+        description: "deploy: failing-deployment scenario (a deliberately broken image)"
+        type: choice
+        options: [none, crash, wrong_scores]
+        default: none
+      reason:
+        description: "rollback: why (required, kept in the deployment report)"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  KUBECONFIG: /dev/null  # release uses its own namespaced token inside the release container
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: [self-hosted, linux, x64, mlops-wsl]
+    timeout-minutes: 30
+    steps:
+      - name: Use the project's .env (read in place, never copied)
+        run: echo "MLOPS_ENV_FILE=$HOME/MLOps-Project/.env" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Release
+        id: release
+        env:  # inputs go through the environment, never into the script text
+          ACTION: ${{ inputs.action }}
+          RUN_ID: ${{ inputs.run_id }}
+          FAULT: ${{ inputs.fault }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          if [ "$ACTION" = rollback ]; then
+            python3 -m pipeline_classic.release rollback --reason "$REASON"
+          else
+            args=(deploy)
+            if [ -n "$RUN_ID" ]; then args+=(--run "$RUN_ID"); fi
+            if [ "$FAULT" != none ]; then args+=(--fault "$FAULT"); fi
+            python3 -m pipeline_classic.release "${args[@]}"
+          fi
+
+      - name: Notify (only if the release could not report)
+        if: (failure() || cancelled()) && steps.release.outcome != 'failure'
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: python3 -m pipeline_classic.notify job-failed

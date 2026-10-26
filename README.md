@@ -34,7 +34,8 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 | `infra/` | Compose stack, MLflow, pipeline and release images, IAM policies, bootstrap jobs, Kubernetes namespace and release identity (`k8s/`) |
 | `configs/` | Declarative settings: `quality_gate.yaml` (data and QA rules, each switchable), `ablations/` (gate copies with one switch flipped) |
 | `agents/` | Data, Training, QA and Release agents (agentic version) |
-| `pipeline_classic/` | Scripted version: `rules.py` (the fixed decision rules), `steps.py` (stages run in the step containers), `run.py` (host orchestrator), `approve.py` (human approval) |
+| `pipeline_classic/` | Scripted version: `rules.py` (the fixed decision rules), `steps.py` (stages run in the step containers), `run.py` (host orchestrator), `approve.py` (human approval), `release.py` (release orchestrator), `notify.py` (Discord notifications and CI job summaries) |
+| `.github/workflows/` | CI/CD on the self-hosted runner: `tests.yml` (every push), `pipeline.yml` and `release.yml` (started by hand) |
 | `tools/` | Tools shared by both versions: `data`, `training`, `evaluation`, `quality_gate`, `registry`, `run_record`, `storage` |
 | `serving/` | FastAPI model API (`app.py`), its image (one approved model baked in), and deliberately broken variants for the failing-deployment scenarios (`faults/`) |
 | `ui/` | Streamlit interface |
@@ -60,7 +61,9 @@ docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup \
     python -m experiments.fault_generator > experiments/manifests/scenarios.json
 
 # Run the classic pipeline on one upload (rebuilds the image from the current commit first).
-# Ends awaiting approval (exit 0), stopped by a gate rule (exit 2) or failed (exit 1).
+# Ends awaiting approval (exit 0), stopped by a gate rule (exit 2) or failed (exit 1). Posts the
+# outcome on Discord when DISCORD_WEBHOOK_URL is set (--no-notify: not this time). In CI: the
+# Pipeline workflow (see CI/CD below)
 python3 -m pipeline_classic.run --upload upload-01 [--gate configs/ablations/group_distribution_on.yaml] [--out DIR]
 
 # Human approval of a run awaiting it: the only way into production
@@ -80,7 +83,8 @@ python3 -m experiments.toolcall_eval summarize experiments/results/block_e/toolc
 
 # Kubernetes, once (operator, admin context of Docker Desktop's cluster): namespace, release
 # identity and Service; writes the release token into .env. Then release an approved model.
-# Ends promoted (exit 0), rolled back by the checks (2), refused (3) or failed (1).
+# Ends promoted (exit 0), rolled back by the checks (2), refused (3) or failed (1); posted on
+# Discord like a pipeline run. In CI: the Release workflow.
 python3 infra/k8s/setup_cluster.py
 python3 -m pipeline_classic.release deploy [--run <run_id>] [--fault crash|wrong_scores] [--out DIR]
 python3 -m pipeline_classic.release rollback --reason "..."     # stable back to its previous revision
@@ -95,7 +99,7 @@ docker compose --env-file .env -f infra/docker-compose.yml down
 docker compose --env-file .env -f infra/docker-compose.yml down -v
 
 # Tests
-docker compose --env-file .env -f infra/docker-compose.yml run --rm unit-tests   # offline (no network)
+tests/run_unit_tests.sh [pytest args]           # offline (no network), this tree mounted read-only
 tests/run_access_tests.sh                       # least privilege + runtime, in every step container
 python3 -m venv .venv && .venv/bin/pip install -r requirements.lock.txt   # once, for the host smoke test
 .venv/bin/python tests/smoke_core_services.py   # operator smoke test (root keys, MLflow admin)
@@ -168,6 +172,8 @@ servers and the live cluster.
   request is refused (401/403). The namespace enforces restricted Pod Security and a resource quota,
   and serving pods get no service account token. Tested in every container (`tests/test_access.py`,
   `kubectl auth can-i` for each allowed and denied verb).
+- **Discord webhook**: `DISCORD_WEBHOOK_URL` in `.env` is read only by the host-side notifier
+  (`pipeline_classic/notify.py`); no container receives it (`tests/check_compose_isolation.py`).
 - **Study reference data** (`processed-data/reference/`: canonical table and fixed holdout): written by
   setup, readable only by QA. The `data` and `training` policies carry an explicit Deny on it, so
   training can never see the holdout and no step can change it.
@@ -251,7 +257,54 @@ Release design choices:
   Content-Type, which FastAPI refuses (found by the second canary of v1).
 - **The operator setup** (`infra/k8s/setup_cluster.py`) is the cluster's iam-init: the admin context creates
   the namespace, the quota, the release identity and the Service once. Pipeline code never uses the admin
-  context. Note for CI (Block G): the runner's user also has Docker Desktop's admin kubeconfig.
+  context. The CI runner's user also has Docker Desktop's admin kubeconfig: the workflows set
+  `KUBECONFIG=/dev/null` and never call kubectl (see [CI/CD](#cicd-github-actions)).
+
+## CI/CD (GitHub Actions)
+
+Three workflows (`.github/workflows/`) run on one self-hosted runner in WSL, `mlops-wsl`, registered by
+the owner (runner v2.338.2; it updates itself, because GitHub stops sending jobs to outdated runners).
+It runs one job at a time, so jobs queue instead of sharing the stack. Keep it running in its own
+terminal: `cd ~/actions-runner && ./run.sh`.
+
+| Workflow | Trigger | Runs | Job result |
+|---|---|---|---|
+| Tests | every push to `main`, or by hand | `tests/run_unit_tests.sh`, then `tests/run_access_tests.sh` (every identity, live stack and cluster) | red on any failure |
+| Pipeline | by hand: upload id, gate (`study` or `ablation`) | `pipeline_classic.run` on that commit | green awaiting approval; red stopped by a gate rule or failed |
+| Release | by hand: `deploy` (a run id or production, optional fault) or `rollback` (a reason) | `pipeline_classic.release` | green promoted, unchanged or manual rollback; red rolled back by the checks, refused or failed |
+
+To start one: GitHub, Actions, pick the workflow, Run workflow.
+
+- **Human approval stays outside CI**: the Pipeline workflow stops at "awaiting approval"; the owner
+  approves or rejects on the host (`pipeline_classic.approve`), then starts the Release workflow, which
+  refuses anything without a recorded approval. No workflow step runs `approve` (`tests/test_workflows.py`).
+- **Triggers**: a pipeline run is started by data, not code: the study needs exactly one controlled run
+  per upload and gate, so it is started with the upload id. A push starts the tests, so every change is
+  tested on this machine before the pipeline uses it. No trigger on new uploads: it would need polling or
+  a GitHub token stored here.
+- **Notifications** (`pipeline_classic/notify.py`, standard library only): the orchestrators post how every
+  pipeline run ended (awaiting approval, with the QA rules and the approve command; stopped, with the
+  failed rules; failed) and every release (promoted; rolled back automatically, with the failed check;
+  manual rollback; unchanged; refused; failed), with what serves now and the link to the CI run. In CI the
+  same text goes to the job summary. Manual runs on the host post too (`--no-notify` to skip, e.g. for
+  batches of study runs). A workflow posts by itself only when its job fails or is cancelled before an
+  orchestrator could report; if the checkout itself fails, nothing can be posted (GitHub still shows the
+  failed run). Messages list only rules that ran and cannot mention anyone; a failed post is a warning
+  and never changes the outcome.
+- **Secrets stay in `~/MLOps-Project/.env`**: the runner's checkout reads it in place (`MLOPS_ENV_FILE`);
+  nothing is copied and the repository has no GitHub secrets.
+- **Records**: a run or release started by CI is recorded with `via: ci`, the GitHub user who started it
+  and the link to its CI run (`trigger.ci_run` in the run record, `requested.ci_run` in the deployment
+  report). Deployment reports are schema 2 from Block G on: `requested.target` names the model asked for
+  (a run id or `production`); the Block F reports are schema 1.
+- **Runner security**: the runner executes any workflow of this private repository as the owner's WSL
+  user, who has Docker and Docker Desktop's admin kubeconfig. The workflows set `KUBECONFIG=/dev/null`
+  (release uses its own namespaced token inside the release container), give the job token read-only
+  access, pin `actions/checkout` by commit without keeping its credentials, and pass inputs through
+  environment variables, never into script text (`tests/test_workflows.py`). The repository must stay
+  private, with no other writers.
+- **Shared stack**: CI uses the running `mlops` compose stack and the same image tags as manual commands,
+  and never starts or recreates services. Do not run pipeline or release commands by hand while a job runs.
 
 ## Design choices
 

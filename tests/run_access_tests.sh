@@ -9,7 +9,7 @@
 # 4. probe objects removed with all their versions, even if a test failed
 set -uo pipefail
 cd "$(dirname "$0")/.."
-COMPOSE=(docker compose --env-file .env -f infra/docker-compose.yml)
+COMPOSE=(docker compose --env-file "${MLOPS_ENV_FILE:-.env}" -f infra/docker-compose.yml)  # MLOPS_ENV_FILE: the CI checkout uses ~/MLOps-Project/.env
 PROBES=("${COMPOSE[@]}" run --rm --no-deps -T setup python -m tests.access_probes)
 
 status=0
