@@ -215,7 +215,8 @@ def test_stage_refuses_the_wrong_step_identity(monkeypatch):
 
 # The orchestrator runs on the host, where only the standard library is available.
 HOST_MODULES = ["tools/run_record.py", "pipeline_classic/run.py", "pipeline_classic/approve.py",
-                "pipeline_classic/rules.py", "pipeline_classic/__init__.py", "tools/__init__.py"]
+                "pipeline_classic/release.py", "pipeline_classic/rules.py", "pipeline_classic/__init__.py",
+                "tools/__init__.py"]
 PROJECT_STDLIB_ONLY = {"tools", "tools.run_record", "pipeline_classic", "pipeline_classic.run",
                        "pipeline_classic.rules"}
 

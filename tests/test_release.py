@@ -1,14 +1,19 @@
 """Unit tests (no network, no cluster) for the release tools (tools/release.py) and the
 classic release rule: approval checks and refusals, canary checks, promotion, automatic
 and manual rollback, the deployment manifest and the deployment report. The cluster is
-an in-memory fake of the credit-serving namespace with the calls release makes."""
+an in-memory fake of the credit-serving namespace with the calls release makes. Also the
+host side (pipeline_classic/release.py) and the HTTP client of the real cluster."""
+import argparse
 import copy
+import io
 import json
+import urllib.error
 
 import pandas as pd
 import pytest
 
-from pipeline_classic import rules
+from pipeline_classic import release as host_release
+from pipeline_classic import rules, steps
 from tests.fakes import MemoryS3, credit_table
 from tools import registry, release
 from tools.model_file import load_model, predict_scores
@@ -407,3 +412,73 @@ def test_canary_rule_promotes_only_when_every_check_passed():
     rolled = rules.after_canary_checks([ok, bad])
     assert rolled["decision"] == "rollback" and "scores differ" in rolled["reason"]
     assert rules.after_canary_checks([])["decision"] == "rollback"
+
+
+# --- host side and the real cluster's HTTP client -----------------------------------------------
+
+def test_host_side_mirrors_the_release_constants():
+    assert host_release.REPOSITORY == release.REPOSITORY
+    assert set(host_release.FAULTS) == release.FAULTS
+
+
+def test_host_deploy_stops_at_a_refusal_without_building(monkeypatch, tmp_path):
+    # Found live: the host looked for a key release_prepare never returns, and crashed
+    # after the refusal had been stored.
+    monkeypatch.setattr(steps, "s3_client", MemoryS3)  # empty registry: nothing approved
+    stages = []
+
+    def release_stage(stage, inputs, timeout=900):
+        stages.append(stage)
+        return steps.STAGES[stage](inputs)["outputs"]
+
+    def must_not_build(*args, **kwargs):
+        raise AssertionError("a refused release must not build an image")
+
+    monkeypatch.setattr(host_release, "git_state", lambda: (COMMIT, False))
+    monkeypatch.setattr(host_release, "build_step_images", lambda commit: None)
+    monkeypatch.setattr(host_release, "check_services", lambda: None)
+    monkeypatch.setattr(host_release, "release_stage", release_stage)
+    monkeypatch.setattr(host_release, "build_serving_image", must_not_build)
+    args = argparse.Namespace(run=RUN_A, fault=None, allow_dirty=False, out=tmp_path)
+    assert host_release.deploy(args, {"requested_by": "tester", "via": "manual"}) == 3
+    assert stages == ["release_prepare"]
+    [saved] = tmp_path.glob("deploy-*.json")
+    report = json.loads(saved.read_text())
+    assert report["outcome"]["status"] == "refused" and RUN_A in report["outcome"]["reason"]
+
+
+@pytest.fixture
+def http_cluster(monkeypatch):
+    cluster = release.KubectlCluster(env={"KUBE_API_SERVER": "https://cluster.invalid:6443",
+                                          "KUBE_CA_DATA": "Y2E=", "KUBE_TOKEN": "token"})
+    cluster._proxy = "http://127.0.0.1:1"  # as if kubectl proxy were running
+    sent = []
+
+    def urlopen(request, timeout):
+        sent.append(request)
+        if request.full_url.endswith("/forbidden"):
+            raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(b'{"reason":"Forbidden"}'))
+        return io.BytesIO(b'{"scores": [0.25]}')
+
+    monkeypatch.setattr(release.urllib.request, "urlopen", urlopen)
+    return cluster, sent
+
+
+def test_cluster_posts_json_through_the_api_server_proxy(http_cluster):
+    # Found live: kubectl create --raw posts without a Content-Type, and the API refuses it.
+    cluster, sent = http_cluster
+    assert cluster.service_post("/predict", {"rows": []}) == {"scores": [0.25]}
+    cluster.pod_get("credit-api-canary-abc", "/ready")
+    post, get = sent
+    assert post.get_method() == "POST" and post.get_header("Content-type") == "application/json"
+    assert json.loads(post.data) == {"rows": []}
+    assert post.full_url == ("http://127.0.0.1:1/api/v1/namespaces/credit-serving/services/credit-api:http"
+                             "/proxy/predict")
+    assert get.get_method() == "GET" and get.data is None
+    assert get.full_url.endswith("/namespaces/credit-serving/pods/credit-api-canary-abc:8080/proxy/ready")
+
+
+def test_cluster_http_errors_are_release_errors(http_cluster):
+    cluster, _ = http_cluster
+    with pytest.raises(release.KubeError, match="HTTP 403"):
+        cluster.pod_get("credit-api-abc", "/forbidden")
