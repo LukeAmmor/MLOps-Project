@@ -175,7 +175,7 @@ def deploy(args, requested: dict) -> int:
     base = {"deployment_id": deployment_id, "target_run_id": args.run} | requested
 
     prepared = release_stage("release_prepare", base, timeout=300)
-    if "refused" in prepared:
+    if "report" in prepared:  # refused: the release step wrote the report, nothing was built
         return finish(prepared["report"], prepared["report_ref"], args.out)
     target = prepared["target"]
     phases = []
