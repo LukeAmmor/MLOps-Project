@@ -45,6 +45,8 @@ import secrets
 import subprocess
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
@@ -301,6 +303,7 @@ class KubectlCluster:
         with os.fdopen(fd, "w") as f:
             json.dump(config, f)
         atexit.register(lambda: os.path.exists(self.kubeconfig) and os.remove(self.kubeconfig))
+        self._proxy = None
 
     def kubectl(self, *args: str, stdin: str | None = None, timeout: float = 60) -> str:
         cmd = ["kubectl", "--kubeconfig", self.kubeconfig, "--namespace", self.namespace, *args]
@@ -336,21 +339,43 @@ class KubectlCluster:
         self.kubectl("rollout", "undo", f"deployment/{name}", f"--to-revision={revision}")
 
     # HTTP to the pods, through the API server's proxy: no other network path is needed,
-    # and RBAC (pods/proxy, services/proxy) decides who may do it.
+    # and RBAC (pods/proxy, services/proxy) decides who may do it. The requests go through
+    # a local `kubectl proxy` holding the release credentials, because `kubectl create --raw`
+    # sends a body without a Content-Type, which the API (FastAPI) refuses as JSON.
     def pod_get(self, pod: str, path: str) -> dict:
-        return json.loads(self.kubectl("get", "--raw", f"{self._ns_path()}/pods/{pod}:{CONTAINER_PORT}/proxy{path}"))
+        return self._http("GET", f"/pods/{pod}:{CONTAINER_PORT}/proxy{path}")
 
     def pod_post(self, pod: str, path: str, body: dict) -> dict:
-        return json.loads(self.kubectl("create", "--raw", f"{self._ns_path()}/pods/{pod}:{CONTAINER_PORT}/proxy{path}",
-                                       "-f", "-", stdin=json.dumps(body)))
+        return self._http("POST", f"/pods/{pod}:{CONTAINER_PORT}/proxy{path}", body)
 
     def service_post(self, path: str, body: dict) -> dict:
-        return json.loads(self.kubectl("create", "--raw",
-                                       f"{self._ns_path()}/services/{SERVICE}:{SERVICE_PORT_NAME}/proxy{path}",
-                                       "-f", "-", stdin=json.dumps(body)))
+        return self._http("POST", f"/services/{SERVICE}:{SERVICE_PORT_NAME}/proxy{path}", body)
 
-    def _ns_path(self) -> str:
-        return f"/api/v1/namespaces/{self.namespace}"
+    def _proxy_url(self) -> str:
+        """Start `kubectl proxy` once, on a free port of 127.0.0.1 inside this container."""
+        if self._proxy is None:
+            proc = subprocess.Popen(["kubectl", "--kubeconfig", self.kubeconfig, "proxy", "--address=127.0.0.1",
+                                     "--port=0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            line = proc.stdout.readline()  # "Starting to serve on 127.0.0.1:<port>"
+            port = re.search(r"127\.0\.0\.1:(\d+)", line)
+            if not port:
+                proc.kill()
+                raise KubeError(f"kubectl proxy did not start: {line.strip() or proc.stderr.read().strip()}")
+            atexit.register(proc.terminate)
+            self._proxy = f"http://127.0.0.1:{port.group(1)}"
+        return self._proxy
+
+    def _http(self, method: str, path: str, body: dict | None = None, timeout: float = 30) -> dict:
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(f"{self._proxy_url()}/api/v1/namespaces/{self.namespace}{path}", data=data,
+                                         method=method, headers={"Content-Type": "application/json"} if data else {})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as e:
+            raise KubeError(f"{method} {path}: HTTP {e.code} {e.read()[:300].decode(errors='replace')}") from None
+        except (urllib.error.URLError, TimeoutError) as e:
+            raise KubeError(f"{method} {path}: {e}") from None
 
 
 # --- cluster state ----------------------------------------------------------------------------
