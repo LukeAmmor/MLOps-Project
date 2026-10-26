@@ -26,61 +26,40 @@ Features: every column except id (an identifier), sex and the target. Sex is the
 sensitive feature: it is never a model input, only used to measure fairness (QA).
 Leaving it out does not remove proxy effects, which is why fairness is still measured.
 
-Model files use skops instead of pickle: loading a pickle can run arbitrary code,
-loading a skops file only builds allow-listed types (TRUSTED_TYPES). skops output is
-not byte-identical across runs (member names come from object ids), so reproducibility
-is shown with prediction_fingerprint, a hash of the model's scores.
+The model file contract (features, skops files, the type allow-list) lives in
+tools/model_file.py, which the serving image shares; it is re-exported here.
 """
-import hashlib
 import tempfile
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
-import skops.io as sio
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold, cross_val_score
 
 from tools.data import ID, SENSITIVE, TARGET
+from tools.model_file import (  # noqa: F401  (re-exported: callers use tools.training)
+    CATEGORICAL,
+    FEATURES,
+    MODEL_FORMAT,
+    TRUSTED_TYPES,
+    UntrustedModelError,
+    dump_model,
+    features,
+    load_model,
+    predict_scores,
+    prediction_fingerprint,
+)
 
-FEATURES = [
-    "limit_bal", "education", "marriage", "age",
-    "pay_1", "pay_2", "pay_3", "pay_4", "pay_5", "pay_6",
-    "bill_amt1", "bill_amt2", "bill_amt3", "bill_amt4", "bill_amt5", "bill_amt6",
-    "pay_amt1", "pay_amt2", "pay_amt3", "pay_amt4", "pay_amt5", "pay_amt6",
-]
-CATEGORICAL = ["education", "marriage"]
 SEED = 2028          # distinct from the holdout (2026) and version (2027) seeds
 CV_FOLDS = 5
 
 EXPERIMENT = "credit-default"   # MLflow experiment; training may write, registry may read
 MODEL_ARTIFACT = "model/model.skops"
-MODEL_FORMAT = "skops"
-
-# Types a model file may contain beyond skops' default trust (scikit-learn estimators,
-# NumPy and builtins). Exactly what a fitted HistGradientBoostingClassifier needs;
-# anything else makes load_model refuse the file.
-TRUSTED_TYPES = frozenset({
-    "functools.partial",
-    "sklearn.ensemble._hist_gradient_boosting.predictor.TreePredictor",
-    "sklearn.utils.validation.check_array",
-})
-
-
-class UntrustedModelError(ValueError):
-    """A model file contains types outside TRUSTED_TYPES."""
 
 
 def build_model(seed: int = SEED) -> HistGradientBoostingClassifier:
     return HistGradientBoostingClassifier(categorical_features=CATEGORICAL, early_stopping=False, random_state=seed)
-
-
-def features(df: pd.DataFrame) -> pd.DataFrame:
-    missing = [c for c in FEATURES if c not in df.columns]
-    if missing:
-        raise ValueError(f"missing feature columns {missing}")
-    return df[FEATURES]
 
 
 def train(df: pd.DataFrame, seed: int = SEED) -> tuple[HistGradientBoostingClassifier, dict, dict]:
@@ -115,28 +94,6 @@ def train(df: pd.DataFrame, seed: int = SEED) -> tuple[HistGradientBoostingClass
                                  "l2_regularization", "max_bins", "early_stopping")},
     }
     return model, metrics, params
-
-
-def predict_scores(model, df: pd.DataFrame) -> np.ndarray:
-    """Predicted probability of default for each row."""
-    return model.predict_proba(features(df))[:, 1]
-
-
-def prediction_fingerprint(scores) -> str:
-    """SHA-256 of the scores as float64: equal fingerprints = the models behave identically."""
-    return hashlib.sha256(np.ascontiguousarray(scores, dtype="<f8").tobytes()).hexdigest()
-
-
-def dump_model(model) -> bytes:
-    return sio.dumps(model)
-
-
-def load_model(data: bytes):
-    untrusted = set(sio.get_untrusted_types(data=data))
-    unexpected = untrusted - TRUSTED_TYPES
-    if unexpected:
-        raise UntrustedModelError(f"model file contains untrusted types: {sorted(unexpected)}")
-    return sio.loads(data, trusted=sorted(untrusted))
 
 
 def log_to_mlflow(*, run_name: str, model_bytes: bytes, params: dict, metrics: dict, tags: dict[str, str]) -> dict:
