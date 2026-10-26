@@ -1,0 +1,25 @@
+{
+  "after": null,
+  "before": null,
+  "checks": [],
+  "decision": null,
+  "deployment_id": "deploy-20261026T210008Z-723fcf",
+  "duration_s": 0.0,
+  "ended_at": "2026-10-26T21:00:11.606Z",
+  "image": null,
+  "kind": "deploy",
+  "namespace": "credit-serving",
+  "outcome": {
+    "reason": "run classic-20261024T162150Z-2f970a is unknown: release deploys only models with a recorded human approval",
+    "status": "refused"
+  },
+  "phases": [],
+  "pipeline": "classic",
+  "requested": {
+    "by": "LukeAmmor",
+    "via": "manual"
+  },
+  "schema_version": 1,
+  "started_at": "2026-10-26T21:00:11.606Z",
+  "target": null
+}

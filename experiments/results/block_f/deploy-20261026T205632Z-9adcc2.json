@@ -1,0 +1,182 @@
+{
+  "after": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261026T205632Z-9adcc2",
+      "git_commit": "120268d0f1d283a7bbbc72bbfd2d8581436a7825",
+      "image": "localhost:5001/mlops-serving@sha256:f9eefc002489adcd1dacd6b96853a8589347ec922cbaf22414c3ee3578e25113",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 2
+    },
+    "stable": null
+  },
+  "before": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261026T205346Z-b81d2c",
+      "git_commit": "1937727d875f13c06b7b6bc982454669e2fd2dcc",
+      "image": "localhost:5001/mlops-serving@sha256:a97551b2f19e56603feac6733593d8564147f6989d9875d7074e9d82e63fb700",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 1
+    },
+    "stable": null
+  },
+  "checks": [
+    {
+      "at": "2026-10-26T20:56:47.132Z",
+      "check": "ready",
+      "details": {
+        "pods": [
+          "credit-api-canary-984688fc4-mpdb4"
+        ]
+      },
+      "passed": true,
+      "summary": "1 pod(s) ready in 6s",
+      "target": "credit-api-canary"
+    },
+    {
+      "at": "2026-10-26T20:56:47.219Z",
+      "check": "health",
+      "details": {
+        "git_commit": "120268d0f1d283a7bbbc72bbfd2d8581436a7825",
+        "run_id": "classic-20261024T162052Z-f2f41d",
+        "sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+        "track": "canary"
+      },
+      "passed": true,
+      "summary": "ready, serves classic-20261024T162052Z-f2f41d (a4722b23e44d)",
+      "target": "credit-api-canary-984688fc4-mpdb4"
+    },
+    {
+      "at": "2026-10-26T20:56:47.261Z",
+      "check": "smoke",
+      "details": {},
+      "passed": false,
+      "summary": "/predict failed: The request is invalid: : unknown",
+      "target": "credit-api-canary-984688fc4-mpdb4"
+    }
+  ],
+  "decision": {
+    "decided_by": "fixed_rules",
+    "decision": "rollback",
+    "details": {
+      "checks": 3,
+      "failed_checks": [
+        "smoke"
+      ]
+    },
+    "reason": "canary failed: smoke on credit-api-canary-984688fc4-mpdb4 (/predict failed: The request is invalid: : unknown)"
+  },
+  "deployment_id": "deploy-20261026T205632Z-9adcc2",
+  "duration_s": 7.065,
+  "ended_at": "2026-10-26T20:56:47.448Z",
+  "image": {
+    "fault": null,
+    "git_commit": "120268d0f1d283a7bbbc72bbfd2d8581436a7825",
+    "ref": "localhost:5001/mlops-serving@sha256:f9eefc002489adcd1dacd6b96853a8589347ec922cbaf22414c3ee3578e25113"
+  },
+  "kind": "deploy",
+  "namespace": "credit-serving",
+  "outcome": {
+    "reason": "canary failed: smoke on credit-api-canary-984688fc4-mpdb4 (/predict failed: The request is invalid: : unknown)",
+    "status": "rolled_back"
+  },
+  "phases": [
+    {
+      "detail": {
+        "tag": "localhost:5001/mlops-serving:classic-20261024T162052Z-f2f41d-120268d0f1d2"
+      },
+      "duration_s": 0.856,
+      "ended_at": "2026-10-26T20:56:36.790Z",
+      "phase": "build_image",
+      "started_at": "2026-10-26T20:56:35.934Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "image": "localhost:5001/mlops-serving@sha256:f9eefc002489adcd1dacd6b96853a8589347ec922cbaf22414c3ee3578e25113"
+      },
+      "duration_s": 0.921,
+      "ended_at": "2026-10-26T20:56:37.712Z",
+      "phase": "push_image",
+      "started_at": "2026-10-26T20:56:36.791Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "approved_by": "Amine Ammor",
+        "run_id": "classic-20261024T162052Z-f2f41d"
+      },
+      "duration_s": 0.287,
+      "ended_at": "2026-10-26T20:56:40.670Z",
+      "phase": "resolve",
+      "started_at": "2026-10-26T20:56:40.383Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "replicas": {
+          "canary": 1,
+          "stable": 0
+        }
+      },
+      "duration_s": 0.088,
+      "ended_at": "2026-10-26T20:56:40.758Z",
+      "phase": "canary",
+      "started_at": "2026-10-26T20:56:40.670Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "passed": false
+      },
+      "duration_s": 6.503,
+      "ended_at": "2026-10-26T20:56:47.261Z",
+      "phase": "checks",
+      "started_at": "2026-10-26T20:56:40.758Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "canary": "scaled to 0"
+      },
+      "duration_s": 0.096,
+      "ended_at": "2026-10-26T20:56:47.357Z",
+      "phase": "rollback",
+      "started_at": "2026-10-26T20:56:47.261Z",
+      "status": "completed"
+    }
+  ],
+  "pipeline": "classic",
+  "requested": {
+    "by": "LukeAmmor",
+    "via": "manual"
+  },
+  "schema_version": 1,
+  "started_at": "2026-10-26T20:56:40.383Z",
+  "target": {
+    "approval": {
+      "approver": "Amine Ammor",
+      "at": "2026-10-24T17:12:37.158Z",
+      "decision": "approve",
+      "reason": "First production baseline. Passes all enabled gate criteria on the holdout: ROC AUC 0.783, equalized-odds gap 0.029, no target drift, robustness drop 0.005.",
+      "recorded_approver": "Elmine Sidi Mohamed"
+    },
+    "git_commit": "315da856cca596bfc80270ed0987d7a71e39f082",
+    "is_production": true,
+    "model": {
+      "bucket": "models",
+      "format": "skops",
+      "key": "candidates/classic-20261024T162052Z-f2f41d/model.skops",
+      "sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "version_id": "b5aeb8bc-ac1b-467d-8a2a-459d92cb9ee7"
+    },
+    "run_id": "classic-20261024T162052Z-f2f41d"
+  }
+}

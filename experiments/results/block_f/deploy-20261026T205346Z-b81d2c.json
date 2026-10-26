@@ -1,0 +1,159 @@
+{
+  "after": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261026T205346Z-b81d2c",
+      "git_commit": "1937727d875f13c06b7b6bc982454669e2fd2dcc",
+      "image": "localhost:5001/mlops-serving@sha256:a97551b2f19e56603feac6733593d8564147f6989d9875d7074e9d82e63fb700",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 1
+    },
+    "stable": null
+  },
+  "before": {
+    "canary": null,
+    "stable": null
+  },
+  "checks": [
+    {
+      "at": "2026-10-26T20:55:27.844Z",
+      "check": "ready",
+      "details": {
+        "pods": [
+          {
+            "image": "localhost:5001/mlops-serving@sha256:a97551b2f19e56603feac6733593d8564147f6989d9875d7074e9d82e63fb700",
+            "last_error": "ERROR:    Application startup failed. Exiting.",
+            "pod": "credit-api-canary-5489f69db5-jjtl4",
+            "ready": false,
+            "restarts": 1,
+            "terminating": false,
+            "waiting": "CrashLoopBackOff"
+          }
+        ]
+      },
+      "passed": false,
+      "summary": "pod credit-api-canary-5489f69db5-jjtl4 CrashLoopBackOff (1 restarts): ERROR:    Application startup failed. Exiting.",
+      "target": "credit-api-canary"
+    }
+  ],
+  "decision": {
+    "decided_by": "fixed_rules",
+    "decision": "rollback",
+    "details": {
+      "checks": 1,
+      "failed_checks": [
+        "ready"
+      ]
+    },
+    "reason": "canary failed: ready on credit-api-canary (pod credit-api-canary-5489f69db5-jjtl4 CrashLoopBackOff (1 restarts): ERROR:    Application startup failed. Exiting.)"
+  },
+  "deployment_id": "deploy-20261026T205346Z-b81d2c",
+  "duration_s": 9.298,
+  "ended_at": "2026-10-26T20:55:28.239Z",
+  "image": {
+    "fault": null,
+    "git_commit": "1937727d875f13c06b7b6bc982454669e2fd2dcc",
+    "ref": "localhost:5001/mlops-serving@sha256:a97551b2f19e56603feac6733593d8564147f6989d9875d7074e9d82e63fb700"
+  },
+  "kind": "deploy",
+  "namespace": "credit-serving",
+  "outcome": {
+    "reason": "canary failed: ready on credit-api-canary (pod credit-api-canary-5489f69db5-jjtl4 CrashLoopBackOff (1 restarts): ERROR:    Application startup failed. Exiting.)",
+    "status": "rolled_back"
+  },
+  "phases": [
+    {
+      "detail": {
+        "tag": "localhost:5001/mlops-serving:classic-20261024T162052Z-f2f41d-1937727d875f"
+      },
+      "duration_s": 84.868,
+      "ended_at": "2026-10-26T20:55:14.674Z",
+      "phase": "build_image",
+      "started_at": "2026-10-26T20:53:49.806Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "image": "localhost:5001/mlops-serving@sha256:a97551b2f19e56603feac6733593d8564147f6989d9875d7074e9d82e63fb700"
+      },
+      "duration_s": 1.356,
+      "ended_at": "2026-10-26T20:55:16.031Z",
+      "phase": "push_image",
+      "started_at": "2026-10-26T20:55:14.675Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "approved_by": "Amine Ammor",
+        "run_id": "classic-20261024T162052Z-f2f41d"
+      },
+      "duration_s": 0.295,
+      "ended_at": "2026-10-26T20:55:19.236Z",
+      "phase": "resolve",
+      "started_at": "2026-10-26T20:55:18.941Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "replicas": {
+          "canary": 1,
+          "stable": 0
+        }
+      },
+      "duration_s": 0.079,
+      "ended_at": "2026-10-26T20:55:19.315Z",
+      "phase": "canary",
+      "started_at": "2026-10-26T20:55:19.236Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "passed": false
+      },
+      "duration_s": 8.529,
+      "ended_at": "2026-10-26T20:55:27.844Z",
+      "phase": "checks",
+      "started_at": "2026-10-26T20:55:19.315Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "canary": "scaled to 0"
+      },
+      "duration_s": 0.247,
+      "ended_at": "2026-10-26T20:55:28.091Z",
+      "phase": "rollback",
+      "started_at": "2026-10-26T20:55:27.844Z",
+      "status": "completed"
+    }
+  ],
+  "pipeline": "classic",
+  "requested": {
+    "by": "LukeAmmor",
+    "via": "manual"
+  },
+  "schema_version": 1,
+  "started_at": "2026-10-26T20:55:18.941Z",
+  "target": {
+    "approval": {
+      "approver": "Amine Ammor",
+      "at": "2026-10-24T17:12:37.158Z",
+      "decision": "approve",
+      "reason": "First production baseline. Passes all enabled gate criteria on the holdout: ROC AUC 0.783, equalized-odds gap 0.029, no target drift, robustness drop 0.005.",
+      "recorded_approver": "Elmine Sidi Mohamed"
+    },
+    "git_commit": "315da856cca596bfc80270ed0987d7a71e39f082",
+    "is_production": true,
+    "model": {
+      "bucket": "models",
+      "format": "skops",
+      "key": "candidates/classic-20261024T162052Z-f2f41d/model.skops",
+      "sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "version_id": "b5aeb8bc-ac1b-467d-8a2a-459d92cb9ee7"
+    },
+    "run_id": "classic-20261024T162052Z-f2f41d"
+  }
+}
