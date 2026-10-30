@@ -5,6 +5,7 @@ an in-memory fake of the credit-serving namespace with the calls release makes. 
 host side (pipeline_classic/release.py) and the HTTP client of the real cluster."""
 import argparse
 import copy
+import hashlib
 import io
 import json
 import urllib.error
@@ -482,6 +483,21 @@ def test_host_deploy_stops_at_a_refusal_without_building(monkeypatch, tmp_path):
     report = json.loads(saved.read_text())
     assert report["outcome"]["status"] == "refused" and RUN_A in report["outcome"]["reason"]
     assert report["requested"] == {"by": "tester", "via": "manual", "target": RUN_A}
+
+
+@pytest.mark.parametrize("fault", [None, "crash"])
+def test_serving_builds_are_repeatable(monkeypatch, fault):
+    # Found in CI: the default provenance attestation carries build timestamps, so two builds
+    # of the same model and commit got different digests and never compared "unchanged".
+    model = b"model bytes"
+    target = {"run_id": RUN_A, "model": {"sha256": hashlib.sha256(model).hexdigest()}}
+    commands = []
+    monkeypatch.setattr(host_release.subprocess, "run", lambda cmd, **kwargs: commands.append(cmd))
+    monkeypatch.setattr(host_release, "pushed_digest", lambda tag: f"{release.REPOSITORY}@sha256:{'0' * 64}")
+    host_release.build_serving_image(target, model, COMMIT, fault, [])
+    builds = [cmd for cmd in commands if cmd[:2] == ["docker", "build"]]
+    assert len(builds) == (2 if fault else 1)
+    assert all("--provenance=false" in cmd for cmd in builds)
 
 
 @pytest.fixture

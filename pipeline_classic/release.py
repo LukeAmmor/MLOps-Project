@@ -111,11 +111,13 @@ def build_serving_image(target: dict, model: bytes, commit: str, fault: str | No
     if hashlib.sha256(model).hexdigest() != sha:
         raise PipelineError(f"model file received from release_prepare does not match {sha}")
     tag = f"{REPOSITORY}:{run_id}-{commit[:12]}"
+    # No provenance attestation: it carries build timestamps, so every build of the same
+    # model and commit got a new digest and a repeat deploy was never "unchanged" (Block G).
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "model.skops").write_bytes(model)
 
         def build():
-            subprocess.run(["docker", "build", "--quiet", "-f", str(ROOT / "serving" / "Dockerfile"),
+            subprocess.run(["docker", "build", "--quiet", "--provenance=false", "-f", str(ROOT / "serving" / "Dockerfile"),
                             "--build-context", f"model={tmp}", "--build-arg", f"GIT_COMMIT={commit}",
                             "--build-arg", f"MODEL_RUN_ID={run_id}", "--build-arg", f"MODEL_SHA256={sha}",
                             "-t", tag, str(ROOT)], check=True, stdout=subprocess.DEVNULL)
@@ -134,7 +136,7 @@ def build_serving_image(target: dict, model: bytes, commit: str, fault: str | No
     broken = f"{tag}-fault-{fault}"
 
     def build_broken():
-        subprocess.run(["docker", "build", "--quiet", "-f", str(ROOT / "serving" / "faults" / "Dockerfile"),
+        subprocess.run(["docker", "build", "--quiet", "--provenance=false", "-f", str(ROOT / "serving" / "faults" / "Dockerfile"),
                         "--target", fault, "--build-arg", f"BASE={image}", "-t", broken,
                         str(ROOT / "serving" / "faults")], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["docker", "push", "--quiet", broken], check=True, stdout=subprocess.DEVNULL)
