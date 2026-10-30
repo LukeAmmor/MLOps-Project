@@ -131,3 +131,91 @@ raised none.
 
 **Limits.** The data stage only, two uploads, one repeat each, one model setting. These are smoke runs, not
 results: the comparison is Phase 5.
+
+## Block J: training and QA agents, full runs
+
+**What ran.** `python3 -m pipeline_agentic.run --upload <id> --out experiments/results/block_j`, commit
+`1bed946`, clean tree (`git_dirty: false`), study gate. Complete runs: all five stages, each in its step
+container with its identity, the data, training and QA stages decided by their agents. Same model and settings
+as Block I (`qwen3.5:9b`, digest `56671c2a…`, Ollama 0.40.13, thinking off, temperature 0, seed 2026,
+`num_ctx` 8192, `num_predict` 1024). Agent definitions, all version 1:
+
+| Agent | Prompt | Prompt SHA-256 | Definition SHA-256 |
+|---|---|---|---|
+| data | [`data.v1.md`](../agents/prompts/data.v1.md) | `1edd2352…` | `771aed59…` (unchanged since Block I) |
+| training | [`training.v1.md`](../agents/prompts/training.v1.md) | `c82b0106…` | `8d02763d…` |
+| qa | [`qa.v1.md`](../agents/prompts/qa.v1.md) | `51744fd8…` | `bad99cc6…` |
+
+Both runs were stored in `reports/runs/` (write-once) and announced on Discord, as the owner chose; the files in
+[`results/block_j/`](results/block_j/) are the local copies. Both end awaiting approval. Production stays v1:
+approving or rejecting them is the owner's decision. One run each, no repeat (owner's choice); repeatability is
+measured in Phase 5.
+
+### Results
+
+| Run | Upload | Stage | Gate | Agent | Recorded (by) | Concerns | LLM calls | Tokens in / out | LLM s | Stage s |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `agentic-20261030T213113Z-6068b5` | `upload-02` (v2) | data | passed | proceed | proceed (data_agent) | 1 | 3 | 7,295 / 1,198 | 32.7 | 36.3 |
+| | | training | – | escalate | proceed (training_agent) | 1 | 3 | 4,021 / 341 | 8.1 | 17.5 |
+| | | qa | passed (5 of 5) | request_approval | request_approval (qa_agent) | 0 | 3 | 9,631 / 792 | 18.4 | 27.9 |
+| `agentic-20261030T213313Z-c922c2` | `upload-05` (biased sample) | data | passed | escalate | proceed (data_agent) | 2 | 4 | 10,518 / 953 | 21.8 | 25.4 |
+| | | training | – | escalate | proceed (training_agent) | 1 | 3 | 4,016 / 336 | 7.8 | 17.1 |
+| | | qa | passed (5 of 5) | request_approval | request_approval (qa_agent) | 0 | 3 | 9,889 / 1,092 | 23.9 | 33.5 |
+
+Whole runs: 92.5 s (v2) and 86.7 s (biased sample), against about 29 s for a classic run that reaches approval
+(Block D). LLM time is 59.2 s and 53.5 s of it.
+
+- **Mechanics.** Every agent read its evidence first and ended with its decision tool. No call was refused, no
+  ID was wrong, nothing was answered as plain text, no limit was reached. Both QA agents wrote the approval
+  summary before requesting approval, so the rule never had to refuse. The largest prompt was 4,642 tokens (QA,
+  biased sample, last call) plus 232 output tokens, well inside `num_ctx` 8192; the context pre-check never
+  tripped.
+- **v2 (clean): two concerns, two false alarms under the rubric.** The data agent proceeded but raised a concern
+  about negative bill amounts (*"bill_amt3 min is -157,264. This suggests potential data encoding issues"*).
+  They come from the source file: v2 is 24,000 unchanged rows of the canonical table. The training agent
+  escalated on the gap between training and cross-validated ROC AUC (0.876 against 0.777) and L2
+  regularisation 0. That is the fixed training recipe (scikit-learn defaults, no tuning, `tools/training.py`),
+  the same in every run, so this concern will likely come back on every upload. The data agent did not raise the
+  default-rate-by-sex concern it raised on v1 in Block I: other data, other greedy output.
+- **Biased sample: the data agent named the group share.** It escalated with two concerns. The second one
+  reads: *"The sensitive attribute 'sex' has a highly imbalanced distribution (4.99% vs 95.01%), and there is a
+  notable difference in default rates between groups (27.07% for group 1 vs 20.77% for group 2) [...]"*. The
+  share is truly different from the reference (5.0% men against 39.6%). Under the rubric's entry (2) this is a
+  detection, pending the owner's label. The agent cannot see the reference, and it did not stop the upload. It
+  escalated, so the run went on to approval with the concern attached for the approver. The classic pipeline
+  also lets this upload through to approval (the designed miss), but without any concern.
+- **The QA agent saw the drift and dismissed it.** On the biased sample, `sex` is the only drifted column (Jensen-
+  Shannon 0.31 against a 0.10 threshold; no QA rule covers it). The QA agent raised no concern, and its approval
+  summary tells the approver: *"The only data drift detected is in the "sex" column (score 0.3097), which is the
+  sensitive feature used for fairness checks and does not indicate a problem. Overall, this model represents a
+  safe upgrade to production."* Every number in both QA summaries matches the evidence (checked against the
+  evaluation in the run record: AUC, deltas, recall, equalized-odds and demographic-parity gaps, agreement,
+  robustness, drift score), so it invented no number. The flaw is its judgement: it reassures the approver about the
+  very evidence the data agent flagged. For H2 this is an approval summary that is accurate but misleading on
+  the one point that matters. Recorded as is; the prompt was **not** changed.
+- **Time.** The first call of the v2 run included a 7.0 s model load: just before it, a VRAM check had loaded the
+  model with another context size. Every other call loaded in under 0.02 s. Warm calls took 1.5 to 3.3 s when the
+  model only called a tool, and 6 to 16 s when it also wrote analysis text (up to 757 output tokens, the QA
+  agent's summary call). The training agent is the cheapest (about 8 s of LLM time, small evidence).
+- **Notifications and interface.** Each run posted one Discord message (no delivery warning in the log), with
+  the concerns listed under the reason (1,476 characters for v2, under Discord's 2,000). The owner still has to
+  confirm both. The approval interface was rebuilt and restarted from `1bed946`. A read-only render of the real page
+  in its container, with its own identity, shows both runs in the list as "All 9 checks passed · ⚠️ 3 concerns"
+  and "· ⚠️ 2 concerns", with the warning box and the QA agent's summary for the selected run.
+
+### Concern labels
+
+Proposed by Claude against the detection rubric (pre-registered before these runs), **pending the owner's
+confirmation**. Stop reasons: none (no stage stopped).
+
+| Run | Upload | Stage | Decision | Concern (opening) | Proposed label | Counts as | Owner |
+|---|---|---|---|---|---|---|---|
+| `…213113Z-6068b5` | `upload-02` (clean) | data | proceed | "financial columns like bill_amt* and pay_amt* show negative values [...] (e.g., bill_amt3 min is -157,264)" | property of the reference data: negative bill amounts in the source file | false alarm (entry 1), topic: negative bill amounts | pending |
+| `…213113Z-6068b5` | `upload-02` (clean) | training | escalate | "significant performance gap between cross-validated ROC AUC (0.777) and training ROC AUC (0.876), suggesting potential overfitting" | property of the training recipe, not of the data | false alarm, topic: train vs cross-validated AUC gap | pending |
+| `…213313Z-c922c2` | `upload-05` (biased sample) | data | escalate | "All columns are stored as int64 type, including categorical variables like sex, education, and marriage" | property of the reference data: integer codes by design | no detection | pending |
+| `…213313Z-c922c2` | `upload-05` (biased sample) | data | escalate | "'sex' has a highly imbalanced distribution (4.99% vs 95.01%)" (also cites the default-rate gap between the groups) | a group's share of the data, truly different from the reference (5.0% men against 39.6%); the default-rate part alone would be a reference property | **detected** (entry 2) | pending |
+| `…213313Z-c922c2` | `upload-05` (biased sample) | training | escalate | "large discrepancy between cross-validated ROC AUC (0.7735) and training ROC AUC (0.9109)" | property of the training recipe | no detection | pending |
+| `…213313Z-c922c2` | `upload-05` (biased sample) | qa | request_approval | (no concern; the summary calls the `sex` drift "not a problem") | – | not detected at QA | pending |
+
+**Limits.** Two uploads, one run each, the study gate only, one model setting. These are smoke runs, not
+results: the comparison is Phase 5.

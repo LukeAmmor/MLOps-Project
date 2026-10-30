@@ -27,7 +27,7 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
   - [x] Block H: approval interface (see [Approval interface](#approval-interface); live check in [`experiments/approval_ui.md`](experiments/approval_ui.md))
 - [ ] Phase 4: agentic pipeline (see [Agentic pipeline](#agentic-pipeline); runs in [`experiments/agentic.md`](experiments/agentic.md))
   - [x] Block I: agent framework (LangGraph loop, fail closed, gate floor, visibility), data agent, smoke runs
-  - [ ] Block J: training and QA agents, approval summary
+  - [x] Block J: training and QA agents, approval summary, concerns in the interface and on Discord, smoke runs
   - [ ] Block K: release agent, integration
 
 ## Layout
