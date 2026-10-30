@@ -45,6 +45,7 @@ def test_awaiting_approval_shows_the_qa_evidence_and_how_to_decide():
     assert "Upload `upload-02`, gate `configs/quality_gate.yaml`, commit `fffffff`" in message
     assert "- min_roc_auc: 0.7874 (threshold 0.7), pass" in message
     assert f"python3 -m pipeline_classic.approve {RUN} --decision approve" in message
+    assert "Decide in the approval interface: http://localhost:8501" in message
     assert "CI run" not in message
     ci = notify.pipeline_message(record("awaiting_approval", via="ci", ci_run=CI_RUN))
     assert f"by LukeAmmor (ci)" in ci and ci.endswith(f"CI run: {CI_RUN}")

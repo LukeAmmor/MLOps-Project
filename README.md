@@ -21,10 +21,10 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
   - [x] Block C: quality gate (`configs/quality_gate.yaml`, rules switchable, ablations in `configs/ablations/`), with the scenario mapping kept out of the pipeline image
   - [x] Block D: shared tools, classic pipeline, run records, baseline runs (results in [`experiments/scenarios.md`](experiments/scenarios.md#classic-pipeline-runs-block-d))
   - [x] Block E: tool-calling evaluation (five agent-like tools, single and multi turn, thinking on/off; results in [`experiments/toolcall_eval.md`](experiments/toolcall_eval.md))
-- [ ] Phase 3: completing the classic pipeline
+- [x] Phase 3: completing the classic pipeline
   - [x] Block F: model API, canary release on Kubernetes with automatic and manual rollback, deployment reports (see [Release](#release-kubernetes); runs in [`experiments/deployments.md`](experiments/deployments.md))
-  - [ ] Block G: CI/CD and notifications
-  - [ ] Block H: approval interface
+  - [x] Block G: CI/CD on a self-hosted runner and Discord notifications (see [CI/CD](#cicd-github-actions); runs in [`experiments/ci.md`](experiments/ci.md))
+  - [x] Block H: approval interface (see [Approval interface](#approval-interface))
 - [ ] Phase 4: agents
 
 ## Layout
@@ -36,9 +36,9 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 | `agents/` | Data, Training, QA and Release agents (agentic version) |
 | `pipeline_classic/` | Scripted version: `rules.py` (the fixed decision rules), `steps.py` (stages run in the step containers), `run.py` (host orchestrator), `approve.py` (human approval), `release.py` (release orchestrator), `notify.py` (Discord notifications and CI job summaries) |
 | `.github/workflows/` | CI/CD on the self-hosted runner: `tests.yml` (every push), `pipeline.yml` and `release.yml` (started by hand) |
-| `tools/` | Tools shared by both versions: `data`, `training`, `evaluation`, `quality_gate`, `registry`, `run_record`, `storage` |
+| `tools/` | Tools shared by both versions: `data`, `training`, `evaluation`, `quality_gate`, `registry`, `run_record`, `approval` (the one approval path), `storage` |
 | `serving/` | FastAPI model API (`app.py`), its image (one approved model baked in), and deliberately broken variants for the failing-deployment scenarios (`faults/`) |
-| `ui/` | Streamlit interface |
+| `approval_ui/` | Streamlit approval interface: `app.py` (the page), `data.py` (what it reads, and the decision through `tools/approval.py`), `text.py` (plain-language statuses and checks) |
 | `experiments/` | Dataset design (`datasets.yaml`), dataset preparation, fault generator, manifests, comparison runs, tool-calling evaluation (`toolcall_eval.py`, results in `toolcall_eval.md`). Not in the pipeline image; mounted only into `setup` and `unit-tests` |
 | `tests/` | Tests: unit tests for every tool and the classic pipeline, access/isolation, runtime compatibility, smoke tests |
 
@@ -66,8 +66,12 @@ docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup \
 # Pipeline workflow (see CI/CD below)
 python3 -m pipeline_classic.run --upload upload-01 [--gate configs/ablations/group_distribution_on.yaml] [--out DIR]
 
-# Human approval of a run awaiting it: the only way into production
+# Human approval of a run awaiting it: the only way into production. Same path in the approval
+# interface (http://localhost:8501, started below)
 python3 -m pipeline_classic.approve <run_id> --decision approve|reject --approver "Full Name" --reason "..."
+
+# Approval interface (Streamlit, own identity, localhost only); restarts with Docker once started
+docker compose --env-file .env -f infra/docker-compose.yml --profile ui up -d --build --wait approval-ui
 
 # Correct the approver's name of a recorded approval (operator, setup credentials). Adds
 # approval_correction.json next to the approval and its record; nothing recorded is rewritten
@@ -99,8 +103,8 @@ docker compose --env-file .env -f infra/docker-compose.yml down
 docker compose --env-file .env -f infra/docker-compose.yml down -v
 
 # Tests
-tests/run_unit_tests.sh [pytest args]           # offline (no network), this tree mounted read-only
-tests/run_access_tests.sh                       # least privilege + runtime, in every step container
+tests/run_unit_tests.sh [pytest args]           # offline (no network), this tree mounted read-only (+ ui page tests)
+tests/run_access_tests.sh                       # least privilege + runtime, in every step container and the ui
 python3 -m venv .venv && .venv/bin/pip install -r requirements.lock.txt   # once, for the host smoke test
 .venv/bin/python tests/smoke_core_services.py   # operator smoke test (root keys, MLflow admin)
 ```
@@ -108,6 +112,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.lock.txt   # once
 | Service | URL | Login |
 |---|---|---|
 | RustFS S3 API | http://localhost:9000 | per-identity keys |
+| Approval interface | http://localhost:8501 | none (localhost only; the approver types their name) |
 | Model API (Kubernetes) | http://localhost:8080 (`/health`, `/ready`, `/model`, `POST /predict`) | none |
 | Image registry | http://localhost:5001/v2/ (host only) | none |
 | RustFS console | http://localhost:9001/rustfs/console/ | `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` from `.env` |
@@ -130,6 +135,7 @@ servers and the live cluster.
 | `registry` | – | – | read/write | read (list `qa/` only) | read | – |
 | `release` | – | – | read | write | – | `credit-serving` only (Role) |
 | `recorder` | – | – | – | write `runs/` only | – | – |
+| `approval-ui` | – | – | read registry facts, no model file; write `approval.json`, `production.json` | read `runs/`, `qa/`, `deployments/`; write `runs/*/approval.json` | – | – |
 | `mlflow-server` | – | – | – | – | owns `mlflow-artifacts` | – |
 
 - **Storage**: one RustFS user per identity with one policy (`infra/iam/policies/*.json`), applied by the
@@ -151,8 +157,10 @@ servers and the live cluster.
   reading and writing that prefix (qa and release may write `reports/*`, registry may read it), and the
   registry may list `reports` only under `qa/`: on RustFS (as on AWS) a Deny on the `runs/` prefix alone
   still lets a listing with an empty or partial prefix (`""`, `"r"`) show run-record keys, while an
-  allow-list on `s3:prefix` blocks every listing outside `qa/` (tested live). No identity, the recorder
-  included, can read or list run records; `tests/test_access.py` proves all of it in every container.
+  allow-list on `s3:prefix` blocks every listing outside `qa/` (tested live). No pipeline identity, the
+  recorder included, can read or list run records; `tests/test_access.py` proves all of it in every
+  container. Only the approval interface, which is not a step and serves a person, reads them to show
+  them (`tests/test_access_ui.py`).
 - **Write-once records**: run records, approval records and registry facts are stored with a conditional
   write (`If-None-Match: *`, `tools.storage.put_new`), so the server refuses to replace an existing object,
   even for the write-only recorder, which cannot see whether the key exists (RustFS 1.0.3, tested live in
@@ -180,7 +188,7 @@ servers and the live cluster.
 - **Access-test probes** (`_access-probe/`) exist only while `run_access_tests.sh` runs; the setup job
   then deletes them with every version and delete marker, so versioned buckets hold only real lineage.
   Pipeline code lists buckets only through `tools.storage.iter_objects` / `iter_object_versions`, which
-  skip that prefix; `tests/test_storage.py` fails on any raw boto3 listing call in pipeline code.
+  skip that prefix at the root and as a folder under a prefix (`runs/_access-probe/`, ...); `tests/test_storage.py` fails on any raw boto3 listing call in pipeline code.
 
 ## Classic pipeline
 
@@ -278,7 +286,8 @@ terminal: `cd ~/actions-runner && ./run.sh`.
 To start one: GitHub, Actions, pick the workflow, Run workflow.
 
 - **Human approval stays outside CI**: the Pipeline workflow stops at "awaiting approval"; the owner
-  approves or rejects on the host (`pipeline_classic.approve`), then starts the Release workflow, which
+  approves or rejects in the [approval interface](#approval-interface) or on the host
+  (`pipeline_classic.approve`, the same path), then starts the Release workflow, which
   refuses anything without a recorded approval. No workflow step runs `approve` (`tests/test_workflows.py`).
 - **Triggers**: a pipeline run is started by data, not code: the study needs exactly one controlled run
   per upload and gate, so it is started with the upload id. A push starts the tests, so every change is
@@ -313,6 +322,45 @@ To start one: GitHub, Actions, pick the workflow, Run workflow.
   which Notify reads as already reported (`tests/test_workflows.py`).
 - **Shared stack**: CI uses the running `mlops` compose stack and the same image tags as manual commands,
   and never starts or recreates services. Do not run pipeline or release commands by hand while a job runs.
+
+## Approval interface
+
+The human step between the automatic checks and a release, built for a viewer who is not an engineer
+(`approval_ui/`, Streamlit 1.66, http://localhost:8501).
+
+- **Runs**: every run, newest first (or only those waiting), with a plain-language status (waiting for a
+  decision; approved, waiting for release; approved, in production; rejected; stopped by the checks;
+  failed), the reason in one line, how long it took and who started it. For the selected run: a short
+  summary, the steps with their times, the **checks per rule** (measured value, limit, what it measures),
+  the reports (Evidently drift reports shown in the page, evaluation and run record as JSON, links to the
+  MLflow training run and the CI run) and the decision.
+- **Approve / Reject**: decision, full name and reason, then a confirmation step that repeats the run, the
+  decision and the name; only then is anything written. It calls `tools/approval.py`, the function the
+  command line uses: the registry checks (awaiting approval, name and reason required, written once;
+  on approve, `models/production.json` points at the candidate), then the approval record, validated and
+  written once. A refusal (for example, someone decided in the meantime) is shown as is. After an
+  approval it links to the Release workflow; it never deploys anything itself.
+- **Releases**: what serves now (from the latest deployment report), a live check of the model API's
+  `/health`, and every release with its outcome in words and its canary checks.
+- **What it does not show**: the gate configuration (file, hash, switched-off rules). Only rules that ran
+  are listed, as in the Discord messages; upload ids stay neutral (no scenario names).
+- **Least privilege** (`infra/iam/policies/approval-ui.json`, user `approval-ui`): reads run records,
+  QA reports, deployment reports and the registry's facts (never a model file, never any data); writes only
+  the two `approval.json` files and `production.json`; no delete, no MLflow (not on its network), no cluster
+  credential, only the `storage` network, port bound to `127.0.0.1`. `tests/test_access_ui.py` proves it
+  live in its container, including that it may move the production pointer, without moving it (a
+  conditional write that the existing pointer refuses, after a denied key showed the permission is checked
+  first), and renders the real page from the image. `tests/check_compose_isolation.py` checks the service.
+- **Image**: the `ui` target of `infra/pipeline/Dockerfile`, the pipeline image plus Streamlit and 7
+  dependencies from `infra/ui/requirements.lock.txt`, resolved against the pipeline lock
+  (`infra/ui/update_lock.sh`), so it runs the same code and no pipeline package moves; the step images
+  never contain a web server. Usage statistics, file watcher and developer menu are off.
+- **Tests**: `tests/test_approval.py` (the shared path: the command line and the interface store the same
+  documents), `tests/test_approval_ui.py` (statuses, checks in words, the gate configuration never shown,
+  the policy) and `tests/test_approval_ui_app.py` (the page driven headless: confirmation before any write,
+  reject, go back, missing fields, a refused decision).
+- **Trust**: no login. Like the command line, it is for the person at this machine: the port is bound to
+  localhost, and every decision records the name typed and is kept for good.
 
 ## Design choices
 

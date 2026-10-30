@@ -25,6 +25,7 @@ from pathlib import Path
 
 WEBHOOK_VARIABLE = "DISCORD_WEBHOOK_URL"
 WEBHOOK_PREFIX = "https://discord.com/api/webhooks/"
+APPROVAL_UI_URL = "http://localhost:8501"  # the approval interface, on the owner's machine
 MAX_CONTENT = 2000  # Discord's limit for one message
 USER_AGENT = "mlops-project-notify/1.0"  # Discord's edge refuses urllib's default agent
 TIMEOUT_S = 10
@@ -89,7 +90,8 @@ def pipeline_message(record: dict) -> str:
             lines.append(f"- {rule['rule']}: {_fmt(rule['value'])} (threshold {_fmt(rule['threshold'])}), "
                          f"{rule['status']}")
     if status == "awaiting_approval":
-        lines += ["Approve (or --decision reject), the owner, on the host:",
+        lines += [f"Decide in the approval interface: {APPROVAL_UI_URL}",
+                  "or on the host (--decision reject to reject):",
                   f'`python3 -m pipeline_classic.approve {run_id} --decision approve --approver "Full Name" '
                   f'--reason "..."`']
     if trigger.get("ci_run"):

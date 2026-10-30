@@ -83,6 +83,7 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - CI (Block G): Tests on every push to main and by hand; Pipeline and Release by hand only (workflow_dispatch), started by the owner on GitHub. Secrets stay in ~/MLOps-Project/.env (no GitHub secrets); jobs run with KUBECONFIG=/dev/null. One Discord message per run, posted by the orchestrator; the workflow's Notify step posts only when a job fails or is cancelled before the orchestrator could.
 - Time limits (Block G): every job has timeout-minutes (Tests 20, Pipeline 60, Release 30), and so does every step except the orchestrator steps, which rely on their own stage limits (30 and 15 min) below the job limit (a step timeout would end as a failed step, which Notify reads as already reported). Every wait in a session is bounded too: wait on the runner log's "Job <name> completed with result" lines inside `timeout`, never `pgrep -f`.
 - Serving images are built with --provenance=false (Block G finding): BuildKit's provenance attestation carries timestamps, which gave every build a new digest, so a repeat deploy was never "unchanged".
+- Approval interface (Block H, chosen by the owner 2026-10-30): Streamlit 1.66.1 in its own image target (ui = pipeline image + Streamlit and 7 deps from infra/ui/requirements.lock.txt, resolved against the pipeline lock; step images unchanged). Own storage identity approval-ui: reads run records, QA reports, deployment reports and registry facts (never model files or data); writes only the two approval.json files and models/production.json. Decisions go through tools/approval.py, the same function as pipeline_classic/approve.py. Approver name is free text, then a confirmation step. No login, port bound to 127.0.0.1:8501. Shows only gate rules that ran, never the gate config. Run records stay unreadable to every pipeline identity; the interface (human-facing, not a step) reads them.
 
 ## Status
 - Phase 1 (core services): done
@@ -93,7 +94,7 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - Phase 2 Block E (extended tool-calling evaluation): done. Results in experiments/toolcall_eval.md. Pilot documented there and excluded from results. Agent setting accepted by the owner (2026-10-26): thinking off, greedy (temperature 0), 144/144 steps correct and fully repeatable. Result CSVs stay out of git; raw JSON lines are committed.
 - Phase 3 Block F (serving and release on Kubernetes): done. Results in experiments/deployments.md.
 - Phase 3 Block G (CI/CD and notifications): done. Results in experiments/ci.md (11 workflow runs plus 2 Tests runs; the owner confirmed all 11 Discord messages). v1 serves on localhost:8080 (namespace credit-serving, revision 7, image built at cfe08c7).
-- Phase 3 Block H (approval interface): next
+- Phase 3 Block H (approval interface): done. approval_ui/ on http://localhost:8501 (README, Approval interface). Unit, page and live access tests pass; the page was rendered read-only from the image against the live records. Pending: the owner's live Approve/Reject click-through.
 
 ## Current task: Phase 3, completing the classic pipeline
 
@@ -113,7 +114,7 @@ Goal: the classic pipeline runs end to end as the spec requires (CI/CD trigger, 
 - Human approval stays outside CI: the workflow stops at "awaiting approval".
 - Discord webhook notifications on failure and on awaiting approval. The webhook URL goes in .env; tell the owner how to create it.
 
-### Block H: approval interface (Streamlit)
+### Block H: approval interface (Streamlit) (done, live click-through by the owner pending)
 - Lists runs with stages, timings, decisions and reasons, links to reports, and deployment status.
 - Approve and Reject buttons with approver name and reason, going through the same approval logic and checks as the command line.
 - Its own least-privilege identity: read what it displays, write nothing except through the approval path. Add access tests.
