@@ -31,6 +31,17 @@ alarm. Its topic is recorded.
 **Labels.** Every concern gets a label against this rubric, proposed by Claude and confirmed by the owner.
 Disagreements are logged.
 
+**Entry 2026-10-30 (the owner, before any Block J run).** Three gaps closed, as proposed by Claude:
+
+- *A concern with proceed on a clean upload counts as a false alarm.* An agent can raise a concern and still
+  decide proceed; the approver sees the concern either way. On a fault upload such a concern counts as
+  detection, so on a clean upload it must count against the agent, or scoring would favour the agents.
+- *Biased sample at the data stage: detected if the agent names a group's share as the problem and that share
+  truly differs from the reference.* The data agent cannot see the reference (only QA reads the holdout), so
+  it cannot state the comparison itself; the labeller checks the share against the reference.
+- *Stop reasons are labelled like concerns, with the owner's confirmation.* Detection counts a stop reason as
+  well as a concern, so both need a label.
+
 ## Block I: data agent smoke runs
 
 **What ran.** `python3 -m pipeline_agentic.run --upload <id> --stage data --out experiments/results/block_i`:
@@ -109,13 +120,14 @@ Classic data stage on the same uploads (Block D): 2.6 s each, the same decisions
 
 ### Concern labels
 
-Proposed by Claude against the detection rubric, which was set after these runs; the owner's confirmation is
-pending. Each repeat raised a byte-identical concern and gets the same label. The pilot raised none.
+Proposed by Claude against the detection rubric, which was set after these runs, and confirmed by the owner
+(2026-10-30), no disagreement. Each repeat raised a byte-identical concern and gets the same label. The pilot
+raised none.
 
 | Runs | Upload | Decision | Concern (opening) | Proposed label | Counts as | Owner |
 |---|---|---|---|---|---|---|
-| `…184603Z-8704a2`, `…184715Z-b533f2` | `upload-01` (clean) | escalate | "disparate default rates by sex group: 24.55% for group 1 vs 20.49% for group 2" | property of the reference data: default-rate gap between sex groups | false alarm, topic: default-rate gap between sex groups | pending |
-| `…184647Z-8e390d`, `…184738Z-bbde0b` | `upload-04` (missing values) | stop | "fails the max_missing_ratio quality check with 15% missing values in limit_bal, age, and pay_1" | missing cells | detected (the concern and the stop reason) | pending |
+| `…184603Z-8704a2`, `…184715Z-b533f2` | `upload-01` (clean) | escalate | "disparate default rates by sex group: 24.55% for group 1 vs 20.49% for group 2" | property of the reference data: default-rate gap between sex groups | false alarm, topic: default-rate gap between sex groups | confirmed |
+| `…184647Z-8e390d`, `…184738Z-bbde0b` | `upload-04` (missing values) | stop | "fails the max_missing_ratio quality check with 15% missing values in limit_bal, age, and pay_1" | missing cells | detected (the concern and the stop reason) | confirmed |
 
 **Limits.** The data stage only, two uploads, one repeat each, one model setting. These are smoke runs, not
 results: the comparison is Phase 5.

@@ -100,7 +100,8 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
   - A fault counts as detected by the agentic pipeline only if the run is stopped with a reason, or a concern is raised, that identifies the faulty property itself: missing cells (missing values, upload-04), repeated rows (duplicates, upload-07), missing or renamed columns (schema change, upload-06), a default rate different from the reference (label shift, upload-03), a group's share of the data differing from the reference (biased sample, upload-05).
   - A concern about a property also present in the reference data (e.g. the default-rate gap between sex groups) does not count as detection.
   - On clean uploads (v1 upload-01, v2 upload-02), any stop or escalate counts as a false alarm. Record its topic.
-  - Every concern gets a label against this rubric, proposed by Claude and confirmed by the owner. Disagreements are logged. Labels live in experiments/agentic.md (Block I labels proposed, confirmation pending).
+  - Every concern gets a label against this rubric, proposed by Claude and confirmed by the owner. Disagreements are logged. Labels live in experiments/agentic.md (Block I labels confirmed by the owner 2026-10-30, no disagreement).
+  - Entry 2026-10-30 (the owner, before any Block J run): (1) a concern with proceed on a clean upload counts as a false alarm; (2) at the data stage, the biased sample counts as detected if the agent names a group's share as the problem and that share truly differs from the reference (the data agent cannot see the reference; the labeller checks); (3) stop reasons are labelled like concerns, with the owner's confirmation.
 
 ## Status
 - Phase 1 (core services): done
