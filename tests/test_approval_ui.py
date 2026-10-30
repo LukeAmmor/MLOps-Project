@@ -1,6 +1,7 @@
 """The approval interface's data and plain-language layers (approval_ui/data.py and
 approval_ui/text.py), on the Block G records (experiments/results/block_g/): what it
 reads, what it shows, and that it never shows the gate configuration."""
+import copy
 import json
 from pathlib import Path
 
@@ -162,6 +163,49 @@ def test_a_run_an_agent_stopped_says_who_stopped_it(records):
             "failed.") in t.summary(record, "stopped", None)
     record["decisions"][-1]["decided_by"] = "agent_guard"
     assert "the safety guard, because an agent did not reach a decision" in t.summary(record, "stopped", None)
+
+
+def test_every_run_and_release_names_its_pipeline(records, deployments):
+    assert {t.pipeline_label(r) for r in records.values()} == {"Classic"}
+    agentic = as_agentic_run(records[AWAITING], concerns=[], summary=None)
+    assert t.pipeline_label(agentic) == "Agentic"
+    assert t.pipeline_label(agentic, long=True) == "Agentic pipeline: AI agents decide, within the automatic checks"
+    assert {r["Pipeline"] for r in t.release_rows(deployments)} == {"Classic"}
+    assert t.pipeline_label({"pipeline": None}) == ""  # a release refused before any model was resolved
+
+
+def test_agentic_runs_show_each_agents_decision_and_rationale(records):
+    record = as_agentic_run(records[AWAITING], concerns=[], summary="s")
+    assert [(d["stage"], d["agent"], d["decision"], d["override"]) for d in t.agent_decisions(record)] == [
+        ("Data checks", "the data agent", "go on", None), ("Training", "the training agent", "go on", None),
+        ("Model checks", "the QA agent", "ask for approval", None)]
+    assert t.agent_decisions(record)[0]["rationale"] == "The data evidence looks sound."
+    record["decisions"][0]["decided_by"] = "quality_gate"  # the gate floor overrode the data agent
+    assert "an agent can never pass a failed check" in t.agent_decisions(record)[0]["override"]
+    for classic in records.values():  # classic runs have no agent
+        assert t.agent_decisions(classic) == []
+
+
+def test_releases_say_who_decided_and_agentic_ones_what_the_release_agent_wrote(deployments):
+    by_id = {r["deployment_id"]: r for r in deployments}
+    promoted, manual = by_id["deploy-20261030T010106Z-0b5dad"], by_id["deploy-20261030T010720Z-32ab1d"]
+    assert t.release_decision(promoted) == {"by": "the automatic checks", "decision": "promote"}
+    assert t.release_decision(manual) == {"by": "an operator (LukeAmmor)", "decision": "roll back"}
+    assert t.release_decision(by_id["deploy-20261030T010613Z-4b646d"]) is None  # refused: nothing decided
+    assert all(t.release_agent(r) is None for r in deployments)  # classic releases have no agent
+    agentic = copy.deepcopy(promoted) | {"pipeline": "agentic"}
+    agentic["decision"] = {
+        "decision": "rollback", "reason": "canary checks failed", "decided_by": "canary_checks", "details": {},
+        "concerns": [{"concern": "The new version never started.", "raised_by": "release_agent", "at": "t"}],
+        "agent": {"agent": "release", "decision": "promote", "rationale": "Looked fine.",
+                  "release_summary": "The new version was removed; clients kept the current one."}}
+    shown = t.release_agent(agentic)
+    assert shown["decision"] == "promote" and shown["rationale"] == "Looked fine."
+    assert shown["concerns"] == ["The new version never started."]
+    assert shown["summary"] == "The new version was removed; clients kept the current one."
+    assert "an agent can never promote after a failed check" in shown["override"]
+    row = t.release_rows([agentic])[0]
+    assert (row["Pipeline"], row["Decided by"]) == ("Agentic", "the release checks")
 
 
 def test_steps_end_with_the_human_decision_and_the_release(records):

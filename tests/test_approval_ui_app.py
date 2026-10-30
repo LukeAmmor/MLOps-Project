@@ -134,3 +134,24 @@ def test_an_agentic_run_shows_the_concerns_and_the_qa_agents_summary(store):
     assert r"\*\*bold\*\* \[link\]\(http://example\.com\)" in shown  # agent text is shown as text, never Markdown
     assert "The QA agent's summary for the approver" in shown
     assert "The candidate ranks clients as well as the current model" in shown
+
+
+def test_agentic_runs_and_releases_show_the_pipeline_and_the_agents_reasons(store):
+    record = json.loads((RESULTS / f"{AWAITING}.json").read_text())
+    agentic = as_agentic_run(record, concerns=[], summary="Same quality as the current model")
+    put_json(store, "reports", rr.record_key(agentic["run_id"]), agentic)
+    report = json.loads((RESULTS / "deploy-20261030T010106Z-0b5dad.json").read_text())
+    report |= {"deployment_id": "deploy-20261030T230500Z-abcdef", "started_at": "2026-10-30T23:05:00.000Z",
+               "pipeline": "agentic"}
+    report["decision"] = {"decision": "promote", "reason": "release agent: promote: all checks passed",
+                          "decided_by": "release_agent", "details": {}, "concerns": [],
+                          "agent": {"agent": "release", "decision": "promote", "rationale": "All *checks* passed.",
+                                    "release_summary": "The new version answered every check correctly."}}
+    put_json(store, "reports", f"deployments/{report['deployment_id']}/report.json", report)
+    at = page()
+    shown = everything(at)
+    assert "Agentic pipeline: AI agents decide" in shown
+    assert "the data agent chose to **go on**" in shown and "The data evidence looks sound" in shown
+    assert "The release agent's summary" in shown and "The new version answered every check correctly" in shown
+    assert r"All \*checks\* passed" in shown  # agent text is shown as text, never Markdown
+    assert "Decided by the release agent: **promote**" in shown

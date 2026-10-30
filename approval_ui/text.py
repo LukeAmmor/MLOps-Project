@@ -3,9 +3,11 @@ viewer who is not an engineer. Pure functions of the records (no storage, no Str
 
 Gate results list only the rules that ran, with the measured value and the limit an
 approver needs; the gate configuration itself (file, hash, switched-off rules) is never
-shown, as in the Discord messages. Runs of the agentic pipeline also carry the concerns
-the agents raised and the summary the QA agent wrote for the approver; both are shown as
-the agents wrote them (classic runs have neither).
+shown, as in the Discord messages. Every run and release names the pipeline that produced
+it. Runs of the agentic pipeline also carry each agent's decision and rationale, the
+concerns the agents raised and the summary the QA agent wrote for the approver; their
+releases, the release agent's decision, concerns and release summary. All are shown as the
+agents wrote them (classic runs and releases have none).
 """
 from datetime import datetime
 
@@ -23,10 +25,26 @@ STATUS = {
 STAGES = {"data": "Data checks", "training": "Training", "register": "Registration", "qa": "Model checks",
           "record_gate_decision": "Gate decision"}
 
-# Who made a decision or raised a concern (run record decided_by / raised_by), in words.
+# Who made a decision or raised a concern (run record decided_by / raised_by, deployment
+# report decision.decided_by), in words.
 DECIDERS = {"data_agent": "the data agent", "training_agent": "the training agent", "qa_agent": "the QA agent",
+            "release_agent": "the release agent",
             "agent_guard": "the safety guard, because an agent did not reach a decision",
-            "quality_gate": "the automatic checks", "fixed_rules": "the automatic checks"}
+            "quality_gate": "the automatic checks", "fixed_rules": "the automatic checks",
+            "canary_checks": "the release checks"}
+
+PIPELINES = {"classic": ("Classic", "Classic pipeline: fixed rules decide"),
+             "agentic": ("Agentic", "Agentic pipeline: AI agents decide, within the automatic checks")}
+
+# When the recorded decision is not the agent's own (decision.decided_by), in words.
+OVERRIDES = {"quality_gate": "The automatic checks stopped the run anyway: an agent can never pass a failed check.",
+             "agent_guard": "The safety guard stopped the run: the agent reached no decision.",
+             "canary_checks": "The release checks rolled the new version back anyway: an agent can never promote "
+                              "after a failed check."}
+
+# An agent's own decision (outputs.agent.decision), in words.
+AGENT_DECISIONS = {"proceed": "go on", "escalate": "go on, with concerns for the approver", "stop": "stop",
+                   "request_approval": "ask for approval", "promote": "promote", "rollback": "roll back"}
 
 # Rule -> (plain name, what it measures). Rules not listed are shown by their id.
 RULES = {
@@ -60,6 +78,18 @@ def seconds(s: float | None) -> str:
     if s is None:
         return ""
     return f"{s:.0f} s" if s < 90 else f"{s / 60:.1f} min"
+
+
+def pipeline_label(document: dict, long: bool = False) -> str:
+    """The pipeline that produced a run record or a deployment report ("" if none)."""
+    labels = PIPELINES.get(document.get("pipeline") or "")
+    return (labels[1] if long else labels[0]) if labels else ""
+
+
+def decider(decided_by: str) -> str:
+    if decided_by.startswith("operator:"):
+        return f"an operator ({decided_by.removeprefix('operator:')})"
+    return DECIDERS.get(decided_by, decided_by)
 
 
 def started_by(trigger: dict) -> str:
@@ -154,7 +184,26 @@ def approval_summary(record: dict) -> str | None:
 
 def stopped_by(record: dict) -> str:
     decisions = record.get("decisions") or []
-    return DECIDERS.get(decisions[-1]["decided_by"], decisions[-1]["decided_by"]) if decisions else "a rule"
+    return decider(decisions[-1]["decided_by"]) if decisions else "a rule"
+
+
+def agent_decisions(record: dict) -> list[dict]:
+    """Each agent's own decision and rationale, stage by stage, and what was recorded when the
+    automatic checks or the safety guard overrode it (agentic runs only)."""
+    recorded = {d["stage"]: d for d in record.get("decisions") or []}
+    out = []
+    for stage in record["stages"]:
+        agent = (stage.get("outputs") or {}).get("agent")
+        if not agent:
+            continue
+        decided_by = (recorded.get(stage["stage"]) or {}).get("decided_by")
+        out.append({"stage": STAGES.get(stage["stage"], stage["stage"]),
+                    "agent": DECIDERS.get(f"{agent['agent']}_agent", agent["agent"]),
+                    "decision": AGENT_DECISIONS.get(agent.get("decision"), agent.get("decision"))
+                    if agent.get("decision") else "no decision",
+                    "rationale": agent.get("rationale") or agent.get("error") or "",
+                    "override": OVERRIDES.get(decided_by)})
+    return out
 
 
 def short_reason(record: dict) -> str:
@@ -247,12 +296,38 @@ def release_meaning(report: dict) -> str:
     return RELEASE.get((report["kind"], report["outcome"]["status"]), ("", "", ""))[2]
 
 
+def release_decision(report: dict) -> dict | None:
+    """Who decided the release and what (None if it ended before a decision)."""
+    decision = report.get("decision")
+    if not decision:
+        return None
+    return {"by": decider(decision["decided_by"]), "decision": AGENT_DECISIONS.get(decision["decision"],
+                                                                                   decision["decision"])}
+
+
+def release_agent(report: dict) -> dict | None:
+    """The release agent's own decision, rationale, concerns and release summary (agentic
+    releases only)."""
+    decision = report.get("decision") or {}
+    agent = decision.get("agent")
+    if not agent:
+        return None
+    return {"decision": AGENT_DECISIONS.get(agent.get("decision"), agent.get("decision")) if agent.get("decision")
+            else "no decision", "rationale": agent.get("rationale") or agent.get("error") or "",
+            "override": OVERRIDES.get(decision["decided_by"]) if decision["decided_by"] != "agent_guard" else
+            "The safety guard rolled the new version back: the agent reached no decision.",
+            "concerns": [c["concern"] for c in decision.get("concerns", [])],
+            "summary": agent.get("release_summary")}
+
+
 def release_rows(reports: list[dict]) -> list[dict]:
     rows = []
     for r in reports:
         model = (r.get("target") or {}).get("run_id") or (r.get("requested") or {}).get("target") or ""
         fault = (r.get("image") or {}).get("fault")
+        decision = release_decision(r)
         rows.append({"When": when(r["started_at"]), "Result": release_label(r),
                      "Model": model + (f" (deliberately broken image: {fault})" if fault else ""),
+                     "Pipeline": pipeline_label(r), "Decided by": decision["by"] if decision else "",
                      "Started by": started_by(r.get("requested", {}))})
     return rows

@@ -4,8 +4,9 @@ release, for a viewer who is not an engineer.
     docker compose --env-file .env -f infra/docker-compose.yml --profile ui up -d --build approval-ui
     then http://localhost:8501
 
-Lists every run with a plain-language status, the checks that ran (measured value and
-limit), the reports and the release status, and records Approve or Reject with the
+Lists every run with a plain-language status, the pipeline that produced it, the checks
+that ran (measured value and limit), what the agents decided and why (agentic runs), the
+reports and the release status, and records Approve or Reject with the
 approver's name and reason through tools/approval.py, the command line's path. It can
 record decisions only: it cannot deploy, change data or touch the cluster.
 """
@@ -120,7 +121,8 @@ def run_list(state: dict) -> dict | None:
         st.info("No run is waiting for a decision." if show == NEEDS_DECISION else "No runs yet.")
         return None
     table = pd.DataFrame([{
-        "When": t.when(r["started_at"]), "Dataset": r["dataset"]["id"], "Result": t.status_label(status_of(r, state)),
+        "When": t.when(r["started_at"]), "Dataset": r["dataset"]["id"], "Pipeline": t.pipeline_label(r),
+        "Result": t.status_label(status_of(r, state)),
         "Why": t.short_reason(r), "Took": t.seconds(r.get("duration_s")), "Started by": t.started_by(r["trigger"]),
         "Run": r["run_id"],
     } for r in shown])
@@ -136,8 +138,8 @@ def run_detail(s3, record: dict, state: dict) -> None:
     decision = state["decisions"].get(record["run_id"])
     with st.container(border=True):
         st.subheader(t.status_label(status))
-        st.caption(f"Run {record['run_id']} · dataset {record['dataset']['id']} · {t.when(record['started_at'])} · "
-                   f"{t.started_by(record['trigger'])}")
+        st.caption(f"{t.pipeline_label(record, long=True)} · run {record['run_id']} · dataset "
+                   f"{record['dataset']['id']} · {t.when(record['started_at'])} · {t.started_by(record['trigger'])}")
         flash = st.session_state.pop("flash", None)
         if flash:
             st.success(flash)
@@ -170,8 +172,9 @@ def run_detail(s3, record: dict, state: dict) -> None:
 
 
 def agents_say(record: dict) -> None:
-    """Agentic runs: the concerns the agents raised and the QA agent's summary, as written
-    (shown as text, never as Markdown). Classic runs have neither."""
+    """Agentic runs: the concerns the agents raised, the QA agent's summary and each agent's
+    decision and rationale, as written (shown as text, never as Markdown). Classic runs have
+    none of these."""
     concerns = t.concerns(record)
     if concerns:
         lines = [f"**⚠️ The agents raised {t.counted(len(concerns), 'concern')} for you.** They are not automatic "
@@ -184,6 +187,15 @@ def agents_say(record: dict) -> None:
             st.markdown("**The QA agent's summary for the approver**")
             st.markdown(escape(summary))
             st.caption("Written by an AI agent from the evidence on this page. Check it against the evidence.")
+    decisions = t.agent_decisions(record)
+    if decisions:
+        with st.expander("How the agents decided, step by step"):
+            for d in decisions:
+                st.markdown(f"**{d['stage']}**: {d['agent']} chose to **{d['decision']}**.")
+                if d["rationale"]:
+                    st.markdown(f"Its reason: {escape(d['rationale'])}")
+                if d["override"]:
+                    st.caption(d["override"])
 
 
 def reports(s3, record: dict) -> None:
@@ -304,9 +316,14 @@ def releases(state: dict) -> None:
     report_ = deployments[rows[0]] if rows else deployments[0]
     with st.container(border=True):
         st.markdown(f"**{t.release_label(report_)}**: {t.release_meaning(report_)}")
-        st.caption(f"{report_['deployment_id']} · {t.when(report_['started_at'])} · "
-                   f"{t.started_by(report_.get('requested', {}))}")
+        pipeline = t.pipeline_label(report_, long=True)
+        st.caption(" · ".join(part for part in (pipeline, report_["deployment_id"], t.when(report_["started_at"]),
+                                                t.started_by(report_.get("requested", {}))) if part))
+        decided = t.release_decision(report_)
+        if decided:
+            st.markdown(f"Decided by {decided['by']}: **{decided['decision']}**.")
         st.markdown(f"Reason recorded: {escape(report_['outcome']['reason'])}")
+        release_agent_says(report_)
         for check in report_.get("checks", []):
             st.markdown(f"{'✅' if check['passed'] else '❌'} {check['check']} on {check['target']}: "
                         f"{escape(check['summary'])}")
@@ -315,6 +332,26 @@ def releases(state: dict) -> None:
             links[0].link_button("Release run on GitHub", report_["requested"]["ci_run"], width="stretch")
         links[1].download_button("Deployment report (JSON)", json.dumps(report_, indent=2),
                                  f"{report_['deployment_id']}.json", "application/json", width="stretch")
+
+
+def release_agent_says(report: dict) -> None:
+    """Agentic releases: the release agent's concerns, release summary and decision, as
+    written (shown as text, never as Markdown)."""
+    agent = t.release_agent(report)
+    if agent is None:
+        return
+    if agent["concerns"]:
+        st.warning("\n".join([f"**⚠️ The release agent raised {t.counted(len(agent['concerns']), 'concern')}.**"]
+                             + [f"- {escape(c)}" for c in agent["concerns"]]))
+    if agent["summary"]:
+        with st.container(border=True):
+            st.markdown("**The release agent's summary**")
+            st.markdown(escape(agent["summary"]))
+            st.caption("Written by an AI agent from the release checks below. Check it against them.")
+    st.markdown(f"The release agent chose to **{agent['decision']}**" +
+                (f": {escape(agent['rationale'])}" if agent["rationale"] else "."))
+    if agent["override"]:
+        st.caption(agent["override"])
 
 
 def how_it_works() -> None:
@@ -332,6 +369,10 @@ def how_it_works() -> None:
    rejects. Nothing reaches clients without this step.
 6. **Release.** An approved model is put live gradually: one copy in four first, checked, then all of them.
    If the new version misbehaves it is rolled back automatically.
+
+Two pipelines run these same steps with the same checks. In the **classic** pipeline, fixed rules decide at
+each step. In the **agentic** pipeline, an AI agent at each step reads the evidence and decides, and can raise
+concerns for you; it can never pass a check that failed, and nothing reaches clients without your decision.
 
 #### What this screen can and cannot do
 
