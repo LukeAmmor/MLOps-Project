@@ -53,7 +53,9 @@ def s3_client():
 
 
 def is_probe_key(key: str) -> bool:
-    return key.startswith(PROBE_PREFIX)
+    """Probe objects sit at the bucket root or in a probe folder under a prefix
+    (reports/runs/_access-probe/, models/candidates/_access-probe/, ...)."""
+    return key.startswith(PROBE_PREFIX) or f"/{PROBE_PREFIX}" in key
 
 
 def iter_objects(s3, bucket: str, prefix: str = ""):

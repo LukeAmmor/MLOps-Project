@@ -55,6 +55,17 @@ def test_iter_objects_skips_probes_across_pages():
     assert s3.calls == [("list_objects_v2", {"Bucket": "raw-data", "Prefix": "incoming/"})]
 
 
+def test_probe_folders_under_a_prefix_are_skipped_too():
+    s3 = FakeS3({"list_objects_v2": [{"Contents": [
+        {"Key": "runs/classic-20261030T005550Z-c97b5d/run_record.json"},
+        {"Key": "runs/" + PROBE_PREFIX + "probe.json"},
+        {"Key": "candidates/" + PROBE_PREFIX + "metadata.json"},
+        {"Key": "runs/my_access-probe/run_record.json"},  # not a probe folder: only an exact segment counts
+    ]}]})
+    keys = [o["Key"] for o in iter_objects(s3, "reports")]
+    assert keys == ["runs/classic-20261030T005550Z-c97b5d/run_record.json", "runs/my_access-probe/run_record.json"]
+
+
 def test_iter_object_versions_skips_probes_and_delete_markers():
     s3 = FakeS3({"list_object_versions": [{
         "Versions": [{"Key": "models/m.json", "VersionId": "2"}, {"Key": PROBE_PREFIX + "x", "VersionId": "9"}],
