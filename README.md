@@ -243,6 +243,8 @@ Release design choices:
   cluster holds no storage credential and keeps serving if RustFS is down, and a rollback is just an
   earlier digest. The host builds it because only the host has Docker; it never holds credentials, and
   the pod re-checks the file's hash against the registry, so the host cannot swap the model unnoticed.
+  Built without BuildKit's provenance attestation, which carries build timestamps: the same model and
+  commit give the same digest, so a repeat deploy is reported unchanged instead of re-run as a canary.
 - **Local registry** (CNCF Distribution, pinned): makes build, push and deploy-by-digest real. Docker
   Desktop's Kubernetes pulls through the same Docker engine at `localhost:5001`; host only, delete off.
 - **kubectl in the release image**, pinned and checksum-verified, as the only cluster client: every cluster
@@ -303,6 +305,12 @@ To start one: GitHub, Actions, pick the workflow, Run workflow.
   access, pin `actions/checkout` by commit without keeping its credentials, and pass inputs through
   environment variables, never into script text (`tests/test_workflows.py`). The repository must stay
   private, with no other writers.
+- **Time limits**: every job has `timeout-minutes` (Tests 20, Pipeline 60, Release 30), and so does
+  every step outside the orchestrators. The orchestrators bound their own waits (a stage: 30 min in the
+  pipeline, 15 min in release; HTTP 10 to 30 s; kubectl 60 s; pod readiness 120 s) and report a stuck
+  stage themselves; the job limit sits above those, and when it fires the job is cancelled and Notify
+  posts it. An orchestrator step has no step limit of its own: a step timeout ends as a failed step,
+  which Notify reads as already reported (`tests/test_workflows.py`).
 - **Shared stack**: CI uses the running `mlops` compose stack and the same image tags as manual commands,
   and never starts or recreates services. Do not run pipeline or release commands by hand while a job runs.
 
