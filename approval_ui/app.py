@@ -142,6 +142,7 @@ def run_detail(s3, record: dict, state: dict) -> None:
         if flash:
             st.success(flash)
         st.markdown(t.summary(record, status, decision))
+        agents_say(record)
 
         steps = t.steps(record, status)
         for column, (label, icon, took) in zip(st.columns(len(steps)), steps):
@@ -166,6 +167,23 @@ def run_detail(s3, record: dict, state: dict) -> None:
 
         reports(s3, record)
         decision_panel(s3, record, status, decision)
+
+
+def agents_say(record: dict) -> None:
+    """Agentic runs: the concerns the agents raised and the QA agent's summary, as written
+    (shown as text, never as Markdown). Classic runs have neither."""
+    concerns = t.concerns(record)
+    if concerns:
+        lines = [f"**⚠️ The agents raised {t.counted(len(concerns), 'concern')} for you.** They are not automatic "
+                 "checks: no rule failed because of them. Weigh them before deciding."]
+        lines += [f"- **{c['by'].capitalize()}**, at the {c['stage'].lower()}: {escape(c['concern'])}" for c in concerns]
+        st.warning("\n".join(lines))
+    summary = t.approval_summary(record)
+    if summary:
+        with st.container(border=True):
+            st.markdown("**The QA agent's summary for the approver**")
+            st.markdown(escape(summary))
+            st.caption("Written by an AI agent from the evidence on this page. Check it against the evidence.")
 
 
 def reports(s3, record: dict) -> None:

@@ -59,6 +59,18 @@ def test_a_stop_names_the_failed_rule_and_no_rule_that_did_not_run():
     assert "approve" not in message
 
 
+def test_the_agents_concerns_are_in_the_runs_one_message():
+    concerns = [{"stage": "data", "concern": "Default rates differ by group.", "raised_by": "data_agent", "at": "t"},
+                {"stage": "qa", "concern": "x" * 400, "raised_by": "qa_agent", "at": "t"}]
+    message = notify.pipeline_message(record("awaiting_approval") | {"concerns": concerns})
+    assert "⚠️ 2 concerns raised by the agents, for the approver:" in message
+    assert "- data agent: Default rates differ by group." in message
+    assert "- qa agent: " + "x" * 219 + "…" in message  # long concerns are shortened
+    assert message.index("concerns raised") < message.index("Decide in the approval interface")
+    assert "concern" not in notify.pipeline_message(record("awaiting_approval") | {"concerns": []})
+    assert "concern" not in notify.pipeline_message(record("awaiting_approval"))  # classic records before Phase 4
+
+
 def test_a_failure_names_the_stage():
     message = notify.pipeline_message(record("failed", stage="training"))
     assert "❌ **Pipeline run failed at training**" in message and "Reason: failed because" in message

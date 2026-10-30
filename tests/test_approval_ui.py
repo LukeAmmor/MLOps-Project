@@ -8,7 +8,7 @@ import pytest
 
 from approval_ui import data
 from approval_ui import text as t
-from tests.fakes import MemoryS3
+from tests.fakes import MemoryS3, as_agentic_run
 from tools import registry
 from tools import run_record as rr
 from tools.storage import put_json
@@ -134,6 +134,34 @@ def test_reasons_and_summaries(records):
     text = t.summary(records[AWAITING], "decide", None)
     assert "All 9 automatic checks passed" in text and "0.787, against 0.783" in text and "approve or reject" in text
     assert "nothing to decide" in t.summary(records[STOPPED], "stopped", None)
+
+
+CONCERNS = [("data", "Default rates differ by sex group: 24.6% against 20.5%."),
+            ("qa", "Check the robustness numbers.")]
+
+
+def test_agentic_runs_show_the_agents_concerns_and_summary(records):
+    record = as_agentic_run(records[AWAITING], concerns=CONCERNS, summary="The new model is a little better.")
+    assert t.concerns(record) == [
+        {"by": "the data agent", "stage": "Data checks", "concern": CONCERNS[0][1]},
+        {"by": "the QA agent", "stage": "Model checks", "concern": CONCERNS[1][1]}]
+    assert t.approval_summary(record) == "The new model is a little better."
+    assert t.short_reason(record) == "All 9 checks passed · ⚠️ 2 concerns"
+    assert "The agents raised 2 concerns: read them before deciding." in t.summary(record, "decide", None)
+    for classic in records.values():  # classic runs have neither
+        assert t.concerns(classic) == [] and t.approval_summary(classic) is None
+        assert "concern" not in t.short_reason(classic) + t.summary(classic, "decide", None)
+
+
+def test_a_run_an_agent_stopped_says_who_stopped_it(records):
+    record = as_agentic_run(records[AWAITING], concerns=[], summary=None)
+    record["outcome"] = {"status": "stopped", "stage": "qa", "reason": "qa agent: stop: too risky"}
+    record["decisions"][-1] |= {"decision": "stop", "decided_by": "qa_agent"}
+    assert t.short_reason(record) == "Stopped by the QA agent"
+    assert ("The pipeline stopped at the model checks: stopped by the QA agent, although no automatic check "
+            "failed.") in t.summary(record, "stopped", None)
+    record["decisions"][-1]["decided_by"] = "agent_guard"
+    assert "the safety guard, because an agent did not reach a decision" in t.summary(record, "stopped", None)
 
 
 def test_steps_end_with_the_human_decision_and_the_release(records):

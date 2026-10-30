@@ -1,7 +1,8 @@
 """Discord notifications and CI job summaries (host side, standard library only).
 
 The host orchestrators announce how each run or release ended: a pipeline run awaiting
-approval, stopped by a rule or failed (run.py); a release promoted, rolled back by its
+approval, stopped by a rule or failed (run.py, both pipelines), with the concerns the agents
+raised for the approver, in the same message; a release promoted, rolled back by its
 checks or by an operator, unchanged, refused or failed (release.py). The same text goes
 to the GitHub job summary when the process runs in a workflow. The workflows
 (.github/workflows/) post only when a job fails or is cancelled before an orchestrator
@@ -83,6 +84,11 @@ def pipeline_message(record: dict) -> str:
              f"Upload `{record['dataset']['id']}`, gate `{record['gate']['path']}`, commit "
              f"`{record['code']['git_commit'][:7]}`, {record['duration_s']:.0f} s, by {trigger['by']} ({trigger['via']})",
              f"Reason: {_short(outcome['reason'])}"]
+    concerns = record.get("concerns") or []  # raised by the agents (agentic pipeline only)
+    if concerns:
+        lines.append(f"⚠️ {len(concerns)} concern{'s' if len(concerns) != 1 else ''} raised by the agents, for the "
+                     "approver:")
+        lines += [f"- {c['raised_by'].replace('_', ' ')}: {_short(c['concern'], 220)}" for c in concerns]
     results = (record["gate"]["results"] or {}).get(outcome["stage"]) or {}
     shown = {"stopped": ("fail",), "awaiting_approval": ("pass", "fail")}.get(status, ())
     for rule in results.get("rules", []):

@@ -3,7 +3,9 @@ viewer who is not an engineer. Pure functions of the records (no storage, no Str
 
 Gate results list only the rules that ran, with the measured value and the limit an
 approver needs; the gate configuration itself (file, hash, switched-off rules) is never
-shown, as in the Discord messages.
+shown, as in the Discord messages. Runs of the agentic pipeline also carry the concerns
+the agents raised and the summary the QA agent wrote for the approver; both are shown as
+the agents wrote them (classic runs have neither).
 """
 from datetime import datetime
 
@@ -20,6 +22,11 @@ STATUS = {
 
 STAGES = {"data": "Data checks", "training": "Training", "register": "Registration", "qa": "Model checks",
           "record_gate_decision": "Gate decision"}
+
+# Who made a decision or raised a concern (run record decided_by / raised_by), in words.
+DECIDERS = {"data_agent": "the data agent", "training_agent": "the training agent", "qa_agent": "the QA agent",
+            "agent_guard": "the safety guard, because an agent did not reach a decision",
+            "quality_gate": "the automatic checks", "fixed_rules": "the automatic checks"}
 
 # Rule -> (plain name, what it measures). Rules not listed are shown by their id.
 RULES = {
@@ -129,15 +136,37 @@ def failed_checks(record: dict) -> list[str]:
     return [rule_name(r["rule"]) for r in ran(record, stage) if r["status"] == "fail"]
 
 
+def concerns(record: dict) -> list[dict]:
+    """The concerns the agents raised for the approver, in order: who, at which step, what."""
+    return [{"by": DECIDERS.get(c["raised_by"], c["raised_by"]), "stage": STAGES.get(c["stage"], c["stage"]),
+             "concern": c["concern"]} for c in record.get("concerns", [])]
+
+
+def counted(n: int, word: str) -> str:
+    return f"{n} {word}{'s' if n != 1 else ''}"
+
+
+def approval_summary(record: dict) -> str | None:
+    """The plain-language summary the QA agent wrote for the approver, if any."""
+    qa = next((s for s in record["stages"] if s["stage"] == "qa"), None)
+    return (((qa or {}).get("outputs") or {}).get("agent") or {}).get("approval_summary")
+
+
+def stopped_by(record: dict) -> str:
+    decisions = record.get("decisions") or []
+    return DECIDERS.get(decisions[-1]["decided_by"], decisions[-1]["decided_by"]) if decisions else "a rule"
+
+
 def short_reason(record: dict) -> str:
     """One line for the run list."""
     outcome = record["outcome"]
+    raised = len(record.get("concerns", []))
     if outcome["status"] == "awaiting_approval":
         count = sum(len(ran(record, s)) for s in ("data", "qa"))
-        return f"All {count} checks passed"
+        return f"All {count} checks passed" + (f" · ⚠️ {counted(raised, 'concern')}" if raised else "")
     if outcome["status"] == "stopped":
         failed = failed_checks(record)
-        return ", ".join(failed) if failed else outcome["reason"]
+        return ", ".join(failed) if failed else f"Stopped by {stopped_by(record)}"
     return f"Technical error during {STAGES.get(outcome['stage'], outcome['stage']).lower()}"
 
 
@@ -147,8 +176,11 @@ def summary(record: dict, status: str, decision: dict | None) -> str:
     if outcome["status"] == "stopped":
         stage = STAGES.get(outcome["stage"], outcome["stage"]).lower()
         failed = failed_checks(record)
-        what = " and ".join(f"**{f.lower()}**" for f in failed) if failed else "a rule"
-        return (f"The pipeline stopped at the {stage}: {what} outside the allowed limit. "
+        if failed:
+            what = " and ".join(f"**{f.lower()}**" for f in failed) + " outside the allowed limit"
+        else:  # an agent stopped it, every check that ran having passed
+            what = f"stopped by {stopped_by(record)}, although no automatic check failed"
+        return (f"The pipeline stopped at the {stage}: {what}. "
                 "No model from this run can reach production, so there is nothing to decide.")
     if outcome["status"] == "failed":
         return ("The pipeline could not finish because of a technical error. "
@@ -160,6 +192,9 @@ def summary(record: dict, status: str, decision: dict | None) -> str:
         production = quality["value"] + regression["value"]  # regression: production minus candidate
         sentence += (f" Its prediction quality is {quality['value']:.3f}, against {production:.3f} for the "
                      "model in production.")
+    raised = len(record.get("concerns", []))
+    if raised:
+        sentence += f" The agents raised {counted(raised, 'concern')}: read them before deciding."
     follow = {
         "decide": " A person must now approve or reject it.",
         "release": " It was approved; it reaches clients when the Release workflow runs.",

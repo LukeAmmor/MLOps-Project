@@ -11,7 +11,7 @@ pytest.importorskip("streamlit")
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from approval_ui import data  # noqa: E402
-from tests.fakes import MemoryS3  # noqa: E402
+from tests.fakes import MemoryS3, as_agentic_run  # noqa: E402
 from tools import registry  # noqa: E402
 from tools import run_record as rr  # noqa: E402
 from tools.storage import put_json  # noqa: E402
@@ -119,3 +119,18 @@ def test_a_refused_decision_is_shown_not_hidden(store):
     next(b for b in at.button if b.label == "Confirm and record").click()
     at.run()
     assert "Not recorded" in at.error[0].value and "not awaiting_approval" in at.error[0].value
+
+
+def test_an_agentic_run_shows_the_concerns_and_the_qa_agents_summary(store):
+    record = json.loads((RESULTS / f"{AWAITING}.json").read_text())
+    agentic = as_agentic_run(record, concerns=[("data", "Default rates differ between the two groups"),
+                                               ("qa", "**bold** [link](http://example.com)")],
+                             summary="The candidate ranks clients as well as the current model")
+    put_json(store, "reports", rr.record_key(agentic["run_id"]), agentic)  # newer: shown first
+    at = page()
+    shown = everything(at)
+    assert agentic["run_id"] in shown
+    assert "The agents raised 2 concerns for you" in shown and "Default rates differ between the two groups" in shown
+    assert r"\*\*bold\*\* \[link\]\(http://example\.com\)" in shown  # agent text is shown as text, never Markdown
+    assert "The QA agent's summary for the approver" in shown
+    assert "The candidate ranks clients as well as the current model" in shown

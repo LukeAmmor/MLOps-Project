@@ -36,7 +36,7 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 |---|---|
 | `infra/` | Compose stack, MLflow, pipeline and release images, IAM policies, bootstrap jobs, Kubernetes namespace and release identity (`k8s/`) |
 | `configs/` | Declarative settings: `quality_gate.yaml` (data and QA rules, each switchable), `ablations/` (gate copies with one switch flipped) |
-| `agents/` | The agents (agentic version): `definitions.py` and `prompts/` (what each agent is given, hashed into every run record), `llm.py` (Ollama client), `graph.py` (LangGraph loop), `decision.py` (gate floor, fail closed), `evidence.py` (what an agent sees), `data_agent.py` |
+| `agents/` | The agents (agentic version): `definitions.py` and `prompts/` (what each agent is given, hashed into every run record), `llm.py` (Ollama client), `graph.py` (LangGraph loop), `stage_agent.py` (tools and tool rules every agent shares), `decision.py` (gate floor, fail closed), `evidence.py` (what an agent sees), `data_agent.py`, `training_agent.py`, `qa_agent.py` |
 | `pipeline_agentic/` | Agentic version: `layer.py` (the agents as decision layer), `steps.py` (the shared stages with that layer), `run.py` (host orchestrator) |
 | `pipeline_classic/` | Scripted version: `rules.py` (the fixed decision rules), `steps.py` (stages run in the step containers, shared with the agentic version), `run.py` (host orchestrator), `approve.py` (human approval), `release.py` (release orchestrator), `notify.py` (Discord notifications and CI job summaries) |
 | `.github/workflows/` | CI/CD on the self-hosted runner: `tests.yml` (every push), `pipeline.yml` and `release.yml` (started by hand) |
@@ -70,9 +70,10 @@ docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup \
 # Pipeline workflow (see CI/CD below)
 python3 -m pipeline_classic.run --upload upload-01 [--gate configs/ablations/group_distribution_on.yaml] [--out DIR]
 
-# Agentic pipeline, Phase 4 Block I: the data stage only, decided by the data agent (real model).
-# Writes the run record so far to --out; nothing stored in reports/runs/, nothing posted
-python3 -m pipeline_agentic.run --upload upload-01 --stage data --out experiments/results/block_i
+# Agentic pipeline on one upload: the same stages, containers and run record, decided by the data,
+# training and QA agents (real model, Ollama on the Windows host). Same options and exit codes;
+# stored and announced like a classic run, with the agents' concerns
+python3 -m pipeline_agentic.run --upload upload-02 [--gate ...] [--out DIR] [--no-notify]
 
 # Human approval of a run awaiting it: the only way into production. Same path in the approval
 # interface (http://localhost:8501, started below)
@@ -342,7 +343,9 @@ The human step between the automatic checks and a release, built for a viewer wh
   failed), the reason in one line, how long it took and who started it. For the selected run: a short
   summary, the steps with their times, the **checks per rule** (measured value, limit, what it measures),
   the reports (Evidently drift reports shown in the page, evaluation and run record as JSON, links to the
-  MLflow training run and the CI run) and the decision.
+  MLflow training run and the CI run) and the decision. For an agentic run, also the concerns the agents
+  raised (in a warning box, with the agent and the step) and the QA agent's approval summary, both shown as
+  the agents wrote them, as text (never rendered as Markdown); a run an agent stopped says which agent.
 - **Approve / Reject**: decision, full name and reason, then a confirmation step that repeats the run, the
   decision and the name; only then is anything written. It calls `tools/approval.py`, the function the
   command line uses: the registry checks (awaiting approval, name and reason required, written once;
@@ -373,40 +376,56 @@ The human step between the automatic checks and a release, built for a viewer wh
 
 ## Agentic pipeline
 
-Phase 4, in progress: Block I built the framework and the data agent (smoke runs in
-[`experiments/agentic.md`](experiments/agentic.md)); the training and QA agents follow in Block J, the
-release agent in Block K.
+Phase 4, in progress: Block I built the framework and the data agent, Block J the training and QA agents and
+the approval summary (smoke runs of both in [`experiments/agentic.md`](experiments/agentic.md)); the release
+agent follows in Block K.
 
 **Same stages, other decision layer.** `pipeline_classic/steps.py` hands every decision point to a decision
 layer with the same functions: `pipeline_classic/rules.py` (fixed rules) or `pipeline_agentic/layer.py` (LLM
 agents). `python -m pipeline_agentic.steps <stage>` runs a stage with the agents, in the same step container
-with the same identity. The data agent therefore runs with the data identity, and least privilege holds
-unchanged. Each decision point receives the evidence an agent reads (the fixed rules ignore it), and what an
-agent returns besides the decision (concerns, LLM usage, its review) goes to the run record. The run-record
-schema is the same for both pipelines.
+with the same identity: the data agent with the data identity, the training agent with training's, the QA agent
+with QA's, so least privilege holds unchanged. Each decision point receives the evidence an agent reads (the
+fixed rules ignore it), and what an agent returns besides the decision (concerns, LLM usage, its review) goes to
+the run record. The run-record schema is the same for both pipelines, and so is the orchestrator:
+`pipeline_agentic/run.py` is `pipeline_classic/run.py` with the agents' layer, plus one check (every stage with a
+decision must come from the agent definition this commit records, or the stage is recorded as failed). Runs are
+stored, announced and approved exactly like classic ones.
+
+| Agent | Container | Evidence (its tools) | Decides | Floor |
+|---|---|---|---|---|
+| Data | data | `get_data_profile` (the raw upload's profile), `get_quality_checks` (data gate, rules that ran) | proceed, escalate, stop | data gate |
+| Training | training | `get_training_results` (cross-validated and training-data metrics, training parameters; never the holdout) | proceed, escalate, stop | none: no gate at training |
+| QA | qa | `get_evaluation` (holdout performance, fairness, robustness, comparison with production, drift summaries; no storage references, no HTML), `get_quality_checks` (QA gate, rules that ran) | request_approval, escalate, stop; writes the approval summary | QA gate |
+
+**The approval summary.** Before the QA agent asks for approval or escalates, it must call
+`write_approval_summary`: a short plain-language paragraph for the approver, written after reading the evidence
+(the tool refuses before that). It is kept in the run record (`outputs.agent.approval_summary` of the QA stage)
+and the approval interface shows it under the run's own status text, with the agents' concerns above it, as
+written (shown as text, never as Markdown). The Discord message of the run lists the concerns too (still one
+message per run).
 
 **The agent loop** (`agents/graph.py`, LangGraph 1.2.18): `model` sends the conversation to the LLM, `act`
 runs the tools it called and feeds the results back, until the agent's decision tool succeeds. The LLM is
 called over plain HTTP (`agents/llm.py`, Ollama `/api/chat`, as in Block E): `qwen3.5:9b`, thinking off,
-temperature 0, seed 2026, an explicit `num_ctx` per agent (8192 for data), at most 1024 output tokens.
+temperature 0, seed 2026, `num_ctx` 8192 for every agent (one size, so Ollama does not reload the model between
+stages; already at 8192 it keeps 0.8 GB of the 6.4 GB model on the CPU), at most 1024 output tokens.
 
 | Rule | How |
 |---|---|
 | Gate floor | The deterministic gate always runs. If it failed, the stage stops whatever the agent decided (`decided_by: quality_gate` when the agent did not choose stop itself). An agent can never pass what the gate failed. |
 | Fail closed | The run stops (`decided_by: agent_guard`) with the reason recorded when an agent does not decide: a plain answer where a call was needed, more than 4 calls in one message, the LLM call limit (10) or the time limit (300 s; 120 s per call), an unreachable model, a reply cut at `num_predict`, a conversation too long for `num_ctx`. A crashing tool is a bug: the stage fails. |
-| Decisions | Each agent decides stop, escalate, or the stage's way forward (proceed at data). Escalate continues the run and sends its concerns to the human approver; it is recorded as the way forward with `details.agent_decision: escalate`, and the concerns in the record's `concerns`. |
-| Tool rules (Block E) | Every tool checks the ID it receives and returns a clear error for an unknown one; results hold what the descriptions promise; a decision is refused until the evidence has been read (the data agent: profile and quality checks), an escalation until a concern has been raised, and a decision sent together with other calls. A refused call goes back to the model, within the limits. |
-| Visibility | Agents see evidence only: the data profile and the gate results of the rules that ran (`agents/evidence.py`). Disabled rules are omitted, not shown as skipped; the gate path and hash, experiment metadata, run records and HTML reports never reach them. Enforced in the agents' tools, which read only what the stage hands them. `tests/test_agent_visibility.py` searches everything sent to the model, for every scenario under the study gate and the ablation, and the live access test runs the data agent's tools on a real upload in the data container. |
-| Blind prompts | `agents/prompts/<agent>.v<N>.md`: role and general responsibilities only, no word pointing at a fault scenario (checked by a test). `agents/definitions.py` hashes each prompt and each full definition (prompt, task, tools, LLM settings, limits) into the run record's `decision_layer`; the orchestrator refuses a stage whose agent ran another definition. Frozen before Phase 5: a later change gets a new version and a logged reason. |
+| Decisions | Each agent decides stop, escalate, or the stage's way forward (proceed at data and training, request_approval at QA). Escalate continues the run and sends its concerns to the human approver; it is recorded as the way forward with `details.agent_decision: escalate`, and the concerns in the record's `concerns`. |
+| Tool rules (Block E) | One implementation for every agent (`agents/stage_agent.py`). Every tool checks the ID it receives (the upload or the run under review) and returns a clear error for another one; results hold what the descriptions promise; a decision is refused until every evidence tool has been read, an escalation until a concern has been raised, the QA agent's request_approval or escalate until it wrote the approval summary (itself refused before the evidence was read), and a decision sent together with other calls. A refused call goes back to the model, within the limits. |
+| Visibility | Agents see evidence only (`agents/evidence.py`): the data profile, the training metrics and parameters, the QA evaluation without its storage references, and the gate results of the rules that ran. Disabled rules are omitted, not shown as skipped; the gate path and hash, experiment metadata, run records, other runs' ids and HTML reports never reach them. Enforced in the agents' tools, which read only what the stage hands them. `tests/test_agent_visibility.py` searches everything sent to the model, for every scenario under the study gate and the ablation (QA: those that can reach it), and the live access tests run the data agent's tools on a real upload in the data container and the QA agent's on a real evaluation in the QA container. |
+| Blind prompts | `agents/prompts/<agent>.v<N>.md`: role and general responsibilities only, no word pointing at a fault scenario (checked by a test). The QA agent's tool descriptions may say "fairness" and "drift", which name what its tools return and appear in its gate rule names anyway; its prompt may not (chosen by the owner, 2026-10-30). `agents/definitions.py` hashes each prompt and each full definition (prompt, task, tools, LLM settings, limits) into the run record's `decision_layer`; a stage whose agent ran another definition fails. Frozen before Phase 5: a later change gets a new version and a logged reason. |
 
 What the run record keeps per agent stage: `llm` (calls, input and output tokens, latency) and
 `outputs.agent`: definition hashes, the Ollama version and model digest that answered, the agent's decision,
 rationale and concerns, every tool call (refused ones included), every LLM call (latency, model load time,
 tokens) and the transcript (without the system prompt, which is in the repository).
 
-Tests use a deterministic fake LLM (`tests/fake_llm.py`); smoke runs use the real model. Until the training
-and QA agents exist, `pipeline_agentic.run` runs the data stage only and writes the run record so far to
-`--out`. Nothing is stored in `reports/runs/` (complete runs only, write-once) and nothing is posted.
+Tests use a deterministic fake LLM (`tests/fake_llm.py`); smoke runs use the real model. The release stays the
+classic one until the release agent (Block K): an approved agentic run is released by `pipeline_classic/release.py`.
 
 ## Design choices
 
