@@ -43,6 +43,16 @@ class MemoryS3:
     def keys(self, bucket: str) -> list[str]:
         return sorted(k for b, k in self.versions if b == bucket)
 
+    def get_paginator(self, operation):
+        assert operation == "list_objects_v2", operation
+        store = self
+
+        class Paginator:  # one page: enough for tests
+            def paginate(self, Bucket, Prefix=""):
+                yield {"Contents": [{"Key": k} for k in store.keys(Bucket) if k.startswith(Prefix)]}
+
+        return Paginator()
+
 
 def credit_table(n: int = 3000, seed: int = 0, male_share: float = 0.4) -> pd.DataFrame:
     """Canonical schema and codes; default risk rises with the most recent repayment
