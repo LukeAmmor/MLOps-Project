@@ -24,7 +24,7 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 - [x] Phase 3: completing the classic pipeline
   - [x] Block F: model API, canary release on Kubernetes with automatic and manual rollback, deployment reports (see [Release](#release-kubernetes); runs in [`experiments/deployments.md`](experiments/deployments.md))
   - [x] Block G: CI/CD on a self-hosted runner and Discord notifications (see [CI/CD](#cicd-github-actions); runs in [`experiments/ci.md`](experiments/ci.md))
-  - [x] Block H: approval interface (see [Approval interface](#approval-interface))
+  - [x] Block H: approval interface (see [Approval interface](#approval-interface); live check in [`experiments/approval_ui.md`](experiments/approval_ui.md))
 - [ ] Phase 4: agents
 
 ## Layout

@@ -1,0 +1,22 @@
+{
+  "approver": "Amine Ammor",
+  "at": "2026-10-30T17:50:12.875Z",
+  "decision": "reject",
+  "reason": "Block H interface test",
+  "registry": {
+    "approval": {
+      "approver": "Amine Ammor",
+      "at": "2026-10-30T17:50:12.875Z",
+      "bucket": "models",
+      "decision": "reject",
+      "key": "candidates/classic-20261030T174627Z-07637d/approval.json",
+      "reason": "Block H interface test",
+      "run_id": "classic-20261030T174627Z-07637d",
+      "sha256": "b70ba220ce767078ecd642dc3aa1add640e1c4408f7ff87303fe086e3f4de033",
+      "version_id": "a1f9d097-cf48-4b1d-8ff9-4c1f4749d8f7"
+    },
+    "production": null
+  },
+  "run_id": "classic-20261030T174627Z-07637d",
+  "schema_version": 1
+}

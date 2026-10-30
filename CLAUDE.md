@@ -78,7 +78,7 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - Robustness is gated: max_robustness_drop (largest holdout ROC AUC drop on a perturbed copy of the holdout) in the QA stage, threshold 0.02, enabled in the study gate and the ablation. Block D models drop 0.005 to 0.008 at worst.
 - Run records, approval records and registry facts are write-once on the server (If-None-Match: *, supported by RustFS 1.0.3, tested live), via tools.storage.put_new.
 - Recorded facts are never rewritten. A mistake gets a correction record next to it, written with setup credentials (python -m tools.registry correct-approver), and every reader in tools/registry.py applies it, keeping the recorded value. The v1 approval of classic-20261024T162052Z-f2f41d was recorded as "Elmine Sidi Mohamed" and corrected to "Amine Ammor" (corrected by Amine Ammor, 2026-10-24).
-- Production: v1 (classic-20261024T162052Z-f2f41d) stays production for all experiment runs. v2 stays undecided (awaiting approval), and so does the Block G CI candidate classic-20261030T005550Z-c97b5d (upload-02). Approvals and rejections are run by the owner only.
+- Production: v1 (classic-20261024T162052Z-f2f41d) stays production for all experiment runs. v2 (classic-20261024T174003Z-2742c1, study gate) is the one run kept awaiting approval, for the live demo. The other nine runs left undecided after Block H (listed in experiments/approval_ui.md) are for the owner to reject with reason "Superseded test run". Approvals and rejections are run by the owner only.
 - Release (Block F, chosen by the owner): the model is baked into the serving image and the pod refuses to start unless the file's SHA-256 equals the registry's; local registry (CNCF Distribution 3.1.2, pinned) at localhost:5001, deploy by digest; kubectl v1.36.1 (checksum pinned) only in the release image. Canary by replica ratio (3 stable : 1 canary behind one Service). Release checks go through the API server proxy (via a local kubectl proxy holding the release credentials). Release never deletes: a failed canary is scaled to 0.
 - CI (Block G): Tests on every push to main and by hand; Pipeline and Release by hand only (workflow_dispatch), started by the owner on GitHub. Secrets stay in ~/MLOps-Project/.env (no GitHub secrets); jobs run with KUBECONFIG=/dev/null. One Discord message per run, posted by the orchestrator; the workflow's Notify step posts only when a job fails or is cancelled before the orchestrator could.
 - Time limits (Block G): every job has timeout-minutes (Tests 20, Pipeline 60, Release 30), and so does every step except the orchestrator steps, which rely on their own stage limits (30 and 15 min) below the job limit (a step timeout would end as a failed step, which Notify reads as already reported). Every wait in a session is bounded too: wait on the runner log's "Job <name> completed with result" lines inside `timeout`, never `pgrep -f`.
@@ -94,7 +94,7 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - Phase 2 Block E (extended tool-calling evaluation): done. Results in experiments/toolcall_eval.md. Pilot documented there and excluded from results. Agent setting accepted by the owner (2026-10-26): thinking off, greedy (temperature 0), 144/144 steps correct and fully repeatable. Result CSVs stay out of git; raw JSON lines are committed.
 - Phase 3 Block F (serving and release on Kubernetes): done. Results in experiments/deployments.md.
 - Phase 3 Block G (CI/CD and notifications): done. Results in experiments/ci.md (11 workflow runs plus 2 Tests runs; the owner confirmed all 11 Discord messages). v1 serves on localhost:8080 (namespace credit-serving, revision 7, image built at cfe08c7).
-- Phase 3 Block H (approval interface): done. approval_ui/ on http://localhost:8501 (README, Approval interface). Unit, page and live access tests pass; the page was rendered read-only from the image against the live records. Pending: the owner's live Approve/Reject click-through.
+- Phase 3 Block H (approval interface): done. approval_ui/ on http://localhost:8501 (README, Approval interface). Unit, page and live access tests pass. The owner's live check (2026-10-30): an upload-02 run from CI, rejected in the interface, both records written once, production unchanged. Results in experiments/approval_ui.md.
 
 ## Current task: Phase 3, completing the classic pipeline
 
@@ -114,7 +114,7 @@ Goal: the classic pipeline runs end to end as the spec requires (CI/CD trigger, 
 - Human approval stays outside CI: the workflow stops at "awaiting approval".
 - Discord webhook notifications on failure and on awaiting approval. The webhook URL goes in .env; tell the owner how to create it.
 
-### Block H: approval interface (Streamlit) (done, live click-through by the owner pending)
+### Block H: approval interface (Streamlit) (done)
 - Lists runs with stages, timings, decisions and reasons, links to reports, and deployment status.
 - Approve and Reject buttons with approver name and reason, going through the same approval logic and checks as the command line.
 - Its own least-privilege identity: read what it displays, write nothing except through the approval path. Add access tests.
