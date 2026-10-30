@@ -9,6 +9,8 @@
 !experiments/
 !tests/
 !infra/pipeline/requirements.lock.txt
+!approval_ui/
+!infra/ui/requirements.lock.txt
 
 **/__pycache__
 **/*.py[cod]

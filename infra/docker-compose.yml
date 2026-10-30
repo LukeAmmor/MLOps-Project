@@ -11,6 +11,8 @@
 #   tracking  pipeline steps allowed to use MLflow (training, registry) -> mlflow
 #   registry  the local image registry alone (the host pushes, the cluster pulls via localhost:5001)
 #
+# The approval interface (approval-ui, profile ui) joins storage only; its port is bound to localhost.
+#
 # Kubernetes: only the release service holds a cluster credential (KUBE_TOKEN, a
 # ServiceAccount token limited by RBAC to the credit-serving namespace, written to .env
 # by infra/k8s/setup_cluster.py) and only its image contains kubectl.
@@ -104,6 +106,7 @@ services:
       PIPELINE_REGISTRY_SECRET_KEY: ${REGISTRY_S3_SECRET_KEY:?REGISTRY_S3_SECRET_KEY missing, run infra/init_env.py}
       PIPELINE_RELEASE_SECRET_KEY: ${RELEASE_S3_SECRET_KEY:?RELEASE_S3_SECRET_KEY missing, run infra/init_env.py}
       PIPELINE_RECORDER_SECRET_KEY: ${RECORDER_S3_SECRET_KEY:?RECORDER_S3_SECRET_KEY missing, run infra/init_env.py}
+      APPROVAL_UI_SECRET_KEY: ${APPROVAL_UI_S3_SECRET_KEY:?APPROVAL_UI_S3_SECRET_KEY missing, run infra/init_env.py}
       MLFLOW_SERVER_SECRET_KEY: ${MLFLOW_SERVER_S3_SECRET_KEY:?MLFLOW_SERVER_S3_SECRET_KEY missing, run infra/init_env.py}
     volumes:
       - ./iam:/iam:ro
@@ -267,6 +270,42 @@ services:
       timeout: 5s
       retries: 6
       start_period: 5s
+    restart: unless-stopped
+
+  # Approval interface (Streamlit, Block H): runs, gate results per rule, reports,
+  # deployment status, and Approve/Reject through tools/approval.py, the command line's
+  # path. Its own storage identity reads what it shows and writes only the approval
+  # facts (infra/iam/policies/approval-ui.json): no data, no model files, no MLflow, no
+  # cluster. Start: docker compose ... --profile ui up -d --build approval-ui, then
+  # http://localhost:8501 (localhost only).
+  approval-ui:
+    image: mlops-approval-ui:local
+    build:
+      context: ..
+      dockerfile: infra/pipeline/Dockerfile
+      target: ui
+    profiles: ["ui"]
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    networks: [storage]
+    ports:
+      - "127.0.0.1:8501:8501"
+    environment:
+      S3_ENDPOINT_URL: http://rustfs:9000
+      AWS_DEFAULT_REGION: us-east-1
+      MLOPS_IDENTITY: approval-ui  # selects tests/test_access_ui.py
+      S3_ACCESS_KEY: approval-ui
+      S3_SECRET_KEY: ${APPROVAL_UI_S3_SECRET_KEY:?APPROVAL_UI_S3_SECRET_KEY missing, run infra/init_env.py}
+      SERVING_URL: http://host.docker.internal:8080  # the model API's public health endpoint
+      MLFLOW_UI_URL: http://localhost:5000            # links opened by the viewer's browser
+      GITHUB_REPO_URL: https://github.com/LukeAmmor/MLOps-Project
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
     restart: unless-stopped
 
   # Writes run records (tools/run_record.py) to reports/runs/ and nothing else:

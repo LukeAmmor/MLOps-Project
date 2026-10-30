@@ -1,0 +1,7 @@
+# Direct dependencies of the approval interface (ui target of infra/pipeline/Dockerfile,
+# Python 3.13), pinned. Installed on top of the pipeline image, so only packages the
+# pipeline lock does not already hold go into requirements.lock.txt, regenerated with:
+#   infra/ui/update_lock.sh
+
+# Web interface (Block H); requires Python >= 3.11
+streamlit==1.66.1

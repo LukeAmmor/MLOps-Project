@@ -3,7 +3,9 @@ recorder) gets only its own credentials and only the networks it needs, and none
 anything from the host (experiments/ holds the upload -> scenario mapping, which
 only setup and the unit tests may mount). Only release gets the cluster credential and
 the image with kubectl; the image registry listens on localhost only; no service gets
-the Discord webhook URL, which stays on the host (pipeline_classic/notify.py).
+the Discord webhook URL, which stays on the host (pipeline_classic/notify.py). The
+approval interface has its own identity, the storage network only, its own image, no
+mount, and a port bound to localhost.
 
 Runs on the host (standard library only), reading the fully interpolated
 `docker compose config`. Secret values are compared in memory, never printed.
@@ -25,6 +27,8 @@ EXPERIMENTS_MOUNTS = {"setup", "unit-tests"}  # services allowed to see experime
 CLUSTER_STEPS = {"release"}  # the only service with a cluster credential and kubectl
 KUBE_VARS = ("KUBE_API_SERVER", "KUBE_CA_DATA", "KUBE_TOKEN", "KUBECONFIG")
 WEBHOOK_VARIABLE = "DISCORD_WEBHOOK_URL"
+UI = "approval-ui"
+UI_PORT = 8501
 
 
 def env_file_value(key: str) -> str:
@@ -38,7 +42,8 @@ def env_file_value(key: str) -> str:
 def main() -> int:
     config = json.loads(subprocess.run(
         ["docker", "compose", "--env-file", str(ENV_FILE), "-f", str(ROOT / "infra/docker-compose.yml"),
-         "--profile", "pipeline", "--profile", "setup", "--profile", "test", "config", "--format", "json"],
+         "--profile", "pipeline", "--profile", "setup", "--profile", "test", "--profile", "ui",
+         "config", "--format", "json"],
         check=True, capture_output=True, text=True,
     ).stdout)
     services = config["services"]
@@ -82,6 +87,27 @@ def main() -> int:
             check(build.get("target") == "pipeline" and services[step]["image"] == "mlops-pipeline:local",
                   "must run the pipeline image (no kubectl)")
 
+    ui, ui_env = services[UI], services[UI].get("environment", {})
+
+    def ui_check(cond, msg):
+        if not cond:
+            failures.append(f"{UI}: {msg}")
+
+    ui_check(ui_env.get("S3_ACCESS_KEY") == UI and len(ui_env.get("S3_SECRET_KEY", "")) >= 32,
+             "must hold its own storage identity (approval-ui)")
+    secrets_seen.setdefault(ui_env.get("S3_SECRET_KEY", ""), []).append(UI)
+    ui_check(not {root_secret, mlflow_s3, mlflow_admin} & set(ui_env.values()), "holds a root or MLflow secret")
+    ui_check(not any(k.startswith(("RUSTFS_", "AWS_ACCESS", "AWS_SECRET", "MLFLOW_TRACKING")) for k in ui_env),
+             "has root, AWS or MLflow credential variables")
+    ui_check("PIPELINE_STEP" not in ui_env, "poses as a pipeline step")
+    ui_check(set(ui.get("networks", {})) == {"storage"}, f"networks {sorted(ui.get('networks', {}))}, expected storage")
+    ui_check(not ui.get("volumes"), "mounts host paths")
+    ui_check(ui.get("build", {}).get("target") == "ui" and ui["image"] == "mlops-approval-ui:local",
+             "must run the ui image")
+    ports = ui.get("ports", [])
+    ui_check([(p.get("host_ip"), int(p.get("target"))) for p in ports] == [("127.0.0.1", UI_PORT)],
+             "must publish only port 8501, on 127.0.0.1")
+
     kube_token = services["release"].get("environment", {}).get("KUBE_TOKEN")
     for name, service in services.items():
         env = service.get("environment", {})
@@ -114,12 +140,12 @@ def main() -> int:
 
     for secret, steps in secrets_seen.items():
         if len(steps) > 1:
-            failures.append(f"steps {steps} share the same S3 secret")
+            failures.append(f"identities {steps} share the same S3 secret")
 
     for line in failures:
         print(f"FAIL  {line}")
     print(f"compose isolation: {'OK' if not failures else f'{len(failures)} problem(s)'} "
-          f"for {len(STEPS)} steps and the recorder")
+          f"for {len(STEPS)} steps, the recorder and the approval interface")
     return 1 if failures else 0
 
 

@@ -4,8 +4,9 @@
 # for (Evidently 0.7.23 and LangGraph 1.2.16 stop at 3.13; NumPy/SciPy need >= 3.12).
 # Pinned by tag and digest. Build context is the repository root (see .dockerignore).
 #
-# Two targets: pipeline (every step, setup and the unit tests) and release (the same
-# image plus kubectl, for the release step only: no other step has a cluster client).
+# Three targets: pipeline (every step, setup and the unit tests), release (the same
+# image plus kubectl, for the release step only: no other step has a cluster client)
+# and ui (the same image plus Streamlit, for the approval interface only).
 
 # kubectl, pinned by version and SHA-256 (published at dl.k8s.io next to the binary).
 # Same version as the cluster (Docker Desktop's Kubernetes v1.36.1).
@@ -58,3 +59,29 @@ CMD ["python", "--version"]
 
 FROM pipeline AS release
 COPY --from=kubectl /kubectl /usr/local/bin/kubectl
+
+# Approval interface (Block H): the pipeline image plus Streamlit, so it runs the same
+# approval code (tools/approval.py) as the command line. Streamlit and its own
+# dependencies come from infra/ui/requirements.lock.txt, resolved with the pipeline lock
+# as constraints (no pipeline package moves); the step images never contain a web server.
+FROM pipeline AS ui
+USER root
+COPY infra/ui/requirements.lock.txt /tmp/ui-requirements.lock.txt
+RUN pip install --no-deps -r /tmp/ui-requirements.lock.txt \
+    && pip check \
+    && rm /tmp/ui-requirements.lock.txt
+COPY approval_ui/ approval_ui/
+# streamlit run puts only the script's folder on the import path: /app makes the
+# approval_ui and tools packages importable. No usage statistics, no file watcher, no
+# developer menu, no uploads.
+ENV PYTHONPATH=/app \
+    STREAMLIT_BROWSER_GATHER_USAGE_STATS=false \
+    STREAMLIT_SERVER_HEADLESS=true \
+    STREAMLIT_SERVER_ADDRESS=0.0.0.0 \
+    STREAMLIT_SERVER_PORT=8501 \
+    STREAMLIT_SERVER_FILE_WATCHER_TYPE=none \
+    STREAMLIT_CLIENT_TOOLBAR_MODE=viewer \
+    STREAMLIT_SERVER_MAX_UPLOAD_SIZE=1
+USER pipeline
+EXPOSE 8501
+CMD ["streamlit", "run", "approval_ui/app.py"]

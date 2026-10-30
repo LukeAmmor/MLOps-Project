@@ -6,8 +6,8 @@
 tests/run_access_tests.sh creates them before the access tests and removes them
 afterwards, with every version and delete marker, so versioned buckets only hold
 real lineage. Only keys under tools.storage.PROBE_PREFIX (and under the probe
-folders of EXTRA_PROBE_PREFIXES, for the run-record and correction tests) are ever
-deleted.
+folders of EXTRA_PROBE_PREFIXES, for the run-record, correction and approval-interface
+tests) are ever deleted.
 """
 import sys
 
@@ -21,7 +21,16 @@ RUN_RECORD_PROBE_PREFIX = RUNS_PREFIX + PROBE_PREFIX
 RUN_RECORD_PROBE_KEY = RUN_RECORD_PROBE_PREFIX + "probe.json"
 # Where a wrongly allowed approval-correction write by the registry would land.
 CORRECTION_PROBE_PREFIX = "candidates/" + PROBE_PREFIX
-EXTRA_PROBE_PREFIXES = {"reports": [RUN_RECORD_PROBE_PREFIX], "models": [CORRECTION_PROBE_PREFIX]}
+# What the approval interface reads (tests/test_access_ui.py): a QA report, a deployment
+# report and a candidate's registry facts next to a model file it must not read.
+QA_PROBE_PREFIX = "qa/" + PROBE_PREFIX
+DEPLOYMENT_PROBE_PREFIX = "deployments/" + PROBE_PREFIX
+UI_PROBES = {
+    "reports": [QA_PROBE_PREFIX + "evaluation.json", DEPLOYMENT_PROBE_PREFIX + "report.json"],
+    "models": [CORRECTION_PROBE_PREFIX + name for name in ("metadata.json", "gate_decision.json", "model.skops")],
+}
+EXTRA_PROBE_PREFIXES = {"reports": [RUN_RECORD_PROBE_PREFIX, QA_PROBE_PREFIX, DEPLOYMENT_PROBE_PREFIX],
+                        "models": [CORRECTION_PROBE_PREFIX]}
 
 
 def probe_prefixes(bucket: str) -> list[str]:
@@ -34,6 +43,10 @@ def create(s3) -> None:
         print(f"{bucket:<18} probe created")
     s3.put_object(Bucket="reports", Key=RUN_RECORD_PROBE_KEY, Body=b'{"probe": "see tests/test_access.py"}\n')
     print(f"{'reports':<18} run-record probe created")
+    for bucket, keys in UI_PROBES.items():
+        for key in keys:
+            s3.put_object(Bucket=bucket, Key=key, Body=b'{"probe": "see tests/test_access_ui.py"}\n')
+        print(f"{bucket:<18} {len(keys)} approval-interface probes created")
 
 
 def probe_versions(s3, bucket: str) -> list[dict]:
