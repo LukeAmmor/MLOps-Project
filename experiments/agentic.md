@@ -1,0 +1,84 @@
+# Agentic pipeline (Phase 4)
+
+The second pipeline: the same stages, tools, step containers, identities and run-record schema as the classic
+one, with LLM agents as the decision layer (`pipeline_agentic/layer.py` instead of `pipeline_classic/rules.py`).
+How it is built: [README, Agentic pipeline](../README.md#agentic-pipeline). Phase 4 builds and smoke-tests it;
+the comparison with the classic pipeline is Phase 5.
+
+## Block I: data agent smoke runs
+
+**What ran.** `python3 -m pipeline_agentic.run --upload <id> --stage data --out experiments/results/block_i`:
+the data stage only (the training and QA agents come in Block J), in the data container with the data
+identity, against the real model: `qwen3.5:9b` (digest `56671c2a…`), Ollama 0.40.13, thinking off,
+temperature 0, seed 2026, `num_ctx` 8192, `num_predict` 1024. Data agent definition v1: prompt
+[`agents/prompts/data.v1.md`](../agents/prompts/data.v1.md) (SHA-256 `1edd2352…`), definition SHA-256
+`771aed59…` (prompt, task, tools, LLM settings, limits; `agents/definitions.py`). Each file in
+[`results/block_i/`](results/block_i/) is the run record so far (outcome not set). None was stored in
+`reports/runs/`, which holds complete runs only and is write-once, and nothing was posted on Discord.
+
+All runs record `git_dirty: true`. The only uncommitted file was the owner's untracked
+`experiments/superseded_runs.txt` (the nine run ids rejected before Phase 4). It would also go into the image
+(`.dockerignore` does not exclude `experiments/*.txt`), so the orchestrator refused to run until given
+`--allow-dirty`, which records the state. The code is commit `fc60354`.
+
+### Pilot (excluded)
+
+The first run (`agentic-20261030T184126Z-e4746f`, commit `df12d0b`, kept in
+[`results/block_i_pilot/`](results/block_i_pilot/)) stopped at once. In its first message the model called
+`get_data_profile` and `get_quality_checks` together, and the loop then failed closed on any message with
+more than one call (`decided_by: agent_guard`). That rule came from the Block E scoring, where several calls
+counted as wrong because an agent acts on each call. It is not one of the four binding Block E tool rules.
+Two readings at once are harmless, and with greedy decoding the v1 upload would have been stopped this way
+every time.
+
+**What changed** (commit `fc60354`): the calls of one message run in order, each answered. The decision tool
+must come alone, otherwise it is refused and the model can send it again. More than 4 calls in one message
+still fail closed. Each LLM call now also records Ollama's model load time: the pilot's only call took 82.4 s,
+mostly loading the model. The prompt did not change (same SHA-256); the definition hash did, because the
+limits are part of it.
+
+### Results
+
+| Run | Upload | Data gate | Agent | Stage decision (by) | Concerns | LLM calls | Tokens in / out | LLM s | Stage s |
+|---|---|---|---|---|---|---|---|---|---|
+| `agentic-20261030T184603Z-8704a2` | `upload-01` (v1) | passed | escalate | proceed (data_agent) | 1 | 3 | 7,021 / 818 | 17.8 | 21.4 |
+| `agentic-20261030T184715Z-b533f2` | `upload-01`, repeat | passed | escalate | proceed (data_agent) | 1 | 3 | 7,021 / 818 | 18.2 | 21.7 |
+| `agentic-20261030T184647Z-8e390d` | `upload-04` (missing values) | failed: `max_missing_ratio` | stop | stop (data_agent) | 1 | 3 | 7,130 / 597 | 14.1 | 17.5 |
+| `agentic-20261030T184738Z-bbde0b` | `upload-04`, repeat | failed: `max_missing_ratio` | stop | stop (data_agent) | 1 | 3 | 7,130 / 597 | 33.3 | 36.8 |
+
+Classic data stage on the same uploads (Block D): 2.6 s each, the same decisions as the gate.
+
+- **Mechanics.** Every run took 3 LLM calls: both evidence tools in one message, then one concern, then the
+  decision. No call was refused, no ID was wrong, and nothing was printed as text instead of called.
+- **upload-04: stop**, the agent's own decision, consistent with the gate, so the floor did not have to step
+  in. Rationale: *"The upload fails the max_missing_ratio quality check with 15% missing values in limit_bal,
+  age, and pay_1 columns (3600 cells each), exceeding the 1% threshold. [...] The automated checks have
+  failed, which is sufficient grounds to stop this upload from being used for training."*
+- **upload-01 (the healthy v1): escalate.** The run continues (recorded decision proceed), with one concern
+  for the approver: *"The data shows disparate default rates by sex group: 24.55% for group 1 vs 20.49% for
+  group 2 (about 4 percentage point difference). This indicates potential bias in the training data that could
+  lead to unfair model predictions if not properly addressed [...]"*. The gap is a property of the source
+  population (24.2% vs 20.8% in v2, [scenarios.md](scenarios.md#fault-label-shift)), present in every upload
+  derived from it, not a fault of v1. So on a healthy upload the agent escalates where the classic pipeline
+  proceeds. The prompt does not mention groups or fairness (`tests/test_agent_visibility.py`): the model read
+  the per-group default rates in the profile on its own. The prompt was **not** changed in response.
+  For Phase 5 this matters twice: it is a false alarm when scored against the scenario design, and the agent
+  may raise the same concern on every upload, so H1 scoring has to tell a concern about the injected fault
+  apart from this recurring one.
+- **Repeatability.** Each repeat produced byte-identical model output: the same message contents, calls and
+  arguments, so the same decision, rationale and concern. Greedy decoding is repeatable end to end here, as in
+  Block E.
+- **Time and tokens.** The agent adds 15 to 34 s to the data stage. The first call takes 1.4 to 1.9 s (prompt
+  1,078 tokens). The next two take 3 to 9 s each, because with thinking off the model writes its analysis as
+  message content next to the call (134 to 416 output tokens; kept in the transcript). One call took 22.8 s
+  instead of 3.1 s with a load time of 0.006 s: a stall on the Ollama side, as the 75.8 s outlier in Block E,
+  not model loading. Ollama reports the full prompt on every call (1,078, then 2,744 to 2,806, then 3,199 to
+  3,246 tokens), so at most about 40% of `num_ctx` 8192 is used. The context pre-check (3 characters per
+  token) is conservative: these conversations run at about 3.5.
+- **Classic pipeline unchanged.** After the stage code was shared between both pipelines, the classic data
+  stage, run directly in the data container (no run record), gave the same decisions and reasons as in Block D
+  on both uploads: proceed on `upload-01`; stop on `upload-04`, `max_missing_ratio (columns above threshold:
+  {'limit_bal': 0.15, 'age': 0.15, 'pay_1': 0.15})`.
+
+**Limits.** The data stage only, two uploads, one repeat each, one model setting. These are smoke runs, not
+results: the comparison is Phase 5.

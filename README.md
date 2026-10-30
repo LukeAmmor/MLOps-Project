@@ -25,7 +25,10 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
   - [x] Block F: model API, canary release on Kubernetes with automatic and manual rollback, deployment reports (see [Release](#release-kubernetes); runs in [`experiments/deployments.md`](experiments/deployments.md))
   - [x] Block G: CI/CD on a self-hosted runner and Discord notifications (see [CI/CD](#cicd-github-actions); runs in [`experiments/ci.md`](experiments/ci.md))
   - [x] Block H: approval interface (see [Approval interface](#approval-interface); live check in [`experiments/approval_ui.md`](experiments/approval_ui.md))
-- [ ] Phase 4: agents
+- [ ] Phase 4: agentic pipeline (see [Agentic pipeline](#agentic-pipeline); runs in [`experiments/agentic.md`](experiments/agentic.md))
+  - [x] Block I: agent framework (LangGraph loop, fail closed, gate floor, visibility), data agent, smoke runs
+  - [ ] Block J: training and QA agents, approval summary
+  - [ ] Block K: release agent, integration
 
 ## Layout
 
@@ -33,14 +36,15 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
 |---|---|
 | `infra/` | Compose stack, MLflow, pipeline and release images, IAM policies, bootstrap jobs, Kubernetes namespace and release identity (`k8s/`) |
 | `configs/` | Declarative settings: `quality_gate.yaml` (data and QA rules, each switchable), `ablations/` (gate copies with one switch flipped) |
-| `agents/` | Data, Training, QA and Release agents (agentic version) |
-| `pipeline_classic/` | Scripted version: `rules.py` (the fixed decision rules), `steps.py` (stages run in the step containers), `run.py` (host orchestrator), `approve.py` (human approval), `release.py` (release orchestrator), `notify.py` (Discord notifications and CI job summaries) |
+| `agents/` | The agents (agentic version): `definitions.py` and `prompts/` (what each agent is given, hashed into every run record), `llm.py` (Ollama client), `graph.py` (LangGraph loop), `decision.py` (gate floor, fail closed), `evidence.py` (what an agent sees), `data_agent.py` |
+| `pipeline_agentic/` | Agentic version: `layer.py` (the agents as decision layer), `steps.py` (the shared stages with that layer), `run.py` (host orchestrator) |
+| `pipeline_classic/` | Scripted version: `rules.py` (the fixed decision rules), `steps.py` (stages run in the step containers, shared with the agentic version), `run.py` (host orchestrator), `approve.py` (human approval), `release.py` (release orchestrator), `notify.py` (Discord notifications and CI job summaries) |
 | `.github/workflows/` | CI/CD on the self-hosted runner: `tests.yml` (every push), `pipeline.yml` and `release.yml` (started by hand) |
 | `tools/` | Tools shared by both versions: `data`, `training`, `evaluation`, `quality_gate`, `registry`, `run_record`, `approval` (the one approval path), `storage` |
 | `serving/` | FastAPI model API (`app.py`), its image (one approved model baked in), and deliberately broken variants for the failing-deployment scenarios (`faults/`) |
 | `approval_ui/` | Streamlit approval interface: `app.py` (the page), `data.py` (what it reads, and the decision through `tools/approval.py`), `text.py` (plain-language statuses and checks) |
 | `experiments/` | Dataset design (`datasets.yaml`), dataset preparation, fault generator, manifests, comparison runs, tool-calling evaluation (`toolcall_eval.py`, results in `toolcall_eval.md`). Not in the pipeline image; mounted only into `setup` and `unit-tests` |
-| `tests/` | Tests: unit tests for every tool and the classic pipeline, access/isolation, runtime compatibility, smoke tests |
+| `tests/` | Tests: unit tests for every tool, both pipelines and the agents (deterministic fake LLM, `fake_llm.py`), agent visibility, access/isolation, runtime compatibility, smoke tests |
 
 ## Running it
 
@@ -65,6 +69,10 @@ docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup \
 # outcome on Discord when DISCORD_WEBHOOK_URL is set (--no-notify: not this time). In CI: the
 # Pipeline workflow (see CI/CD below)
 python3 -m pipeline_classic.run --upload upload-01 [--gate configs/ablations/group_distribution_on.yaml] [--out DIR]
+
+# Agentic pipeline, Phase 4 Block I: the data stage only, decided by the data agent (real model).
+# Writes the run record so far to --out; nothing stored in reports/runs/, nothing posted
+python3 -m pipeline_agentic.run --upload upload-01 --stage data --out experiments/results/block_i
 
 # Human approval of a run awaiting it: the only way into production. Same path in the approval
 # interface (http://localhost:8501, started below)
@@ -195,6 +203,7 @@ servers and the live cluster.
 `python3 -m pipeline_classic.run` runs on the host (later the CI runner) because it starts containers; it
 holds no credentials. Each stage runs in its step's container with that step's identity, exchanging JSON
 on stdin/stdout, and data moves between steps only through the buckets, checked by SHA-256 on every read.
+The stages are shared with the agentic pipeline: only the decision layer differs (the last column below).
 
 | Stage | Step | Does | Fixed rule (`pipeline_classic/rules.py`) |
 |---|---|---|---|
@@ -362,6 +371,43 @@ The human step between the automatic checks and a release, built for a viewer wh
 - **Trust**: no login. Like the command line, it is for the person at this machine: the port is bound to
   localhost, and every decision records the name typed and is kept for good.
 
+## Agentic pipeline
+
+Phase 4, in progress: Block I built the framework and the data agent (smoke runs in
+[`experiments/agentic.md`](experiments/agentic.md)); the training and QA agents follow in Block J, the
+release agent in Block K.
+
+**Same stages, other decision layer.** `pipeline_classic/steps.py` hands every decision point to a decision
+layer with the same functions: `pipeline_classic/rules.py` (fixed rules) or `pipeline_agentic/layer.py` (LLM
+agents). `python -m pipeline_agentic.steps <stage>` runs a stage with the agents, in the same step container
+with the same identity. The data agent therefore runs with the data identity, and least privilege holds
+unchanged. Each decision point receives the evidence an agent reads (the fixed rules ignore it), and what an
+agent returns besides the decision (concerns, LLM usage, its review) goes to the run record. The run-record
+schema is the same for both pipelines.
+
+**The agent loop** (`agents/graph.py`, LangGraph 1.2.18): `model` sends the conversation to the LLM, `act`
+runs the tools it called and feeds the results back, until the agent's decision tool succeeds. The LLM is
+called over plain HTTP (`agents/llm.py`, Ollama `/api/chat`, as in Block E): `qwen3.5:9b`, thinking off,
+temperature 0, seed 2026, an explicit `num_ctx` per agent (8192 for data), at most 1024 output tokens.
+
+| Rule | How |
+|---|---|
+| Gate floor | The deterministic gate always runs. If it failed, the stage stops whatever the agent decided (`decided_by: quality_gate` when the agent did not choose stop itself). An agent can never pass what the gate failed. |
+| Fail closed | The run stops (`decided_by: agent_guard`) with the reason recorded when an agent does not decide: a plain answer where a call was needed, more than 4 calls in one message, the LLM call limit (10) or the time limit (300 s; 120 s per call), an unreachable model, a reply cut at `num_predict`, a conversation too long for `num_ctx`. A crashing tool is a bug: the stage fails. |
+| Decisions | Each agent decides stop, escalate, or the stage's way forward (proceed at data). Escalate continues the run and sends its concerns to the human approver; it is recorded as the way forward with `details.agent_decision: escalate`, and the concerns in the record's `concerns`. |
+| Tool rules (Block E) | Every tool checks the ID it receives and returns a clear error for an unknown one; results hold what the descriptions promise; a decision is refused until the evidence has been read (the data agent: profile and quality checks), an escalation until a concern has been raised, and a decision sent together with other calls. A refused call goes back to the model, within the limits. |
+| Visibility | Agents see evidence only: the data profile and the gate results of the rules that ran (`agents/evidence.py`). Disabled rules are omitted, not shown as skipped; the gate path and hash, experiment metadata, run records and HTML reports never reach them. Enforced in the agents' tools, which read only what the stage hands them. `tests/test_agent_visibility.py` searches everything sent to the model, for every scenario under the study gate and the ablation, and the live access test runs the data agent's tools on a real upload in the data container. |
+| Blind prompts | `agents/prompts/<agent>.v<N>.md`: role and general responsibilities only, no word pointing at a fault scenario (checked by a test). `agents/definitions.py` hashes each prompt and each full definition (prompt, task, tools, LLM settings, limits) into the run record's `decision_layer`; the orchestrator refuses a stage whose agent ran another definition. Frozen before Phase 5: a later change gets a new version and a logged reason. |
+
+What the run record keeps per agent stage: `llm` (calls, input and output tokens, latency) and
+`outputs.agent`: definition hashes, the Ollama version and model digest that answered, the agent's decision,
+rationale and concerns, every tool call (refused ones included), every LLM call (latency, model load time,
+tokens) and the transcript (without the system prompt, which is in the repository).
+
+Tests use a deterministic fake LLM (`tests/fake_llm.py`); smoke runs use the real model. Until the training
+and QA agents exist, `pipeline_agentic.run` runs the data stage only and writes the run record so far to
+`--out`. Nothing is stored in `reports/runs/` (complete runs only, write-once) and nothing is posted.
+
 ## Design choices
 
 - **Model** (`tools/training.py`): `HistGradientBoostingClassifier`, scikit-learn defaults, early stopping off
@@ -395,5 +441,5 @@ The human step between the automatic checks and a release, built for a viewer wh
 - **Pinning**: images by tag and digest; Python packages as direct pins (`requirements.txt`) plus a full
   lock (`requirements.lock.txt`). The pipeline lock is resolved inside its base image by
   `infra/pipeline/update_lock.sh`. The host `.venv` (Python 3.14) is only for the smoke test.
-- **Local only**: library telemetry is disabled in the pipeline image; Ollama is reached from containers
+- **Local only**: library telemetry and LangSmith tracing are disabled in the pipeline image; Ollama is reached from containers
   at `http://host.docker.internal:11434`. WSL runs in NAT mode, so Ubuntu itself does not use Ollama.

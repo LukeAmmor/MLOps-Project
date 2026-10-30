@@ -40,3 +40,7 @@ nine are for the owner to reject with the reason "Superseded test run" (`pipelin
 
 A rejection is a new fact next to the run; the run records keep their pipeline outcome (awaiting approval),
 so the Block D and Block G results above are unchanged.
+
+**Follow-up (2026-10-30, start of Phase 4).** All nine are rejected, by Amine Ammor with the reason "Superseded
+test run" (read with the interface's identity). `classic-20261024T174003Z-2742c1` is the only run awaiting a
+decision.
