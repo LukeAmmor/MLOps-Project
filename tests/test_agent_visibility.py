@@ -1,9 +1,10 @@
 """What the agents can see (Phase 4 design rules, CLAUDE.md "Agent visibility").
 
 Agents see evidence only: data profiles, training metrics, the QA evaluation and gate
-results for the rules that ran. Never the gate config (path, hash, disabled rules,
-reference values a disabled rule would use), datasets.yaml or the scenario names, run
-records, HTML reports, or where anything is stored. Visibility is enforced in the agents'
+results for the rules that ran, the release checks. Never the gate config (path, hash,
+disabled rules, reference values a disabled rule would use), datasets.yaml or the scenario
+names, run records, HTML reports, or where anything is stored; the release agent never sees
+the human approval, the image's fault label or another run's id. Visibility is enforced in the agents'
 tools, so these tests capture everything sent to the model (FakeLLM keeps every request:
 system prompt, task, tool definitions, tool results) and search it, for every scenario
 under the study gate and the ablation (QA: the uploads that can reach it). Prompts are
@@ -21,13 +22,26 @@ from pathlib import Path
 import pytest
 
 from agents import data_agent, definitions, evidence, qa_agent, training_agent
+from pipeline_agentic import layer
+from pipeline_classic import rules, steps
 from experiments.fault_generator import apply_scenario
 from experiments.prepare_datasets import load_config
-from tests.fake_llm import FakeLLM, call, calls
-from tests.fakes import PRODUCTION_RUN_ID, QA_RUN_ID, credit_table, qa_evaluation
+from tests.fake_llm import FakeLLM, call, calls, diligent_release_agent
+from tests.fakes import (
+    COMMIT,
+    PRODUCTION_RUN_ID,
+    QA_RUN_ID,
+    FakeCluster,
+    MemoryS3,
+    candidate,
+    credit_table,
+    image,
+    qa_evaluation,
+)
+from tools import release
 from tools import data
 from tools.quality_gate import evaluate_data, load_gate
-from tools.training import train
+from tools.training import dump_model, train
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = load_config()
@@ -145,6 +159,10 @@ SCENARIO_TERMS = ["missing", "null", "nan", "empty", "duplicat", "repeat", "sche
 # target_drift) its gate results show anyway. Chosen by the owner (2026-10-30). Its prompt
 # keeps the full list, and so does every other agent.
 ALLOWED_IN_TOOLS = {"qa": {"fair", "drift"}}
+# Words that would point at a failing-deployment scenario (serving/faults/), for every agent.
+# ("fault" as a word only: "default" is the target's name.)
+DEPLOYMENT_TERMS = ["crash", "broken", "invert", "deliberate", "wrong score", "wrong_score", "inject", "1 - p"]
+FAULT_WORD = re.compile(r"\bfault")
 
 
 def tool_text(name: str) -> str:
@@ -155,11 +173,11 @@ def tool_text(name: str) -> str:
 @pytest.mark.parametrize("name", sorted(definitions.AGENTS))
 def test_prompts_and_tool_descriptions_name_no_scenario(name):
     prompt = " ".join([definitions.system_prompt(name), definitions.AGENTS[name]["task"]]).lower()
-    found = [t for t in SCENARIO_TERMS if t in prompt]
+    found = [t for t in SCENARIO_TERMS + DEPLOYMENT_TERMS if t in prompt] + FAULT_WORD.findall(prompt)
     assert not found, f"{name} agent prompt or task mentions {found}"
     allowed = ALLOWED_IN_TOOLS.get(name, set())
-    found = [t for t in SCENARIO_TERMS if t in tool_text(name) and t not in allowed]
-    assert not found, f"{name} agent tool descriptions mention {found}"
+    found = [t for t in SCENARIO_TERMS + DEPLOYMENT_TERMS if t in tool_text(name) and t not in allowed]
+    assert not found + FAULT_WORD.findall(tool_text(name)), f"{name} agent tool descriptions mention {found}"
 
 
 def test_the_qa_allowance_is_used_and_nothing_more():
@@ -171,6 +189,46 @@ def test_prompt_files_are_versioned_and_all_in_use():
     in_use = {spec["prompt"] for spec in definitions.AGENTS.values()}
     assert in_use <= files
     assert all(re.fullmatch(r"[a-z]+\.v\d+\.md", f) for f in files)
+
+
+# --- the release agent ------------------------------------------------------------------------
+
+RELEASE_RUN = "agentic-20261030T120000Z-abc123"
+APPROVER, APPROVAL_REASON = "Approver-Name-Q", "Reason-Text-Q"
+
+
+@pytest.fixture(scope="module")
+def release_models():
+    return {seed: dump_model(train(credit_table(1200, seed=seed))[0]) for seed in (1, 2)}
+
+
+@pytest.mark.parametrize("kind, fault", [("good", None), ("wrong_scores", "wrong_scores"), ("crash", "crash")])
+def test_the_release_agent_sees_only_evidence(release_models, monkeypatch, kind, fault):
+    # Production (another run) serves; the approved agentic run is released, its image healthy
+    # or one of the failing-deployment scenarios, labelled as such in the release's image field.
+    s3 = MemoryS3()
+    candidate(s3, PRODUCTION_RUN_ID, release_models[1])
+    cluster = FakeCluster({image("a"): {"kind": "good", "model_bytes": release_models[1], "git_commit": COMMIT},
+                           image("b"): {"kind": kind, "model_bytes": release_models[2], "git_commit": COMMIT}})
+    first = {"ref": image("a"), "git_commit": COMMIT, "fault": None}
+    release.deploy(s3, cluster, deployment_id="deploy-20261030T120000Z-000000", run_id=PRODUCTION_RUN_ID, image=first,
+                   requested={"by": "t", "via": "manual", "target": PRODUCTION_RUN_ID},
+                   decide=steps._release_decider(rules), sleep=lambda _: None)
+    candidate(s3, RELEASE_RUN, release_models[2], approver=APPROVER, reason=APPROVAL_REASON)
+    deployment_id = "deploy-20261030T130000Z-0a0b0c"
+    llm = FakeLLM(diligent_release_agent(deployment_id))
+    monkeypatch.setattr(layer, "make_chat", FakeLLM.factory(llm))
+    report = release.deploy(s3, cluster, deployment_id=deployment_id, run_id=RELEASE_RUN,
+                            image={"ref": image("b"), "git_commit": COMMIT, "fault": fault},
+                            requested={"by": "t", "via": "manual", "target": RELEASE_RUN},
+                            decide=steps._release_decider(layer), pipeline="agentic", sleep=lambda _: None)
+    assert report["decision"]["decided_by"] == "release_agent"
+    seen = llm.seen()
+    assert RELEASE_RUN in seen and deployment_id in seen
+    hidden = [w for w in ALWAYS_HIDDEN + [APPROVER, APPROVAL_REASON, PRODUCTION_RUN_ID, "wrong_scores", "deliberate",
+                                          "candidates/", "deployments/", "version_id", "bucket"]
+              if w in seen]
+    assert not hidden and not FAULT_WORD.findall(seen.lower())
 
 
 # --- agents read evidence only through the stage ------------------------------------------

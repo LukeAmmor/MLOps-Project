@@ -6,7 +6,9 @@ release: the pipeline image plus a pinned kubectl) and with the only cluster cre
 a ServiceAccount token whose Role is limited to one namespace (infra/k8s/release-rbac.yaml).
 Every cluster call goes through kubectl (KubectlCluster). Whether a checked canary is
 promoted or rolled back is the caller's decision (`decide`): fixed rules in the classic
-pipeline (pipeline_classic/rules.py), an agent later.
+pipeline (pipeline_classic/rules.py), the release agent in the agentic one
+(pipeline_agentic/layer.py). A run's release is decided by the layer of the pipeline that
+produced it (registry metadata); deploy refuses any other.
 
 Cluster layout (namespace credit-serving):
     Service    credit-api         every ready pod labelled app=credit-api, localhost:8080
@@ -26,16 +28,24 @@ Deploy (deploy):
   3. checks, stopping at the first failure: canary ready; on every canary pod, health
      (it serves the expected model and image) and smoke predictions (its scores on
      SMOKE_ROWS equal the registry model's); then traffic through the Service;
-  4. decide(checks) -> promote or rollback;
-  5. promote: the stable Deployment rolls to the new version (one pod at a time, none
+  4. a failed check rolls back at once (automatic rollback: the canary is scaled to 0,
+     stable untouched and checked again), before the decision layer is asked;
+  5. decide(checks, evidence) -> promote or rollback. After a failed check it can only
+     record why: a promote is refused here, whatever the layer. `evidence` is what the
+     release shows an agent (deployment id, model, what served before, the canary's
+     size, the automatic rollback if any); the fixed rule ignores it;
+  6. promote: the stable Deployment rolls to the new version (one pod at a time, none
      down), every stable pod is checked again, the canary is scaled to 0. If the
      promoted version fails its checks, the stable Deployment is rolled back to its
-     previous revision. Rollback: the canary is scaled to 0, stable untouched;
-  6. deployment report, written once to reports/deployments/<deployment_id>/report.json.
+     previous revision. Rollback chosen on passing checks: as in 4;
+  7. deployment report, written once to reports/deployments/<deployment_id>/report.json.
      `requested`: who asked ("by"), how ("via": manual | ci, with "ci_run", the link to
      the CI run), for a deploy which model ("target": a run id or "production"), for a
-     manual rollback why ("reason"). Schema 2; the Block F reports are schema 1, which
-     had no "target" and no "ci_run".
+     manual rollback why ("reason"). "pipeline": the pipeline that produced the model
+     released (or, for a manual rollback, returned to); None when the release ended
+     before a model was resolved. "decision": the layer's decision, with what an agent
+     adds (its concerns, LLM usage and review, the release summary included). Schema 2;
+     the Block F reports are schema 1, which had no "target" and no "ci_run".
 Manual rollback (rollback): the stable Deployment goes back to its previous revision
 (kubectl rollout undo), after re-checking that revision's model approval and file,
 then every stable pod is checked.
@@ -89,6 +99,7 @@ OUTCOMES = {
     "failed",        # an error stopped the release; the report says what the cluster runs
 }
 RELEASE_DECISIONS = {"promote", "rollback"}
+PIPELINES = {"classic", "agentic"}        # tools/run_record.py PIPELINES
 FAULTS = {"crash", "wrong_scores"}          # failing-deployment scenarios (serving/faults/)
 
 READY_TIMEOUT_S = 120
@@ -201,7 +212,7 @@ def resolve_target(s3, run_id: str | None = None) -> tuple[dict, bytes]:
     if "recorded_approver" in approval:
         approval_summary["recorded_approver"] = approval["recorded_approver"]
     target = {"run_id": run_id, "model": ref, "approval": approval_summary, "is_production": is_production,
-              "git_commit": metadata.get("git_commit")}
+              "git_commit": metadata.get("git_commit"), "pipeline": metadata.get("pipeline")}
     return target, data
 
 
@@ -576,7 +587,7 @@ def check_pods(cluster, track: str, *, target: dict, git_commit: str, expected: 
 
 # --- deployment report --------------------------------------------------------------------------
 
-def new_report(*, deployment_id: str, kind: str, requested: dict, pipeline: str = "classic") -> dict:
+def new_report(*, deployment_id: str, kind: str, requested: dict, pipeline: str | None = None) -> dict:
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
         "deployment_id": check_deployment_id(deployment_id),
@@ -633,6 +644,7 @@ def validate_report(report: dict) -> dict:
     _require(report["schema_version"] == REPORT_SCHEMA_VERSION, "wrong schema_version")
     check_deployment_id(report["deployment_id"])
     _require(report["kind"] in KINDS, f"kind must be one of {sorted(KINDS)}")
+    _require(report["pipeline"] in PIPELINES | {None}, f"pipeline must be one of {sorted(PIPELINES)} or None")
     requested = report["requested"]
     _require(isinstance(requested, dict) and str(requested.get("by", "")).strip() != ""
              and requested.get("via") in VIA, "requested needs by and via (manual | ci)")
@@ -678,7 +690,7 @@ def write_report(s3, report: dict) -> dict:
 
 
 def closed_report(*, deployment_id: str, kind: str, requested: dict, status: str, reason: str,
-                  target: dict | None = None, phases=(), pipeline: str = "classic") -> dict:
+                  target: dict | None = None, phases=(), pipeline: str | None = None) -> dict:
     """Report of a release that ended before reaching the cluster: refused by the release
     step, or failed on the host (image build or push)."""
     if status not in ("refused", "failed"):
@@ -691,10 +703,14 @@ def closed_report(*, deployment_id: str, kind: str, requested: dict, status: str
 
 # --- deploy and roll back -------------------------------------------------------------------------
 
-def _validated_decision(decision: dict) -> dict:
+def _validated_decision(decision: dict, checks: list[dict]) -> dict:
+    """The layer's decision, refused unless well formed, and refused as promote after a
+    failed check: the checks are a floor whatever the decision layer."""
     if (decision.get("decision") not in RELEASE_DECISIONS or not str(decision.get("reason", "")).strip()
             or not decision.get("decided_by")):
         raise ValueError(f"the decision layer returned {decision!r}: promote or rollback, a reason and decided_by")
+    if decision["decision"] == "promote" and not (checks and all(c["passed"] for c in checks)):
+        raise ValueError(f"the decision layer ({decision['decided_by']}) chose promote after a failed check")
     return decision
 
 
@@ -705,19 +721,47 @@ def _scale_down_canary(cluster) -> dict:
     return {"canary": "scaled to 0"}
 
 
+def _roll_back_canary(s3, cluster, report: dict, stable: dict | None) -> list[dict]:
+    """Canary scaled to 0; the stable version, which keeps serving, checked again."""
+    with phase(report, "rollback") as detail:
+        detail |= _scale_down_canary(cluster)
+        if not stable:
+            return []
+        after = check_pods(cluster, "stable", target=_target_of(stable), git_commit=stable["git_commit"],
+                           expected=_expected_for(s3, stable))
+        report["checks"] += [c | {"check": f"stable_{c['check']}"} for c in after]
+        return after
+
+
+def _decision_evidence(report: dict, stable_after: list[dict] | None) -> dict:
+    """What the release shows the decision layer besides the checks (the fixed rule ignores
+    it; agents/evidence.py shapes the agent's view). Never the human approval or the image's
+    fault scenario. stable_after: the stable checks after an automatic rollback, or None."""
+    target = report["target"]
+    return {"deployment_id": report["deployment_id"], "run_id": target["run_id"],
+            "model_sha256": target["model"]["sha256"], "before": report["before"],
+            "replicas": {"stable": STABLE_REPLICAS, "canary": CANARY_REPLICAS},
+            "automatic_rollback": None if stable_after is None else {"canary": "scaled to 0",
+                                                                     "stable_checks": stable_after}}
+
+
 def deploy(s3, cluster, *, deployment_id: str, run_id: str | None, image: dict, requested: dict, decide,
            host_phases: list[dict] = (), pipeline: str = "classic", ready_timeout_s: float = READY_TIMEOUT_S,
            sleep=time.sleep) -> dict:
     """Canary release of an approved model (see the module docstring). Returns the finished,
-    validated report; the caller writes it. `image` = {"ref": repo@digest, "git_commit", "fault"}."""
-    report = new_report(deployment_id=deployment_id, kind="deploy", requested=requested, pipeline=pipeline)
+    validated report; the caller writes it. `image` = {"ref": repo@digest, "git_commit", "fault"};
+    `pipeline`: the pipeline whose decision layer `decide` is (it must have produced the run)."""
+    report = new_report(deployment_id=deployment_id, kind="deploy", requested=requested)
     report["phases"] += list(host_phases)
     try:
         with phase(report, "resolve") as detail:
             ref = check_image(image["ref"])
             report["image"] = {"ref": ref, "git_commit": image["git_commit"], "fault": image.get("fault")}
             target, model_bytes = resolve_target(s3, run_id)
-            report["target"] = target
+            if target["pipeline"] != pipeline:
+                raise ReleaseRefused(f"run {target['run_id']} comes from the {target['pipeline']} pipeline: its release "
+                                     f"is decided by that pipeline's decision layer, not the {pipeline} one")
+            report["target"], report["pipeline"] = target, pipeline
             expected = expected_scores(model_bytes)
             report["before"] = cluster_state(cluster)
             detail |= {"run_id": target["run_id"], "approved_by": target["approval"]["approver"]}
@@ -744,17 +788,17 @@ def deploy(s3, cluster, *, deployment_id: str, run_id: str | None, image: dict, 
                 checks += check_pods(cluster, "canary", target=target, git_commit=git_commit, expected=expected)
             if all(c["passed"] for c in checks):
                 checks.append(check_traffic(cluster, expected))
-            detail["passed"] = all(c["passed"] for c in checks)
-        report["decision"] = _validated_decision(decide(checks))
+            detail["passed"] = passed = all(c["passed"] for c in checks)
+        canary_checks = list(checks)
+        # Automatic rollback: a failed check removes the canary before the decision layer is
+        # asked, so a wrong canary never serves while an agent thinks.
+        after = None if passed else _roll_back_canary(s3, cluster, report, stable)
+        report["decision"] = _validated_decision(decide(canary_checks, _decision_evidence(report, after)),
+                                                 canary_checks)
 
         if report["decision"]["decision"] == "rollback":
-            with phase(report, "rollback") as detail:
-                detail |= _scale_down_canary(cluster)
-                after = []
-                if stable:  # the version that keeps serving must still be sound
-                    after = check_pods(cluster, "stable", target=_target_of(stable), git_commit=stable["git_commit"],
-                                       expected=_expected_for(s3, stable))
-                    report["checks"] += [c | {"check": f"stable_{c['check']}"} for c in after]
+            if after is None:  # chosen by the layer on passing checks
+                after = _roll_back_canary(s3, cluster, report, stable)
             report["after"] = cluster_state(cluster)
             broken = [c for c in after if not c["passed"]]
             if broken:
@@ -814,14 +858,14 @@ def _undo_stable(cluster, before: dict | None) -> dict:
     return {"stable": f"rolled back to revision {before['revision']}"}
 
 
-def rollback(s3, cluster, *, deployment_id: str, requested: dict, pipeline: str = "classic",
-             ready_timeout_s: float = READY_TIMEOUT_S, sleep=time.sleep) -> dict:
+def rollback(s3, cluster, *, deployment_id: str, requested: dict, ready_timeout_s: float = READY_TIMEOUT_S,
+             sleep=time.sleep) -> dict:
     """Manual rollback (an operator's decision, with a reason): the stable Deployment goes back
     to the revision before the current one. Refused if there is none, or if that revision's
     model no longer has a recorded approval or its file does not match the registry."""
     if not str(requested.get("reason", "")).strip():
         raise ValueError("a manual rollback needs a reason")
-    report = new_report(deployment_id=deployment_id, kind="rollback", requested=requested, pipeline=pipeline)
+    report = new_report(deployment_id=deployment_id, kind="rollback", requested=requested)
     try:
         with phase(report, "resolve") as detail:
             report["before"] = cluster_state(cluster)
@@ -836,7 +880,7 @@ def rollback(s3, cluster, *, deployment_id: str, requested: dict, pipeline: str 
             if target["model"]["sha256"] != previous["model_sha256"]:
                 raise ReleaseRefused(f"revision {previous['revision']} runs model {previous['model_sha256']}, "
                                      f"the registry recorded {target['model']['sha256']} for {target['run_id']}")
-            report["target"] = target
+            report["target"], report["pipeline"] = target, target["pipeline"]
             report["image"] = {"ref": previous["image"], "git_commit": previous["git_commit"], "fault": None}
             expected = expected_scores(model_bytes)
             detail |= {"from_revision": current["revision"], "to_revision": previous["revision"]}

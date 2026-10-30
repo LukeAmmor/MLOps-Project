@@ -2,7 +2,7 @@
 the classic pipeline, the data, training and QA stages decided by their agents (in-memory
 S3, fake LLM, MLflow stubbed), and the host orchestrator (fake runner): the classic
 orchestrator's code with the agents' layer, every agent stage checked against this
-commit's definitions."""
+commit's definitions. The release agent: tests/test_release_agent.py."""
 import inspect
 import io
 import json
@@ -48,15 +48,16 @@ def test_both_layers_offer_the_same_decision_points(name):
 
 def test_the_agentic_steps_are_the_classic_stages():
     assert set(agentic_steps.STAGES) <= set(steps.STAGES)
-    assert agentic_steps.STAGES == ("data", "training", "register", "qa", "record_gate_decision")
+    assert agentic_steps.STAGES == ("data", "training", "register", "qa", "record_gate_decision", "release_deploy")
 
 
-def test_the_release_agent_is_not_built_yet():
-    with pytest.raises(NotImplementedError, match="Block K"):
-        layer.after_canary_checks([])
+def test_each_layer_names_its_pipeline_and_its_record():
+    assert (rules.PIPELINE, layer.PIPELINE) == ("classic", "agentic")
+    assert rules.decision_layer() == classic_run.DECISION_LAYER
+    assert layer.decision_layer() == definitions.decision_layer()
 
 
-@pytest.mark.parametrize("stage", ["approve", "release_deploy", "release_status"])
+@pytest.mark.parametrize("stage", ["approve", "release_prepare", "release_rollback", "release_status"])
 def test_the_agentic_entry_point_offers_only_pipeline_stages(monkeypatch, stage):
     monkeypatch.setenv("PIPELINE_STEP", steps.STEP_OF[stage])
     monkeypatch.setattr(sys, "argv", ["steps", stage])
@@ -216,7 +217,7 @@ def test_a_full_agentic_run_ends_awaiting_approval_with_the_concerns():
                       ("record_gate_decision", "registry")]
     assert record["pipeline"] == "agentic" and record["run_id"].startswith("agentic-")
     assert record["decision_layer"] == definitions.decision_layer()
-    assert set(record["decision_layer"]["agents"]) == {"data", "training", "qa"}
+    assert set(record["decision_layer"]["agents"]) == {"data", "training", "qa", "release"}
     assert record["outcome"] == {"status": "awaiting_approval", "stage": "qa", "reason": "qa agent said so"}
     assert [d["decided_by"] for d in record["decisions"]] == ["data_agent", "training_agent", "qa_agent"]
     assert [(c["stage"], c["raised_by"]) for c in record["concerns"]] == [("data", "data_agent"), ("qa", "qa_agent")]

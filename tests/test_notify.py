@@ -98,6 +98,13 @@ def test_release_messages_say_what_happened_and_what_serves_now(deployment_id, e
     assert "requested production" not in message  # schema 1 reports did not record the request
 
 
+def test_a_release_message_says_who_decided():
+    assert "Decided by fixed rules: promote" in notify.release_message(block_f_report("deploy-20261026T205840Z-bc32d8"))
+    assert "Decided by operator LukeAmmor: rollback" in notify.release_message(
+        block_f_report("deploy-20261026T210150Z-efcac5"))
+    assert "Decided by" not in notify.release_message(block_f_report("deploy-20261026T210003Z-40448f"))  # refused
+
+
 def test_a_release_message_names_the_requested_model_and_the_ci_run():
     report = block_f_report("deploy-20261026T210003Z-40448f")
     report["requested"] = {"by": "LukeAmmor", "via": "ci", "target": "classic-20261024T174003Z-2742c1",

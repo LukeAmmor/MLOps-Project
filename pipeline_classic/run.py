@@ -40,7 +40,7 @@ import threading
 from collections import deque
 from pathlib import Path
 
-from pipeline_classic import notify
+from pipeline_classic import notify, rules
 from tools import run_record as rr
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -49,7 +49,7 @@ COMPOSE = ["docker", "compose", "--env-file", str(ENV_FILE), "-f", str(ROOT / "i
 IMAGE = "mlops-pipeline:local"
 DEFAULT_GATE = "configs/quality_gate.yaml"
 PIPELINE = "classic"
-DECISION_LAYER = {"kind": "fixed_rules", "module": "pipeline_classic/rules.py"}
+DECISION_LAYER = rules.decision_layer()
 STAGE_TIMEOUT_S = 1800
 # tools/data.py (_UPLOAD_ID), mirrored here: the host side imports no pipeline library.
 UPLOAD_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")

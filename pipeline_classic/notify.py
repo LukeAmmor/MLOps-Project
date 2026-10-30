@@ -3,7 +3,8 @@
 The host orchestrators announce how each run or release ended: a pipeline run awaiting
 approval, stopped by a rule or failed (run.py, both pipelines), with the concerns the agents
 raised for the approver, in the same message; a release promoted, rolled back by its
-checks or by an operator, unchanged, refused or failed (release.py). The same text goes
+checks or by an operator, unchanged, refused or failed (release.py), with who decided and the
+concerns the release agent raised, in the same message. The same text goes
 to the GitHub job summary when the process runs in a workflow. The workflows
 (.github/workflows/) post only when a job fails or is cancelled before an orchestrator
 could report (JOB_STATUS: the job's status, failure or cancelled):
@@ -125,6 +126,14 @@ def release_message(report: dict) -> str:
         lines.append(f"Image `{image['ref'].rsplit('@', 1)[-1][:19]}`, commit `{str(image['git_commit'])[:7]}`"
                      + (f", deliberately broken: {image['fault']}" if image.get("fault") else ""))
     lines.append(f"Reason: {_short(outcome['reason'])}")
+    decision = report.get("decision") or {}
+    if decision:
+        who = decision["decided_by"].replace("operator:", "operator ").replace("_", " ")
+        lines.append(f"Decided by {who}: {decision['decision']}")
+    concerns = decision.get("concerns") or []  # raised by the release agent (agentic pipeline only)
+    if concerns:
+        lines.append(f"⚠️ {len(concerns)} concern{'s' if len(concerns) != 1 else ''} raised by the release agent:")
+        lines += [f"- {_short(c['concern'], 220)}" for c in concerns]
     lines += [f"- failed check {c['check']} on {c['target']}: {_short(c['summary'], 160)}"
               for c in report["checks"] if not c["passed"]]
     stable = (report.get("after") or {}).get("stable")

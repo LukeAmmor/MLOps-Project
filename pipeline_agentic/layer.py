@@ -7,13 +7,19 @@ identity, and sees only the evidence the stage hands it. Each function returns t
 decision (agents/decision.py: gate floor, fail closed) plus what the run record keeps of
 the agent: its concerns, its LLM usage, and its review (stage outputs, "agent").
 
-The data, training and QA agents (Blocks I and J). The release agent comes in Block K;
-until then its decision point is not available in this pipeline.
+The data, training and QA agents (Blocks I and J), and the release agent (Block K), which
+decides the release of a run this pipeline produced (tools/release.py refuses any other).
 """
-from agents import data_agent, qa_agent, training_agent
+from agents import data_agent, definitions, qa_agent, release_agent, training_agent
 from agents.llm import OllamaChat
 
 DECIDED_BY = "llm_agents"  # default only: every agent decision names who made it
+PIPELINE = "agentic"
+
+
+def decision_layer() -> dict:
+    """The run record's decision_layer: every agent's definition hashes."""
+    return definitions.decision_layer()
 
 
 def make_chat(num_ctx: int) -> OllamaChat:
@@ -40,5 +46,8 @@ def after_qa_gate(gate_result: dict, evidence: dict) -> dict:
                            make_chat=make_chat)
 
 
-def after_canary_checks(checks: list[dict]) -> dict:
-    raise NotImplementedError("the release agent comes in Phase 4 Block K")
+def after_canary_checks(checks: list[dict], evidence: dict) -> dict:
+    """Release step, after the canary checks (a failed check has already rolled the canary
+    back): the release agent decides promote or rollback on top of the checks and writes
+    the release summary."""
+    return release_agent.decide(checks, context=evidence, make_chat=make_chat)

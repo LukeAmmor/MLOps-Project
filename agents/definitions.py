@@ -35,6 +35,10 @@ def _run_id() -> dict:
     return {"type": "string", "description": "The pipeline run under review, exactly as given in the task."}
 
 
+def _deployment_id() -> dict:
+    return {"type": "string", "description": "The release under review, exactly as given in the task."}
+
+
 # Every agent: the same limits and context size. One num_ctx for all of them also keeps
 # Ollama from reloading the model between stages (it reloads when num_ctx changes).
 LIMITS = {"max_llm_calls": 10, "max_calls_per_message": 4, "timeout_s": 300, "call_timeout_s": 120}
@@ -163,6 +167,52 @@ AGENTS = {
                                                         "reach production."},
                             "rationale": RATIONALE},
              "required": ["run_id", "decision", "rationale"], "terminal": True},
+        ],
+    },
+    "release": {
+        "version": 1,
+        "prompt": "release.v1.md",
+        "task": "The approved model of pipeline run {run_id} is being released to clients as {deployment_id}. "
+                "Review the release and decide.",
+        "num_ctx": NUM_CTX,
+        "limits": LIMITS,
+        "tools": [
+            {"name": "get_deployment",
+             "description": "The release under review: the model being released, the version of the service that "
+                            "served clients before it, how the new version was started next to it and how much of "
+                            "the traffic it receives, and where the new version stands now.",
+             "properties": {"deployment_id": _deployment_id()},
+             "required": ["deployment_id"], "terminal": False},
+            {"name": "get_release_checks",
+             "description": "Results of the automated checks that ran on the new version, in order, stopping at the "
+                            "first one that failed: whether all of them passed, and for each check its target, "
+                            "status (pass or fail), a short summary and its details.",
+             "properties": {"deployment_id": _deployment_id()},
+             "required": ["deployment_id"], "terminal": False},
+            {"name": "raise_concern",
+             "description": "Record one concern for the people responsible for the service: a problem in the "
+                            "evidence they should know about. One concern per call.",
+             "properties": {"deployment_id": _deployment_id(), "message": CONCERN_MESSAGE},
+             "required": ["deployment_id", "message"], "terminal": False},
+            {"name": "write_release_summary",
+             "description": "Write the release summary that the people responsible for the service read: what was "
+                            "checked, what the results mean, and what happens to the new version. Call it once, "
+                            "after reading the evidence and before you decide.",
+             "properties": {"deployment_id": _deployment_id(),
+                            "summary": {"type": "string",
+                                        "description": "A short paragraph in plain language for a reader who is not "
+                                                       "an engineer, citing the evidence."}},
+             "required": ["deployment_id", "summary"], "terminal": False},
+            {"name": "submit_decision",
+             "description": "Your final decision on the new version, with its rationale. Call it once, last: it "
+                            "ends the review.",
+             "properties": {"deployment_id": _deployment_id(),
+                            "decision": {"type": "string", "enum": ["promote", "rollback"],
+                                         "description": "promote: the new version replaces the current one for all "
+                                                        "clients; rollback: the new version is removed and the "
+                                                        "current one keeps serving all clients."},
+                            "rationale": RATIONALE},
+             "required": ["deployment_id", "decision", "rationale"], "terminal": True},
         ],
     },
 }

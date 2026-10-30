@@ -128,3 +128,24 @@ def diligent_qa_agent(run_id: str, concern_when=None, summary: str = "The new mo
 
     return [calls(("get_evaluation", {"run_id": run_id}), ("get_quality_checks", {"run_id": run_id})),
             decide, decide, decide]
+
+
+def diligent_release_agent(deployment_id: str, choose=None, concern_when=None,
+                           summary: str = "The new version passed every check and serves the approved model."):
+    """A scripted release agent: reads both evidence tools in one message, raises one concern
+    when concern_when(results) returns a message, writes the release summary, then promotes
+    if every check passed, else rolls back (or decides `choose`, whatever the checks)."""
+
+    def decide(messages):
+        results = tool_results(messages)
+        message = concern_when(results) if concern_when else None
+        if message and "raise_concern" not in results:
+            return call("raise_concern", deployment_id=deployment_id, message=message)
+        if "write_release_summary" not in results:
+            return call("write_release_summary", deployment_id=deployment_id, summary=summary)
+        decision = choose or ("promote" if results["get_release_checks"]["passed"] else "rollback")
+        return call("submit_decision", deployment_id=deployment_id, decision=decision,
+                    rationale="Every check passed." if decision == "promote" else "A check failed.")
+
+    return [calls(("get_deployment", {"deployment_id": deployment_id}),
+                  ("get_release_checks", {"deployment_id": deployment_id})), decide, decide, decide]

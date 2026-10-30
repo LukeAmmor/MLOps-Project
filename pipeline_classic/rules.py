@@ -6,6 +6,7 @@ layer: this module here, pipeline_agentic/layer.py (LLM agents) there, with the 
 functions and arguments. Each function returns {"decision", "reason", "details"},
 recorded as is in the run record (the release decision: in the deployment report).
 `evidence` is what the stage shows an agent at that point; the fixed rules ignore it.
+A run is released by the layer of the pipeline that produced it (tools/release.py).
 
 The rules only follow the quality gate: a stage stops exactly when an enabled
 gate rule fails. Evidence the gate does not cover (data profile, drift report,
@@ -13,6 +14,12 @@ robustness...) is computed and recorded, but never changes a decision here.
 At release, the rule follows the canary checks: promote only if all passed.
 """
 DECIDED_BY = "fixed_rules"
+PIPELINE = "classic"
+
+
+def decision_layer() -> dict:
+    """The run record's decision_layer for the classic pipeline."""
+    return {"kind": "fixed_rules", "module": "pipeline_classic/rules.py"}
 
 
 def _failed(gate_result: dict) -> list[dict]:
@@ -57,9 +64,10 @@ def after_qa_gate(gate_result: dict, evidence: dict | None = None) -> dict:
             "details": {"failed_rules": [], "rule_counts": _summary(gate_result)}}
 
 
-def after_canary_checks(checks: list[dict]) -> dict:
+def after_canary_checks(checks: list[dict], evidence: dict | None = None) -> dict:
     """Release step: promote the canary only if every check ran and passed; otherwise roll
-    it back. Release only ever deploys a model a person approved (tools/release.py)."""
+    it back (a failed check has already rolled it back: tools/release.py). Release only
+    ever deploys a model a person approved."""
     failed = [c for c in checks if not c["passed"]]
     if not checks or failed:
         reasons = "; ".join(f"{c['check']} on {c['target']} ({c['summary']})" for c in failed) or "no check ran"

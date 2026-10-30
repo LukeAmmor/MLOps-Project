@@ -18,7 +18,12 @@ deploy:
      deliberately broken layer on top (serving/faults/), for the failing-deployment
      scenarios;
   4. release_deploy (release container): canary, checks, promote or roll back, and the
-     deployment report in reports/deployments/<id>/report.json (tools/release.py).
+     deployment report in reports/deployments/<id>/report.json (tools/release.py). It
+     runs with the decision layer of the pipeline that produced the run (registry
+     metadata, as release_prepare read it): the fixed rule for a classic run
+     (python -m pipeline_classic.steps), the release agent for an agentic one
+     (python -m pipeline_agentic.steps), so each run is decided by one layer end to end.
+     This orchestrator is shared by both pipelines.
 rollback: the stable Deployment back to its previous revision, an operator's decision
 with a reason. status: what the cluster serves.
 deploy and rollback announce their outcome on Discord, and in the job summary under CI
@@ -38,8 +43,20 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agents import definitions
 from pipeline_classic import notify
-from pipeline_classic.run import COMPOSE, IMAGE, ROOT, PipelineError, _out, announce, git_state, run_container, trigger
+from pipeline_classic.run import (
+    COMPOSE,
+    DECISION_LAYER,
+    IMAGE,
+    ROOT,
+    PipelineError,
+    _out,
+    announce,
+    git_state,
+    run_container,
+    trigger,
+)
 from tools import run_record as rr
 
 RELEASE_IMAGE = "mlops-release:local"
@@ -49,12 +66,21 @@ FAULTS = ("crash", "wrong_scores")
 EXIT_CODES = {"promoted": 0, "unchanged": 0, "rolled_back": 2, "refused": 3, "failed": 1}
 
 
-def release_stage(stage: str, inputs: dict, timeout: float = 900) -> dict:
-    cmd = COMPOSE + ["run", "--rm", "--no-deps", "-T", "release", "python", "-m", "pipeline_classic.steps", stage]
+def release_stage(stage: str, inputs: dict, timeout: float = 900, module: str = "pipeline_classic.steps") -> dict:
+    cmd = COMPOSE + ["run", "--rm", "--no-deps", "-T", "release", "python", "-m", module, stage]
     res = run_container(cmd, inputs, stage, timeout=timeout)
     if res["status"] != "completed":
         raise PipelineError(f"{stage} failed:\n{res['error']}")
     return res["result"]["outputs"]
+
+
+def release_layer(pipeline: str) -> tuple[str, dict]:
+    """(steps module, decision layer record) that decide the release of a run of `pipeline`."""
+    if pipeline == "classic":
+        return "pipeline_classic.steps", DECISION_LAYER
+    if pipeline == "agentic":
+        return "pipeline_agentic.steps", definitions.decision_layer()
+    raise PipelineError(f"the run comes from an unknown pipeline {pipeline!r}")
 
 
 def build_step_images(commit: str) -> None:
@@ -153,6 +179,13 @@ def summarize(report: dict) -> str:
                      f" at {target['approval']['at']}")
     for c in report["checks"]:
         lines.append(f"  [{'pass' if c['passed'] else 'FAIL'}] {c['check']:<16} {c['target']:<34} {c['summary']}")
+    decision = report.get("decision") or {}
+    if decision:
+        lines.append(f"  decided by {decision['decided_by']}: {decision['decision']}")
+    lines += [f"  concern ({c['raised_by']}): {c['concern']}" for c in decision.get("concerns", [])]
+    written = (decision.get("agent") or {}).get("release_summary")
+    if written:
+        lines.append(f"  release summary: {written}")
     after = (report.get("after") or {}).get("stable")
     if after:
         lines.append(f"  stable now: {after['model_run_id']} {after['image']} (revision {after['revision']}, "
@@ -185,6 +218,7 @@ def deploy(args, requested: dict) -> int:
     if "report" in prepared:  # refused: the release step wrote the report, nothing was built
         return finish(prepared["report"], prepared["report_ref"], args)
     target = prepared["target"]
+    module, decision_layer = release_layer(target["pipeline"])
     phases = []
     try:
         image = build_serving_image(target, base64.b64decode(prepared["model_b64"]), commit, args.fault, phases)
@@ -194,8 +228,8 @@ def deploy(args, requested: dict) -> int:
         return finish(failed["report"], failed["report_ref"], args)
 
     deployed = release_stage("release_deploy", base | {
-        "target_run_id": target["run_id"], "host_phases": phases,
-        "image": {"ref": image, "git_commit": commit, "fault": args.fault}})
+        "target_run_id": target["run_id"], "host_phases": phases, "decision_layer": decision_layer,
+        "image": {"ref": image, "git_commit": commit, "fault": args.fault}}, module=module)
     return finish(deployed["report"], deployed["report_ref"], args)
 
 
