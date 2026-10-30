@@ -12,7 +12,7 @@ from agents.graph import Limits, Tool, ToolError, run_agent
 from agents.llm import LLMError, OllamaChat
 from tests.fake_llm import FakeLLM, call, calls, text
 
-LIMITS = Limits(max_llm_calls=5, timeout_s=60, call_timeout_s=20)
+LIMITS = Limits(max_llm_calls=5, max_calls_per_message=3, timeout_s=60, call_timeout_s=20)
 
 
 def lookup_tools(log=None):
@@ -67,9 +67,27 @@ def test_a_plain_answer_where_a_call_was_expected_fails_closed():
     assert "Now I will decide yes." in review["error"]
 
 
-def test_several_calls_at_once_fail_closed():
-    review, _ = agent([calls(("lookup", {"item_id": "item-1"}), ("decide", {"choice": "yes", "why": "x"}))])
-    assert review["status"] == "failed" and "2 tool calls in one message" in review["error"]
+def test_several_calls_in_one_message_run_in_order():
+    review, llm = agent([calls(("lookup", {"item_id": "item-1"}), ("lookup", {"item_id": "item-9"})),
+                         call("decide", choice="yes", why="read both")])
+    assert review["status"] == "decided"
+    assert [(c["tool"], c["ok"]) for c in review["tool_calls"]] == [("lookup", True), ("lookup", False),
+                                                                     ("decide", True)]
+    answers = [m for m in llm.requests[1]["messages"] if m["role"] == "tool"]
+    assert [json.loads(m["content"]).get("value") for m in answers] == [42, None]  # one answer per call, in order
+
+
+def test_a_decision_sent_with_other_calls_is_refused():
+    review, _ = agent([calls(("lookup", {"item_id": "item-1"}), ("decide", {"choice": "yes", "why": "x"})),
+                       call("decide", choice="yes", why="value is 42")])
+    assert review["status"] == "decided" and review["decision"]["why"] == "value is 42"
+    refused = review["tool_calls"][1]
+    assert refused["tool"] == "decide" and "must be called on its own" in refused["error"]
+
+
+def test_too_many_calls_in_one_message_fail_closed():
+    review, _ = agent([calls(*[("lookup", {"item_id": "item-1"})] * 4)])
+    assert review["status"] == "failed" and review["error"] == "4 tool calls in one message (limit 3)"
     assert review["tool_calls"] == []  # nothing was executed
 
 
@@ -126,7 +144,7 @@ class FakeOllama:
 
     def __init__(self, chat_response=None, error=None, models=("qwen3.5:9b",)):
         self.chat_response = chat_response or {"message": call("lookup", item_id="item-1"), "prompt_eval_count": 1000,
-                                               "eval_count": 30, "done_reason": "stop"}
+                                               "eval_count": 30, "done_reason": "stop", "load_duration": 0}
         self.error, self.models, self.requests = error, models, []
 
     def __call__(self, request, timeout):
@@ -149,7 +167,7 @@ def test_chat_sends_the_block_e_setting():
     ollama = FakeOllama()
     reply = client(ollama)([{"role": "user", "content": "hi"}], [], timeout=30)
     assert reply == {"message": call("lookup", item_id="item-1"), "prompt_tokens": 1000, "output_tokens": 30,
-                     "done_reason": "stop"}
+                     "done_reason": "stop", "load_s": 0.0}
     sent = ollama.requests[0]
     assert sent["url"].endswith("/api/chat") and sent["timeout"] == 30
     assert sent["body"]["model"] == "qwen3.5:9b" and sent["body"]["think"] is False and sent["body"]["stream"] is False
@@ -170,8 +188,15 @@ def test_transport_errors_become_llm_errors(error):
         client(FakeOllama(error=error))([{"role": "user", "content": "hi"}], [], timeout=5)
 
 
+def test_model_load_time_is_reported_apart():
+    ollama = FakeOllama({"message": text("x"), "prompt_eval_count": 10, "eval_count": 2, "done_reason": "stop",
+                         "load_duration": 41_500_000_000})
+    assert client(ollama)([{"role": "user", "content": "hi"}], [], timeout=5)["load_s"] == 41.5
+
+
 def test_a_cut_reply_or_a_full_context_is_an_error():
-    cut = FakeOllama({"message": text("partial"), "prompt_eval_count": 500, "eval_count": 1024, "done_reason": "length"})
+    cut = FakeOllama({"message": text("partial"), "prompt_eval_count": 500, "eval_count": 1024,
+                      "done_reason": "length"})
     with pytest.raises(LLMError, match="cut at num_predict") as exc:
         client(cut)([{"role": "user", "content": "hi"}], [], timeout=5)
     assert exc.value.reply["output_tokens"] == 1024

@@ -5,7 +5,7 @@ agent works within:
                whatever the agent decided (decided_by "quality_gate", unless the agent
                chose stop itself);
   fail closed  an agent that did not decide (LLM error, call or time limit, plain answer,
-               several calls) stops the run (decided_by "agent_guard"), reason recorded.
+               a runaway of calls) stops the run (decided_by "agent_guard"), reason recorded.
 
 An agent decides stop, escalate, or the stage's way forward ("proceed" at the data stage,
 "request_approval" at QA). The run record keeps its decision vocabulary for both pipelines

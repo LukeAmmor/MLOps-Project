@@ -7,7 +7,8 @@ Runs inside the step containers, which reach Ollama at OLLAMA_URL
 
     chat = OllamaChat.from_env(num_ctx=8192)
     chat.runtime()                               # Ollama version and model digest, for the record
-    reply = chat(messages, tools, timeout=60)    # {"message", "prompt_tokens", "output_tokens", "done_reason"}
+    reply = chat(messages, tools, timeout=60)
+    # {"message", "prompt_tokens", "output_tokens", "done_reason", "load_s"}
 
 Every failure raises LLMError, which the agent loop turns into a stop (fail closed): an HTTP
 error or timeout, an unknown model, a reply cut at num_predict, or a conversation too long
@@ -79,7 +80,8 @@ class OllamaChat:
                    "options": self.options}
         response = self._request("/api/chat", payload, timeout)
         reply = {"message": response.get("message") or {}, "prompt_tokens": int(response.get("prompt_eval_count") or 0),
-                 "output_tokens": int(response.get("eval_count") or 0), "done_reason": response.get("done_reason")}
+                 "output_tokens": int(response.get("eval_count") or 0), "done_reason": response.get("done_reason"),
+                 "load_s": round((response.get("load_duration") or 0) / 1e9, 3)}  # loading the model, if it was not
         if reply["done_reason"] == "length":
             raise LLMError(f"reply cut at num_predict ({self.options['num_predict']} tokens)", reply)
         if reply["prompt_tokens"] + reply["output_tokens"] >= self.num_ctx:

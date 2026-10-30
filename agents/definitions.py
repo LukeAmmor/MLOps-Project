@@ -40,7 +40,7 @@ AGENTS = {
         "prompt": "data.v1.md",
         "task": "A new upload has arrived: {upload_id}. Review it and decide.",
         "num_ctx": 8192,
-        "limits": {"max_llm_calls": 10, "timeout_s": 300, "call_timeout_s": 120},
+        "limits": {"max_llm_calls": 10, "max_calls_per_message": 4, "timeout_s": 300, "call_timeout_s": 120},
         "tools": [
             {"name": "get_data_profile",
              "description": "Profile of the upload, computed on the raw table before any cleaning: its size, its "

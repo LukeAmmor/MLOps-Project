@@ -1,19 +1,23 @@
 """The agent loop, a LangGraph graph shared by every agent:
 
-    START -> model -> (one tool call) -> act -> model -> ... -> act (terminal tool) -> END
+    START -> model -> (tool calls) -> act -> model -> ... -> act (terminal tool) -> END
 
-`model` sends the conversation to the LLM; `act` runs the one tool it called and feeds the
-result back. The review ends when a terminal tool (the agent's decision) succeeds. It fails
-closed, with the reason recorded, on (Block E rules):
+`model` sends the conversation to the LLM; `act` runs the tools it called, in order, and
+feeds each result back. The review ends when a terminal tool (the agent's decision)
+succeeds. It fails closed, with the reason recorded, on:
 
-  - a plain answer where a tool call was expected (a "stall"), or several calls at once;
+  - a plain answer where a tool call was expected (a "stall", Block E rule 3);
+  - more tool calls in one message than Limits.max_calls_per_message (a runaway);
   - the LLM call limit or the time limit (Limits), or any LLMError (agents/llm.py);
   - LangGraph's recursion limit, a backstop above the call limit.
 
+Several calls in one message are run in order (the model asks for two readings at once);
+the terminal call must come alone, since a decision is made after reading the results.
 A tool that refuses a call (unknown tool, arguments outside the schema, an unknown ID, a
-decision before the evidence was read) raises ToolError: the message goes back to the
-model, which may correct itself within the limits. A tool that crashes is a bug, not an
-agent failure: the exception propagates and the stage fails.
+decision before the evidence was read, a decision sent with other calls) raises
+ToolError: the message goes back to the model, which may correct itself within the
+limits. A tool that crashes is a bug, not an agent failure: the exception propagates and
+the stage fails.
 
     review = run_agent(system_prompt=..., task=..., tools=[Tool(...)], chat=chat, limits=Limits(...))
     review["status"]    # "decided" or "failed"
@@ -73,6 +77,7 @@ class Tool:
 @dataclass(frozen=True)
 class Limits:
     max_llm_calls: int
+    max_calls_per_message: int
     timeout_s: float
     call_timeout_s: float
 
@@ -129,6 +134,7 @@ def run_agent(*, system_prompt: str, task: str, tools: list[Tool], chat, limits:
         except LLMError as e:
             reply, error = e.reply, str(e)
         call = {"at": utc_now(), "latency_s": round(clock() - started, 3),
+                "load_s": (reply or {}).get("load_s"),
                 "prompt_tokens": (reply or {}).get("prompt_tokens", 0),
                 "output_tokens": (reply or {}).get("output_tokens", 0),
                 "done_reason": (reply or {}).get("done_reason"), "error": error}
@@ -141,27 +147,35 @@ def run_agent(*, system_prompt: str, task: str, tools: list[Tool], chat, limits:
         if not calls:
             update["outcome"] = _failed("plain answer where a tool call was expected: "
                                         + json.dumps((message.get("content") or "")[:300]))
-        elif len(calls) > 1:
-            update["outcome"] = _failed(f"{len(calls)} tool calls in one message (one at a time)")
+        elif len(calls) > limits.max_calls_per_message:
+            update["outcome"] = _failed(f"{len(calls)} tool calls in one message "
+                                        f"(limit {limits.max_calls_per_message})")
         return update
 
     def act(state: State) -> dict:
-        function = state["messages"][-1]["tool_calls"][0].get("function") or {}
-        name, raw = function.get("name"), function.get("arguments")
-        tool = by_name.get(name)
-        try:
-            if tool is None:
-                raise ToolError(f"unknown tool {name!r}; the tools are {sorted(by_name)}")
-            arguments = tool.check(raw)
-            result, error = tool.run(arguments), None
-        except ToolError as e:
-            arguments, result, error = None, {"error": str(e)}, str(e)
-        entry = {"at": utc_now(), "tool": name, "arguments": raw, "ok": error is None, "error": error}
-        update = {"tool_calls": state["tool_calls"] + [entry],
-                  "messages": state["messages"] + [{"role": "tool", "tool_name": str(name),
-                                                    "content": json.dumps(result, ensure_ascii=False)}]}
-        if error is None and tool.terminal:
-            update["outcome"] = {"status": "decided", "error": None, "decision": {"tool": name, **arguments}}
+        calls = state["messages"][-1]["tool_calls"]
+        messages, entries, outcome = list(state["messages"]), [], None
+        for call in calls:
+            function = call.get("function") or {}
+            name, raw = function.get("name"), function.get("arguments")
+            tool = by_name.get(name)
+            try:
+                if tool is None:
+                    raise ToolError(f"unknown tool {name!r}; the tools are {sorted(by_name)}")
+                arguments = tool.check(raw)
+                if tool.terminal and len(calls) > 1:
+                    raise ToolError(f"{name} must be called on its own, after reading the results of the other "
+                                    "calls")
+                result, error = tool.run(arguments), None
+            except ToolError as e:
+                arguments, result, error = None, {"error": str(e)}, str(e)
+            entries.append({"at": utc_now(), "tool": name, "arguments": raw, "ok": error is None, "error": error})
+            messages.append({"role": "tool", "tool_name": str(name), "content": json.dumps(result, ensure_ascii=False)})
+            if error is None and tool.terminal:
+                outcome = {"status": "decided", "error": None, "decision": {"tool": name, **arguments}}
+        update = {"tool_calls": state["tool_calls"] + entries, "messages": messages}
+        if outcome:
+            update["outcome"] = outcome
         return update
 
     graph = StateGraph(State)
