@@ -1,0 +1,27 @@
+{
+  "after": null,
+  "before": null,
+  "checks": [],
+  "decision": null,
+  "deployment_id": "deploy-20261030T010613Z-4b646d",
+  "duration_s": 0.001,
+  "ended_at": "2026-10-30T01:06:15.748Z",
+  "image": null,
+  "kind": "deploy",
+  "namespace": "credit-serving",
+  "outcome": {
+    "reason": "run classic-20261030T005550Z-c97b5d is awaiting_approval: release deploys only models with a recorded human approval",
+    "status": "refused"
+  },
+  "phases": [],
+  "pipeline": "classic",
+  "requested": {
+    "by": "LukeAmmor",
+    "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/40983784329",
+    "target": "classic-20261030T005550Z-c97b5d",
+    "via": "ci"
+  },
+  "schema_version": 2,
+  "started_at": "2026-10-30T01:06:15.747Z",
+  "target": null
+}

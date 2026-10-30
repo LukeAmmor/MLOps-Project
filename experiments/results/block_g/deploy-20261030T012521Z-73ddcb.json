@@ -1,0 +1,127 @@
+{
+  "after": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261030T012337Z-b80178",
+      "git_commit": "cfe08c7d69a11bcaf50e273ac59f7ff9df794d63",
+      "image": "localhost:5001/mlops-serving@sha256:18e7fadb8e0f7c1e3c823871efe41bb4a8d87ecc107276b3326218c0117c686f",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 10
+    },
+    "stable": {
+      "deployment": "credit-api",
+      "deployment_id": "deploy-20261030T012337Z-b80178",
+      "git_commit": "cfe08c7d69a11bcaf50e273ac59f7ff9df794d63",
+      "image": "localhost:5001/mlops-serving@sha256:18e7fadb8e0f7c1e3c823871efe41bb4a8d87ecc107276b3326218c0117c686f",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 3,
+      "replicas": 3,
+      "revision": 7
+    }
+  },
+  "before": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261030T012337Z-b80178",
+      "git_commit": "cfe08c7d69a11bcaf50e273ac59f7ff9df794d63",
+      "image": "localhost:5001/mlops-serving@sha256:18e7fadb8e0f7c1e3c823871efe41bb4a8d87ecc107276b3326218c0117c686f",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 10
+    },
+    "stable": {
+      "deployment": "credit-api",
+      "deployment_id": "deploy-20261030T012337Z-b80178",
+      "git_commit": "cfe08c7d69a11bcaf50e273ac59f7ff9df794d63",
+      "image": "localhost:5001/mlops-serving@sha256:18e7fadb8e0f7c1e3c823871efe41bb4a8d87ecc107276b3326218c0117c686f",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 3,
+      "replicas": 3,
+      "revision": 7
+    }
+  },
+  "checks": [],
+  "decision": null,
+  "deployment_id": "deploy-20261030T012521Z-73ddcb",
+  "duration_s": 0.3,
+  "ended_at": "2026-10-30T01:25:28.278Z",
+  "image": {
+    "fault": null,
+    "git_commit": "cfe08c7d69a11bcaf50e273ac59f7ff9df794d63",
+    "ref": "localhost:5001/mlops-serving@sha256:18e7fadb8e0f7c1e3c823871efe41bb4a8d87ecc107276b3326218c0117c686f"
+  },
+  "kind": "deploy",
+  "namespace": "credit-serving",
+  "outcome": {
+    "reason": "stable already serves classic-20261024T162052Z-f2f41d with image localhost:5001/mlops-serving@sha256:18e7fadb8e0f7c1e3c823871efe41bb4a8d87ecc107276b3326218c0117c686f",
+    "status": "unchanged"
+  },
+  "phases": [
+    {
+      "detail": {
+        "tag": "localhost:5001/mlops-serving:classic-20261024T162052Z-f2f41d-cfe08c7d69a1"
+      },
+      "duration_s": 0.559,
+      "ended_at": "2026-10-30T01:25:24.752Z",
+      "phase": "build_image",
+      "started_at": "2026-10-30T01:25:24.193Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "image": "localhost:5001/mlops-serving@sha256:18e7fadb8e0f7c1e3c823871efe41bb4a8d87ecc107276b3326218c0117c686f"
+      },
+      "duration_s": 0.818,
+      "ended_at": "2026-10-30T01:25:25.570Z",
+      "phase": "push_image",
+      "started_at": "2026-10-30T01:25:24.752Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "approved_by": "Amine Ammor",
+        "run_id": "classic-20261024T162052Z-f2f41d"
+      },
+      "duration_s": 0.3,
+      "ended_at": "2026-10-30T01:25:28.278Z",
+      "phase": "resolve",
+      "started_at": "2026-10-30T01:25:27.978Z",
+      "status": "completed"
+    }
+  ],
+  "pipeline": "classic",
+  "requested": {
+    "by": "LukeAmmor",
+    "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/40985595280",
+    "target": "production",
+    "via": "ci"
+  },
+  "schema_version": 2,
+  "started_at": "2026-10-30T01:25:27.978Z",
+  "target": {
+    "approval": {
+      "approver": "Amine Ammor",
+      "at": "2026-10-24T17:12:37.158Z",
+      "decision": "approve",
+      "reason": "First production baseline. Passes all enabled gate criteria on the holdout: ROC AUC 0.783, equalized-odds gap 0.029, no target drift, robustness drop 0.005.",
+      "recorded_approver": "Elmine Sidi Mohamed"
+    },
+    "git_commit": "315da856cca596bfc80270ed0987d7a71e39f082",
+    "is_production": true,
+    "model": {
+      "bucket": "models",
+      "format": "skops",
+      "key": "candidates/classic-20261024T162052Z-f2f41d/model.skops",
+      "sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "version_id": "b5aeb8bc-ac1b-467d-8a2a-459d92cb9ee7"
+    },
+    "run_id": "classic-20261024T162052Z-f2f41d"
+  }
+}
