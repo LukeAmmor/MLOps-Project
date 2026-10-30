@@ -34,12 +34,18 @@ defaults:
 jobs:
   pipeline:
     runs-on: [self-hosted, linux, x64, mlops-wsl]
+    # Above the orchestrator's own stage limit (30 min, pipeline_classic/run.py), so a stuck stage
+    # is killed and reported by the orchestrator first. The orchestrator step has no step timeout:
+    # that would end as a failed step, which Notify takes as already reported; a job timeout
+    # cancels the job instead, and Notify posts it.
     timeout-minutes: 60
     steps:
       - name: Use the project's .env (read in place, never copied)
+        timeout-minutes: 1
         run: echo "MLOPS_ENV_FILE=$HOME/MLOps-Project/.env" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
 
@@ -57,6 +63,7 @@ jobs:
 
       - name: Notify (only if the pipeline could not report)
         if: (failure() || cancelled()) && steps.pipeline.outcome != 'failure'
+        timeout-minutes: 2
         env:
           JOB_STATUS: ${{ job.status }}
         run: python3 -m pipeline_classic.notify job-failed

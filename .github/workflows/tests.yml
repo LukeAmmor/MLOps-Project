@@ -22,23 +22,28 @@ defaults:
 jobs:
   tests:
     runs-on: [self-hosted, linux, x64, mlops-wsl]
-    timeout-minutes: 30
+    timeout-minutes: 20  # a normal run takes about 3 minutes
     steps:
       - name: Use the project's .env (read in place, never copied)
+        timeout-minutes: 1
         run: echo "MLOPS_ENV_FILE=$HOME/MLOps-Project/.env" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
 
       - name: Unit tests
+        timeout-minutes: 10
         run: tests/run_unit_tests.sh
 
       - name: Access tests (every identity, live)
+        timeout-minutes: 10
         run: tests/run_access_tests.sh
 
       - name: Notify
         if: failure() || cancelled()
+        timeout-minutes: 2
         env:
           JOB_STATUS: ${{ job.status }}
         run: python3 -m pipeline_classic.notify job-failed

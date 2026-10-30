@@ -1,7 +1,7 @@
 """Static checks of the GitHub Actions workflows (.github/workflows/): what CI may do on
 the self-hosted runner. Human approval never runs in CI; actions are pinned by commit;
 the job token is read-only; workflow inputs never become script text; every job
-notifies when it fails before an orchestrator could."""
+notifies when it fails before an orchestrator could; nothing waits without a limit."""
 import re
 from pathlib import Path
 
@@ -82,3 +82,15 @@ def test_every_job_notifies_a_failure_the_orchestrator_could_not_report(path):
         orchestrator = [s["id"] for s in job["steps"] if s.get("id")]
         for step_id in orchestrator:  # it notifies by itself: no second message
             assert f"steps.{step_id}.outcome != 'failure'" in last["if"]
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+def test_every_job_and_step_has_a_time_limit(path):
+    for job in load(path)["jobs"].values():
+        assert 0 < job["timeout-minutes"] <= 60
+        for step in job["steps"]:
+            if step.get("id"):  # an orchestrator: its own stage limits, then the job's (a step
+                # timeout would end as a failed step, which Notify takes as already reported)
+                assert "timeout-minutes" not in step, step["id"]
+            else:
+                assert 0 < step["timeout-minutes"] < job["timeout-minutes"], step.get("name", step.get("uses"))
