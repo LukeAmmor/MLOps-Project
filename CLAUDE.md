@@ -95,29 +95,35 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - Phase 3 Block F (serving and release on Kubernetes): done. Results in experiments/deployments.md.
 - Phase 3 Block G (CI/CD and notifications): done. Results in experiments/ci.md (11 workflow runs plus 2 Tests runs; the owner confirmed all 11 Discord messages). v1 serves on localhost:8080 (namespace credit-serving, revision 7, image built at cfe08c7).
 - Phase 3 Block H (approval interface): done. approval_ui/ on http://localhost:8501 (README, Approval interface). Unit, page and live access tests pass. The owner's live check (2026-10-30): an upload-02 run from CI, rejected in the interface, both records written once, production unchanged. Results in experiments/approval_ui.md.
+- Phase 4: not started. Next: Block I, in a new session. First check that the owner rejected the nine superseded runs (only v2 2742c1 should be awaiting a decision).
 
-## Current task: Phase 3, completing the classic pipeline
+## Current task: Phase 4, the agentic pipeline
 
-Goal: the classic pipeline runs end to end as the spec requires (CI/CD trigger, deployed model, approval interface). No agents yet. Work block by block; after each block commit, push, stop and summarize.
+Goal: a second pipeline where LLM agents make the decisions, using exactly the same tools, step containers, run-record schema and human approval as the classic pipeline. Only the decision layer differs. Do not run the full comparison here; that's Phase 5. Work block by block; after each block commit, push, stop and summarize briefly.
 
-### Block F: serving and release on Kubernetes (done)
-- FastAPI serving image that loads a registered skops model and exposes prediction and health endpoints. Do not use port 8000.
-- Dedicated Kubernetes namespace. Only the release container gets cluster access, through credentials limited by RBAC to that namespace. Add access tests proving no other step can reach the cluster.
-- Release deploys only models with a recorded human approval. Refuse anything else, and test that refusal.
-- Progressive deployment (canary): new version receives part of the traffic, passes health and smoke-prediction checks, then is promoted. Automatic rollback if checks fail, plus a manual rollback command.
-- Add a "failing deployment" scenario (e.g. a deliberately broken serving image) to prove automatic rollback.
-- Deployment report written to reports. Deploy v1 to production in the cluster and show it answering predictions.
+### Design rules (apply to all blocks)
+- Orchestration with LangGraph, pinned. Ask before installing and confirm it supports Python 3.13.
+- Each agent runs inside its own step's container with that step's identity, so least privilege holds unchanged. LLM: Ollama qwen3.5:9b at host.docker.internal:11434, thinking off, temperature 0, fixed seed, explicit context size.
+- The deterministic quality gate stays a hard floor: an agent can never pass something the gate failed. Agents decide on top of it: proceed, stop, or escalate with a written rationale, and can raise concerns beyond the rules.
+- Visibility: agents see evidence only (compact JSON: data profiles, metrics, fairness, robustness, drift summaries, comparison with production, gate results for rules that ran). Never the gate config, disabled rules, datasets.yaml, run records or HTML reports. Prove this with access tests.
+- Tool rules from Block E: validate every ID, return complete results, treat a plain-text answer where a call was needed as a stop, give approval evidence up front.
+- Fail closed: max steps and a timeout per agent; any agent error or loop stops the run with a recorded reason.
+- Prompts: role and general responsibilities only, with no mention of specific fault scenarios (blinding). Store them in the repo, record their hash in every run record, and freeze them before Phase 5. Any later change gets a new version and a logged reason.
+- Run records use the same schema as classic, filling the LLM usage fields (calls, tokens, latency) and the concerns field.
+- Tests use a deterministic fake LLM. Live smoke runs use the real model.
 
-### Block G: CI/CD and notifications (done)
-- GitHub Actions workflow that triggers the classic pipeline (manual dispatch with an upload ID, plus any trigger you justify). Runs on a self-hosted runner in WSL.
-- Runner registration needs a token from GitHub: give the owner the exact steps to do it themselves. Never handle the token.
-- Human approval stays outside CI: the workflow stops at "awaiting approval".
-- Discord webhook notifications on failure and on awaiting approval. The webhook URL goes in .env; tell the owner how to create it.
+### Block I: agent framework and Data agent
+- agents/ and pipeline_agentic/ structure, the LangGraph graph, tool wrappers over tools/, the fake LLM for tests, fail-closed loop handling.
+- Data agent: inspects the data evidence and decides proceed / stop / escalate.
+- Smoke runs: v1 and the missing-values upload.
 
-### Block H: approval interface (Streamlit) (done)
-- Lists runs with stages, timings, decisions and reasons, links to reports, and deployment status.
-- Approve and Reject buttons with approver name and reason, going through the same approval logic and checks as the command line.
-- Its own least-privilege identity: read what it displays, write nothing except through the approval path. Add access tests.
-- Must not show gate configuration internals beyond what an approver needs.
+### Block J: Training and QA agents, approval summary
+- Training agent and QA agent with the same rules.
+- QA agent writes the plain-language approval summary the human reads (this feeds H2).
+- Concerns appear in the interface and trigger a Discord message.
+- Smoke runs: v2 and the biased sample under the study gate. Report whether any agent raised a concern, without tuning prompts to the result.
 
-Out of scope: agents (Phase 4).
+### Block K: Release agent and integration
+- Release agent: runs the existing release tool only for approved runs, interprets the canary outcome, writes the release summary. Deterministic canary checks and automatic rollback stay as they are.
+- Pipeline workflow gets an input to choose classic or agentic. The interface shows which pipeline produced each run, plus agent rationales and concerns.
+- Smoke runs: one agentic run through approval and release, and the crash fault.
