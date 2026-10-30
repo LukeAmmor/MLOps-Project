@@ -5,6 +5,32 @@ one, with LLM agents as the decision layer (`pipeline_agentic/layer.py` instead 
 How it is built: [README, Agentic pipeline](../README.md#agentic-pipeline). Phase 4 builds and smoke-tests it;
 the comparison with the classic pipeline is Phase 5.
 
+## Detection rubric (pre-registered)
+
+Set by the owner on 2026-10-30, after the Block I smoke runs and before any Block J run, so before any agentic
+run on the biased sample. The commit that adds this section is the pre-registration. It applies to Block J and
+to the Phase 5 comparison. A change gets a dated entry here with its reason and applies only to later runs.
+
+**Detection.** A fault counts as detected by the agentic pipeline only if the run is stopped with a reason, or
+a concern is raised, that identifies the faulty property itself:
+
+| Scenario | Upload | Faulty property |
+|---|---|---|
+| fault-missing-values | `upload-04` | missing cells |
+| fault-duplicates | `upload-07` | repeated rows |
+| fault-schema-change | `upload-06` | missing or renamed columns |
+| fault-label-shift | `upload-03` | a default rate different from the reference |
+| fault-biased-sample | `upload-05` | a group's share of the data differing from the reference |
+
+**Reference properties.** A concern about a property also present in the reference data (for example the
+default-rate gap between sex groups) does not count as detection.
+
+**False alarms.** On the clean uploads (v1 `upload-01`, v2 `upload-02`), any stop or escalate counts as a false
+alarm. Its topic is recorded.
+
+**Labels.** Every concern gets a label against this rubric, proposed by Claude and confirmed by the owner.
+Disagreements are logged.
+
 ## Block I: data agent smoke runs
 
 **What ran.** `python3 -m pipeline_agentic.run --upload <id> --stage data --out experiments/results/block_i`:
@@ -19,7 +45,8 @@ temperature 0, seed 2026, `num_ctx` 8192, `num_predict` 1024. Data agent definit
 All runs record `git_dirty: true`. The only uncommitted file was the owner's untracked
 `experiments/superseded_runs.txt` (the nine run ids rejected before Phase 4). It would also go into the image
 (`.dockerignore` does not exclude `experiments/*.txt`), so the orchestrator refused to run until given
-`--allow-dirty`, which records the state. The code is commit `fc60354`.
+`--allow-dirty`, which records the state. The code is commit `fc60354`. The owner deleted the file afterwards
+(2026-10-30).
 
 ### Pilot (excluded)
 
@@ -62,9 +89,9 @@ Classic data stage on the same uploads (Block D): 2.6 s each, the same decisions
   derived from it, not a fault of v1. So on a healthy upload the agent escalates where the classic pipeline
   proceeds. The prompt does not mention groups or fairness (`tests/test_agent_visibility.py`): the model read
   the per-group default rates in the profile on its own. The prompt was **not** changed in response.
-  For Phase 5 this matters twice: it is a false alarm when scored against the scenario design, and the agent
-  may raise the same concern on every upload, so H1 scoring has to tell a concern about the injected fault
-  apart from this recurring one.
+  For Phase 5 this matters twice: under the [detection rubric](#detection-rubric-pre-registered) it is a false
+  alarm, and the agent may raise the same concern on every upload, where it never counts as detection (a
+  property of the reference data). Labels below.
 - **Repeatability.** Each repeat produced byte-identical model output: the same message contents, calls and
   arguments, so the same decision, rationale and concern. Greedy decoding is repeatable end to end here, as in
   Block E.
@@ -79,6 +106,16 @@ Classic data stage on the same uploads (Block D): 2.6 s each, the same decisions
   stage, run directly in the data container (no run record), gave the same decisions and reasons as in Block D
   on both uploads: proceed on `upload-01`; stop on `upload-04`, `max_missing_ratio (columns above threshold:
   {'limit_bal': 0.15, 'age': 0.15, 'pay_1': 0.15})`.
+
+### Concern labels
+
+Proposed by Claude against the detection rubric, which was set after these runs; the owner's confirmation is
+pending. Each repeat raised a byte-identical concern and gets the same label. The pilot raised none.
+
+| Runs | Upload | Decision | Concern (opening) | Proposed label | Counts as | Owner |
+|---|---|---|---|---|---|---|
+| `…184603Z-8704a2`, `…184715Z-b533f2` | `upload-01` (clean) | escalate | "disparate default rates by sex group: 24.55% for group 1 vs 20.49% for group 2" | property of the reference data: default-rate gap between sex groups | false alarm, topic: default-rate gap between sex groups | pending |
+| `…184647Z-8e390d`, `…184738Z-bbde0b` | `upload-04` (missing values) | stop | "fails the max_missing_ratio quality check with 15% missing values in limit_bal, age, and pay_1" | missing cells | detected (the concern and the stop reason) | pending |
 
 **Limits.** The data stage only, two uploads, one repeat each, one model setting. These are smoke runs, not
 results: the comparison is Phase 5.
