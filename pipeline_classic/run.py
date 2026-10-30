@@ -51,8 +51,8 @@ STAGE_TIMEOUT_S = 1800
 UPLOAD_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 # What the pipeline image contains (infra/pipeline/Dockerfile, .dockerignore): uncommitted
 # changes here would make the recorded commit lie about the code that ran.
-IMAGE_PATHS = ["pytest.ini", "tools", "pipeline_classic", "serving", "configs", "experiments", "tests",
-               "infra/pipeline", ":(exclude)experiments/results", ":(exclude)experiments/manifests",
+IMAGE_PATHS = ["pytest.ini", "tools", "pipeline_classic", "pipeline_agentic", "agents", "serving", "configs",
+               "experiments", "tests", "infra/pipeline", ":(exclude)experiments/results", ":(exclude)experiments/manifests",
                ":(exclude)experiments/datasets.yaml", ":(exclude)experiments/*.md"]
 
 

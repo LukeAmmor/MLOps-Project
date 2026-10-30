@@ -1,4 +1,4 @@
-# Runtime for every pipeline step (classic pipeline now, agents later).
+# Runtime for every pipeline step, classic and agentic (each agent runs in its step's container).
 #
 # Python 3.13: the newest version that every planned package declares support
 # for (Evidently 0.7.23 and LangGraph 1.2.18 stop at 3.13; NumPy/SciPy need >= 3.12).
@@ -44,6 +44,8 @@ WORKDIR /app
 COPY pytest.ini ./
 COPY tools/ tools/
 COPY pipeline_classic/ pipeline_classic/
+COPY agents/ agents/
+COPY pipeline_agentic/ pipeline_agentic/
 COPY serving/ serving/
 COPY configs/ configs/
 COPY experiments/ experiments/

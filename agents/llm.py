@@ -1,0 +1,88 @@
+"""The agents' LLM client: Ollama's chat API over plain HTTP (standard library), the same
+requests and settings Block E evaluated (experiments/toolcall_eval.py): thinking off,
+greedy, fixed seed, explicit context size (agents/definitions.py LLM).
+
+Runs inside the step containers, which reach Ollama at OLLAMA_URL
+(http://host.docker.internal:11434, infra/docker-compose.yml):
+
+    chat = OllamaChat.from_env(num_ctx=8192)
+    chat.runtime()                               # Ollama version and model digest, for the record
+    reply = chat(messages, tools, timeout=60)    # {"message", "prompt_tokens", "output_tokens", "done_reason"}
+
+Every failure raises LLMError, which the agent loop turns into a stop (fail closed): an HTTP
+error or timeout, an unknown model, a reply cut at num_predict, or a conversation too long
+for num_ctx (Ollama would silently drop its beginning).
+"""
+import json
+import os
+import urllib.error
+import urllib.request
+
+from agents import definitions
+
+# Conservative token estimate for the context check, before the request: English text and
+# JSON run at about 3.5 to 4 characters per token for this tokenizer.
+CHARS_PER_TOKEN = 3
+
+
+class LLMError(RuntimeError):
+    """The LLM call failed or cannot be trusted; `reply` holds the token counts if Ollama answered."""
+
+    def __init__(self, message: str, reply: dict | None = None):
+        super().__init__(message)
+        self.reply = reply
+
+
+class OllamaChat:
+    def __init__(self, url: str, *, num_ctx: int, settings: dict = definitions.LLM, opener=urllib.request.urlopen):
+        self.url = url.rstrip("/")
+        self.model = settings["model"]
+        self.think = settings["think"]
+        self.num_ctx = num_ctx
+        self.options = dict(settings["options"]) | {"num_ctx": num_ctx}
+        self._open = opener
+
+    @classmethod
+    def from_env(cls, *, num_ctx: int, environ=os.environ) -> "OllamaChat":
+        url = environ.get("OLLAMA_URL")
+        if not url:
+            raise LLMError("OLLAMA_URL is not set in this container")
+        configured = environ.get("OLLAMA_MODEL")
+        if configured and configured != definitions.LLM["model"]:
+            raise LLMError(f"OLLAMA_MODEL is {configured!r}, the agents are defined for {definitions.LLM['model']!r}")
+        return cls(url, num_ctx=num_ctx)
+
+    def _request(self, path: str, payload: dict | None = None, timeout: float = 10.0) -> dict:
+        data = None if payload is None else json.dumps(payload).encode()
+        request = urllib.request.Request(self.url + path, data=data, headers={"Content-Type": "application/json"})
+        try:
+            with self._open(request, timeout=timeout) as response:
+                return json.load(response)
+        except (OSError, ValueError) as e:  # URLError, HTTPError, timeouts, refused connections, bad JSON
+            raise LLMError(f"Ollama {path}: {type(e).__name__}: {e}") from None
+
+    def runtime(self) -> dict:
+        """What will answer: Ollama's version and the model's digest. Refuses a missing model."""
+        version = self._request("/api/version").get("version")
+        models = {m.get("name"): m for m in self._request("/api/tags").get("models", [])}
+        if self.model not in models:
+            raise LLMError(f"model {self.model} is not available in Ollama at {self.url}")
+        return {"ollama_version": version, "model": self.model, "model_digest": models[self.model].get("digest"),
+                "think": self.think, "options": self.options}
+
+    def __call__(self, messages: list[dict], tools: list[dict], timeout: float) -> dict:
+        estimate = (len(json.dumps(messages)) + len(json.dumps(tools))) // CHARS_PER_TOKEN
+        if estimate > self.num_ctx - self.options["num_predict"]:
+            raise LLMError(f"conversation too long for the context window: about {estimate} tokens, "
+                           f"num_ctx {self.num_ctx} with {self.options['num_predict']} kept for the reply")
+        payload = {"model": self.model, "messages": messages, "tools": tools, "stream": False, "think": self.think,
+                   "options": self.options}
+        response = self._request("/api/chat", payload, timeout)
+        reply = {"message": response.get("message") or {}, "prompt_tokens": int(response.get("prompt_eval_count") or 0),
+                 "output_tokens": int(response.get("eval_count") or 0), "done_reason": response.get("done_reason")}
+        if reply["done_reason"] == "length":
+            raise LLMError(f"reply cut at num_predict ({self.options['num_predict']} tokens)", reply)
+        if reply["prompt_tokens"] + reply["output_tokens"] >= self.num_ctx:
+            raise LLMError(f"context window full ({reply['prompt_tokens']} + {reply['output_tokens']} tokens, "
+                           f"num_ctx {self.num_ctx})", reply)
+        return reply

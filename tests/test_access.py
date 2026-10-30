@@ -232,6 +232,40 @@ def test_scenario_mapping_not_in_step_container(path):
     assert not (Path("/app") / path).exists(), f"{path} is visible in the {STEP} container"
 
 
+# --- agents (Phase 4) -----------------------------------------------------------
+
+# Agents see evidence only, enforced in their tools (agents/evidence.py): run the data
+# agent's tools on a real upload with the gate files in this image, and check that
+# nothing about the gate itself comes out (tests/test_agent_visibility.py has the full
+# matrix on synthetic tables, without network).
+AGENT_GATES = ["configs/quality_gate.yaml", "configs/ablations/group_distribution_on.yaml"]
+
+
+@pytest.mark.parametrize("gate_path", AGENT_GATES)
+def test_data_agent_tools_show_only_evidence_on_a_real_upload(s3, gate_path):
+    if STEP != "data":
+        pytest.skip("the data agent runs in the data step")
+    from agents import data_agent
+    from tools.data import load_upload, profile
+    from tools.quality_gate import evaluate_data, load_gate
+
+    gate = load_gate(Path("/app") / gate_path)
+    try:
+        df, _ = load_upload(s3, "upload-01")
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("404", "NoSuchKey"):
+            pytest.skip("upload-01 not created yet: run experiments.prepare_datasets")
+        raise
+    full = evaluate_data(df, gate)
+    tools = {t.name: t for t in data_agent.tools("upload-01", profile(df), full)}
+    seen = json.dumps([tools[name].run({"upload_id": "upload-01"})
+                       for name in ("get_data_profile", "get_quality_checks")]).lower()
+    for hidden in ("skipped", "disabled", "gate_sha256", gate["sha256"], "configs/", ".yaml"):
+        assert hidden not in seen, f"{hidden!r} reached the agent"
+    for rule in full["rules"]:
+        assert (rule["rule"] in seen) == (rule["status"] != "skipped"), rule["rule"]
+
+
 # --- MLflow --------------------------------------------------------------------
 
 def mlflow_get(path: str, auth: tuple[str, str] | None = None) -> int:

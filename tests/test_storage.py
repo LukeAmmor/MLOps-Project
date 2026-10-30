@@ -22,7 +22,7 @@ from tools.storage import (
 ROOT = Path(__file__).resolve().parent.parent
 # Pipeline code that must go through the helpers. tests/ and infra/ are exempt:
 # the access tests and the probe cleanup job have to see probe objects.
-PIPELINE_CODE = ["tools", "pipeline_classic", "agents", "experiments"]
+PIPELINE_CODE = ["tools", "pipeline_classic", "pipeline_agentic", "agents", "experiments"]
 HELPER_MODULE = ROOT / "tools" / "storage.py"
 RAW_LISTING = {"list_objects", "list_objects_v2", "list_object_versions"}
 
