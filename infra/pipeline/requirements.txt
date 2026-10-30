@@ -21,3 +21,7 @@ evidently==0.7.23
 fairlearn==0.15.0
 skops==0.16.0          # safe model files (tools/training.py); already locked as an MLflow dependency
 pytest==9.1.1
+
+# Agents (agentic pipeline): the graph and its loop. The LLM is called over plain HTTP
+# (Ollama /api/chat, agents/llm.py), so no LangChain model integration is installed.
+langgraph==1.2.18

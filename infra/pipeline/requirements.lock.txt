@@ -48,8 +48,10 @@ graphql-relay==3.2.0
 gunicorn==26.2.0
 h11==0.16.0
 httpcore==1.0.9
+httpcore2==2.16.0
 httptools==0.9.0
 httpx==0.28.1
+httpx2==2.16.0
 huey==3.4.0
 idna==3.20
 importlib_metadata==9.0.1
@@ -60,7 +62,16 @@ itsdangerous==2.2.0
 Jinja2==3.1.6
 jmespath==1.1.0
 joblib==1.6.0
+jsonpatch==1.38
+jsonpointer==3.6
 kiwisolver==1.5.1
+langchain-core==1.7.3
+langchain-protocol==0.0.20
+langgraph==1.2.18
+langgraph-checkpoint==4.3.1
+langgraph-prebuilt==1.1.1
+langgraph-sdk==0.4.10
+langsmith==0.14.16
 litestar==2.25.0
 litestar-htmx==0.5.0
 Mako==1.4.3
@@ -82,6 +93,8 @@ opentelemetry-api==1.45.1
 opentelemetry-proto==1.45.1
 opentelemetry-sdk==1.45.1
 opentelemetry-semantic-conventions==0.66b1
+orjson==3.13.0
+ormsgpack==1.13.0
 packaging==26.3
 pandas==3.0.6
 patsy==1.0.3
@@ -106,6 +119,7 @@ python-dotenv==1.2.4
 PyYAML==6.0.3
 regex==2026.9.29
 requests==2.34.2
+requests-toolbelt==1.0.0
 rich==15.0.0
 rich-click==1.9.9
 s3transfer==0.19.3
@@ -123,6 +137,7 @@ statsmodels==0.15.0
 tenacity==9.2.1
 threadpoolctl==3.7.0
 tqdm==4.70.1
+truststore==0.10.5
 typer==0.27.3
 typing-inspect==0.9.0
 typing-inspection==0.4.4
@@ -130,6 +145,7 @@ typing_extensions==4.16.0
 ujson==6.0.0
 urllib3==2.8.0
 uuid6==2025.0.1
+uuid_utils==0.19.0
 uvicorn==0.54.0
 uvloop==0.23.0
 watchdog==6.0.0
@@ -139,5 +155,7 @@ websockets==17.3
 Werkzeug==3.1.9
 wrapt==2.5.2rc1
 xlrd==2.0.2
+xxhash==4.0.2
 yarl==1.25.1
 zipp==4.1.2
+zstandard==0.25.0

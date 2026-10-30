@@ -1,7 +1,7 @@
 # Runtime for every pipeline step (classic pipeline now, agents later).
 #
 # Python 3.13: the newest version that every planned package declares support
-# for (Evidently 0.7.23 and LangGraph 1.2.16 stop at 3.13; NumPy/SciPy need >= 3.12).
+# for (Evidently 0.7.23 and LangGraph 1.2.18 stop at 3.13; NumPy/SciPy need >= 3.12).
 # Pinned by tag and digest. Build context is the repository root (see .dockerignore).
 #
 # Three targets: pipeline (every step, setup and the unit tests), release (the same
@@ -17,7 +17,8 @@ ADD --checksum=sha256:629d3f410e09bf49b64ae7079f7f0bda1191efed311f7d37fdbab0ad5b
 
 FROM python:3.13.17-slim-trixie@sha256:fe14fd57a4c0361110eaa0c284112b189750bcb43fb04bb5d1ee7b7744027ccf AS pipeline
 
-# The last three disable library usage telemetry: everything stays local.
+# The last five disable library usage telemetry and LangSmith tracing (LangGraph's
+# langchain-core): everything stays local.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -25,7 +26,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_ROOT_USER_ACTION=ignore \
     DO_NOT_TRACK=1 \
     EVIDENTLY_DISABLE_TELEMETRY=1 \
-    MLFLOW_DISABLE_TELEMETRY=true
+    MLFLOW_DISABLE_TELEMETRY=true \
+    LANGSMITH_TRACING=false \
+    LANGCHAIN_TRACING_V2=false
 
 # Exact versions from the lock file only (--no-deps), then check consistency.
 COPY infra/pipeline/requirements.lock.txt /tmp/requirements.lock.txt

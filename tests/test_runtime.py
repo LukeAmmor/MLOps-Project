@@ -61,3 +61,21 @@ def test_parquet_and_xls_engines(frames):
     import xlrd  # engine for the raw .xls file; parsed for real in the data step
 
     assert xlrd.__version__ == "2.0.2"
+
+
+def test_langgraph_runs_a_graph_without_tracing():
+    import os
+    from typing import TypedDict
+
+    from langgraph.graph import END, START, StateGraph
+
+    class State(TypedDict):
+        n: int
+
+    graph = StateGraph(State)
+    graph.add_node("add", lambda s: {"n": s["n"] + 1})
+    graph.add_edge(START, "add")
+    graph.add_conditional_edges("add", lambda s: END if s["n"] >= 3 else "add", ["add", END])
+    assert graph.compile().invoke({"n": 0}, {"recursion_limit": 10}) == {"n": 3}
+    # Nothing leaves the machine: LangSmith tracing is off in the image (infra/pipeline/Dockerfile).
+    assert os.environ.get("LANGSMITH_TRACING") == "false" and os.environ.get("LANGCHAIN_TRACING_V2") == "false"
