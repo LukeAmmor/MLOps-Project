@@ -266,6 +266,46 @@ def test_data_agent_tools_show_only_evidence_on_a_real_upload(s3, gate_path):
         assert (rule["rule"] in seen) == (rule["status"] != "skipped"), rule["rule"]
 
 
+@pytest.fixture(scope="module")
+def production_evaluation(s3):
+    """The QA evaluation of the production model, as QA computes it for a candidate (it is
+    compared with itself), judged by each gate file in this image."""
+    from pipeline_classic.steps import evaluate_candidate
+    from tools.quality_gate import load_gate
+    from tools.registry import load_candidate, load_production
+
+    production, _ = load_production(s3)
+    if production is None:
+        pytest.skip("no production model yet")
+    metadata, model = load_candidate(s3, production["run_id"])
+    out = {}
+    for gate_path in AGENT_GATES:
+        gate = load_gate(Path("/app") / gate_path)
+        evaluation, gate_result, _, _ = evaluate_candidate(s3, gate, production["run_id"], metadata, model)
+        out[gate_path] = (gate, evaluation, gate_result, production["run_id"])
+    return out
+
+
+@pytest.mark.parametrize("gate_path", AGENT_GATES)
+def test_qa_agent_tools_show_only_evidence_on_a_real_evaluation(gate_path, request):
+    if STEP != "qa":
+        pytest.skip("the QA agent runs in the qa step")
+    from agents import qa_agent
+
+    gate, evaluation, gate_result, production_run = request.getfixturevalue("production_evaluation")[gate_path]
+    run_id = "agentic-20261030T000000Z-000000"
+    tools = {t.name: t for t in qa_agent.tools(run_id, evaluation, gate_result)}
+    seen = json.dumps([tools[name].run({"run_id": run_id})
+                       for name in ("get_evaluation", "get_quality_checks")]).lower()
+    for hidden in ("skipped", "disabled", "gate_sha256", gate["sha256"], "configs/", ".yaml", "<html",
+                   "processed-data", "reference/", ".parquet", "candidates/", "model.skops", "version_id",
+                   "fingerprint", production_run):
+        assert hidden not in seen, f"{hidden!r} reached the agent"
+    for rule in gate_result["rules"]:
+        assert (rule["rule"] in seen) == (rule["status"] != "skipped"), rule["rule"]
+    assert '"roc_auc_delta": 0.0' in seen  # the comparison with production reached it, without the run id
+
+
 # --- MLflow --------------------------------------------------------------------
 
 def mlflow_get(path: str, auth: tuple[str, str] | None = None) -> int:

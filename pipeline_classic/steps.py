@@ -180,7 +180,10 @@ def stage_register(inp: dict, layer) -> dict:
     return {"outputs": {"candidate": refs["model"], "metadata": refs["metadata"]}}
 
 
-def stage_qa(inp: dict, layer) -> dict:
+def evaluate_candidate(s3, gate: dict, run_id: str, metadata: dict, model) -> tuple[dict, dict, str, str]:
+    """What QA computes for one registered candidate, against the production model, the
+    holdout and the reference table: (evaluation, QA gate result, data drift HTML, target
+    drift HTML). Stores nothing."""
     from tools.evaluation import (
         compare,
         drift_report,
@@ -188,16 +191,11 @@ def stage_qa(inp: dict, layer) -> dict:
         perturbed_scores,
         performance,
         robustness,
-        store_reports,
         target_drift_report,
     )
-    from tools.registry import load_candidate, load_production
+    from tools.registry import load_production
     from tools.training import predict_scores, prediction_fingerprint
 
-    gate = load_gate_ref(inp["gate"])
-    run_id = inp["run_id"]
-    s3 = s3_client()
-    metadata, model = load_candidate(s3, run_id)
     production, production_model = load_production(s3)
     holdout, holdout_ref = load_reference(s3, "holdout")
     canonical, canonical_ref = load_reference(s3, "canonical")
@@ -227,6 +225,18 @@ def stage_qa(inp: dict, layer) -> dict:
     gate_result = evaluate_qa(gate, holdout=holdout, candidate_score=scores, production_score=production_scores,
                               training_labels=training_data[TARGET], reference_labels=canonical[TARGET],
                               perturbed_scores=perturbed)
+    return evaluation, gate_result, drift_html, target_html
+
+
+def stage_qa(inp: dict, layer) -> dict:
+    from tools.evaluation import store_reports
+    from tools.registry import load_candidate
+
+    gate = load_gate_ref(inp["gate"])
+    run_id = inp["run_id"]
+    s3 = s3_client()
+    metadata, model = load_candidate(s3, run_id)
+    evaluation, gate_result, drift_html, target_html = evaluate_candidate(s3, gate, run_id, metadata, model)
     reports = store_reports(s3, run_id, evaluation=evaluation, gate_result=gate_result,
                             data_drift_html=drift_html, target_drift_html=target_html)
     return {"outputs": {"evaluation": evaluation, "reports": reports},

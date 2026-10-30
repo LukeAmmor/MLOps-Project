@@ -7,10 +7,10 @@ identity, and sees only the evidence the stage hands it. Each function returns t
 decision (agents/decision.py: gate floor, fail closed) plus what the run record keeps of
 the agent: its concerns, its LLM usage, and its review (stage outputs, "agent").
 
-Block I: the data agent. The training and QA agents come in Block J, the release agent in
-Block K; until then their decision points are not available in this pipeline.
+The data, training and QA agents (Blocks I and J). The release agent comes in Block K;
+until then its decision point is not available in this pipeline.
 """
-from agents import data_agent
+from agents import data_agent, qa_agent, training_agent
 from agents.llm import OllamaChat
 
 DECIDED_BY = "llm_agents"  # default only: every agent decision names who made it
@@ -28,11 +28,16 @@ def after_data_gate(gate_result: dict, evidence: dict) -> dict:
 
 
 def after_training(metrics: dict, evidence: dict) -> dict:
-    raise NotImplementedError("the training agent comes in Phase 4 Block J")
+    """Training step, after the fit: the training agent decides (no gate at training)."""
+    return training_agent.decide(run_id=evidence["run_id"], metrics=metrics, params=evidence["params"],
+                                 make_chat=make_chat)
 
 
 def after_qa_gate(gate_result: dict, evidence: dict) -> dict:
-    raise NotImplementedError("the QA agent comes in Phase 4 Block J")
+    """QA step, on the holdout: the QA agent decides on top of the QA gate and writes the
+    approval summary."""
+    return qa_agent.decide(gate_result, run_id=evidence["run_id"], evaluation=evidence["evaluation"],
+                           make_chat=make_chat)
 
 
 def after_canary_checks(checks: list[dict]) -> dict:

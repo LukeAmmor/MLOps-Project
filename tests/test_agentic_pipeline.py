@@ -1,6 +1,8 @@
 """Unit tests (no network) for the agentic pipeline: one stage implementation shared with
-the classic pipeline, the data stage decided by the data agent (in-memory S3, fake LLM),
-and the host orchestrator (fake runner)."""
+the classic pipeline, the data, training and QA stages decided by their agents (in-memory
+S3, fake LLM, MLflow stubbed), and the host orchestrator (fake runner): the classic
+orchestrator's code with the agents' layer, every agent stage checked against this
+commit's definitions."""
 import inspect
 import io
 import json
@@ -8,6 +10,7 @@ import sys
 
 import pytest
 
+import tools.training
 from agents import definitions
 from experiments.fault_generator import apply_scenario
 from experiments.prepare_datasets import load_config
@@ -16,13 +19,14 @@ from pipeline_agentic import run as agentic_run
 from pipeline_agentic import steps as agentic_steps
 from pipeline_classic import rules, steps
 from pipeline_classic import run as classic_run
-from tests.fake_llm import FakeLLM, call, diligent_data_agent
+from tests.fake_llm import FakeLLM, diligent_data_agent, diligent_qa_agent, diligent_training_agent
 from tests.fakes import MemoryS3, credit_table
-from tools import data
+from tools import data, registry
 from tools import run_record as rr
 from tools.datasets import to_parquet_bytes
 from tools.quality_gate import load_gate
 from tools.storage import put_versioned
+from tools.training import dump_model, train
 
 GATE = load_gate()
 GATE_REF = {"path": "configs/quality_gate.yaml", "sha256": GATE["sha256"]}
@@ -47,10 +51,9 @@ def test_the_agentic_steps_are_the_classic_stages():
     assert agentic_steps.STAGES == ("data", "training", "register", "qa", "record_gate_decision")
 
 
-def test_agents_not_built_yet_are_refused():
-    for name, args in (("after_training", ({}, {})), ("after_qa_gate", ({}, {})), ("after_canary_checks", ([],))):
-        with pytest.raises(NotImplementedError, match="Block [JK]"):
-            getattr(layer, name)(*args)
+def test_the_release_agent_is_not_built_yet():
+    with pytest.raises(NotImplementedError, match="Block K"):
+        layer.after_canary_checks([])
 
 
 @pytest.mark.parametrize("stage", ["approve", "release_deploy", "release_status"])
@@ -61,7 +64,7 @@ def test_the_agentic_entry_point_offers_only_pipeline_stages(monkeypatch, stage)
     assert agentic_steps.main() == 2
 
 
-# --- the data stage, decided by the data agent ---------------------------------------------
+# --- the stages, decided by the agents ------------------------------------------------------
 
 @pytest.fixture
 def s3(monkeypatch):
@@ -81,6 +84,11 @@ def upload(s3, df, upload_id="upload-01"):
                   to_parquet_bytes(df), {"upload-id": upload_id})
 
 
+def tool_result(agent: dict, index: int = 2) -> dict:
+    """A tool result in the agent's transcript (0: the task, 1: the first calls, 2: their first result)."""
+    return json.loads(agent["transcript"][index]["content"])
+
+
 def test_agentic_data_stage_cleans_and_stores_a_passing_upload(s3, monkeypatch):
     upload(s3, credit_table(2000))
     use_llm(monkeypatch, diligent_data_agent("upload-01"))
@@ -92,9 +100,7 @@ def test_agentic_data_stage_cleans_and_stores_a_passing_upload(s3, monkeypatch):
     assert result["llm"]["calls"] == 3 and result["concerns"] == []
     agent = result["outputs"]["agent"]
     assert agent["status"] == "decided" and agent["definition_sha256"] == definitions.hashes("data")["definition_sha256"]
-    # The record shows what the agent saw: the profile it read is the stage's profile.
-    profile_result = json.loads(agent["transcript"][2]["content"])
-    assert profile_result["profile"] == result["outputs"]["profile"]
+    assert tool_result(agent)["profile"] == result["outputs"]["profile"]  # the record shows what the agent saw
     json.dumps(result, allow_nan=False)
 
 
@@ -107,6 +113,44 @@ def test_agentic_data_stage_stops_a_faulty_upload_and_stores_nothing(s3, monkeyp
     assert s3.keys("processed-data") == [] and not result["gate"]["passed"]
 
 
+def test_agentic_training_stage_is_decided_by_the_training_agent(s3, monkeypatch):
+    processed = data.store_clean(s3, "upload-01", credit_table(1500), "u" * 64)
+    mlflow_run = {"experiment": "credit-default", "experiment_id": "1", "run_id": "m" * 32,
+                  "artifact": "model/model.skops"}
+    monkeypatch.setattr(tools.training, "log_to_mlflow", lambda **kwargs: mlflow_run)
+    use_llm(monkeypatch, diligent_training_agent(RUN_ID))
+    result = steps.run("training", {"run_id": RUN_ID, "pipeline": "agentic", "author": "tester",
+                                    "dataset_id": "upload-01", "upload_sha256": "u" * 64, "processed": processed},
+                       layer)
+    assert result["decision"]["decision"] == "proceed" and result["decision"]["decided_by"] == "training_agent"
+    assert result["outputs"]["mlflow"] == mlflow_run and result["llm"]["calls"] == 2
+    seen = tool_result(result["outputs"]["agent"])
+    assert seen["metrics"] == result["outputs"]["metrics"] and seen["configuration"] == result["outputs"]["params"]
+
+
+def test_agentic_qa_stage_requests_approval_with_the_summary(s3, monkeypatch):
+    train_df = credit_table(1500)
+    processed = data.store_clean(s3, "upload-01", train_df, "u" * 64)
+    for name, df in (("canonical", credit_table(3000, seed=7)), ("holdout", credit_table(1200, seed=8))):
+        put_versioned(s3, data.REFERENCE_BUCKET, data.REFERENCE_KEYS[name], to_parquet_bytes(df))
+    metadata = {"pipeline": "agentic", "author": "tester", "git_commit": "f" * 40,
+                "dataset": {"id": "upload-01", "upload_sha256": "u" * 64, "processed": processed}}
+    registry.register_candidate(s3, run_id=RUN_ID, model_bytes=dump_model(train(train_df)[0]), metadata=metadata)
+    use_llm(monkeypatch, diligent_qa_agent(RUN_ID, summary="A first model that ranks clients well."))
+
+    qa = steps.run("qa", {"run_id": RUN_ID, "gate": GATE_REF}, layer)
+    assert qa["gate"]["passed"] and qa["decision"]["decision"] == "request_approval"
+    assert qa["decision"]["decided_by"] == "qa_agent"
+    agent = qa["outputs"]["agent"]
+    assert agent["approval_summary"] == "A first model that ranks clients well."
+    assert tool_result(agent)["performance"] == qa["outputs"]["evaluation"]["performance"]
+    assert "<html" not in json.dumps(agent).lower()  # the HTML reports stay for humans
+
+    steps.run("record_gate_decision", {"run_id": RUN_ID, "decision": qa["decision"],
+                                       "reports": qa["outputs"]["reports"]}, layer)
+    assert registry.status(s3, RUN_ID) == "awaiting_approval"
+
+
 def test_the_classic_stage_result_is_unchanged(s3):
     upload(s3, credit_table(2000))
     result = steps.run("data", {"run_id": RUN_ID.replace("agentic", "classic"), "upload_id": "upload-01",
@@ -117,73 +161,108 @@ def test_the_classic_stage_result_is_unchanged(s3):
 
 # --- the orchestrator (host side), with a fake runner ---------------------------------------
 
-def fake_runner(monkeypatch, s3, replies):
-    """Runs the stage in-process, as the data container would (in-memory S3, fake LLM)."""
-    use_llm(monkeypatch, replies)
-    seen = []
+AGENT_OF = {"data": "data", "training": "training", "qa": "qa"}
+USAGE = {"calls": 3, "input_tokens": 3000, "output_tokens": 300, "latency_s": 9.5}
+
+
+def fake_runner(stop_at=None, fail_at=None, wrong_definition_at=None, concern_at=(), decided_by=None):
+    """Plays the stages as the agentic steps would; records the calls."""
+    calls = []
+    ref = {"bucket": "b", "key": "k", "version_id": "1", "sha256": "c" * 64}
 
     def run(stage, step, inputs):
-        seen.append((stage, step, inputs))
-        times = {"started_at": rr.utc_now()}
-        result = json.loads(json.dumps(steps.run(stage, inputs, layer)))
-        return {"status": "completed", "result": result, "error": None, "ended_at": rr.utc_now()} | times
+        calls.append((stage, step, inputs))
+        times = {"started_at": rr.utc_now(), "ended_at": rr.utc_now()}
+        if stage == fail_at:
+            return {"status": "failed", "result": None, "error": "Traceback\nRuntimeError: boom"} | times
+        outputs = {"data": {"upload": ref, "processed": ref},
+                   "training": {"mlflow": {"run_id": "m", "artifact": "a"}, "model_sha256": "d" * 64},
+                   "register": {"candidate": ref},
+                   "qa": {"reports": [{"kind": "evaluation", "bucket": "reports", "key": "qa/k", "sha256": "e" * 64}]},
+                   "record_gate_decision": {}}[stage]
+        result = {"outputs": outputs, "decision": None, "gate": None, "cpu_s": 1.0, "step_runtime_s": 2.0,
+                  "artifacts": outputs.get("reports", [])}
+        if stage in AGENT_OF:
+            agent = AGENT_OF[stage]
+            go = "request_approval" if stage == "qa" else "proceed"
+            result["decision"] = {"decision": "stop" if stage == stop_at else go, "reason": f"{agent} agent said so",
+                                  "decided_by": decided_by or f"{agent}_agent", "details": {}}
+            result["outputs"]["agent"] = {"agent": agent, **definitions.hashes(agent)}
+            if stage == wrong_definition_at:
+                result["outputs"]["agent"]["definition_sha256"] = "0" * 64
+            if decided_by == "fixed_rules":
+                del result["outputs"]["agent"]
+            result["llm"] = USAGE
+            result["concerns"] = ([{"concern": f"a note from {agent}", "raised_by": f"{agent}_agent",
+                                    "at": rr.utc_now()}] if stage in concern_at else [])
+        if stage in ("data", "qa"):
+            result["gate"] = {"stage": stage, "passed": True, "gate_sha256": GATE["sha256"],
+                              "rules": [{"rule": "x", "status": "pass", "detail": "d"}]}
+        return {"status": "completed", "result": result, "error": None} | times
 
-    return run, seen
+    return run, calls
 
 
-def test_execute_stage_builds_the_run_record_so_far(s3, monkeypatch):
-    def concern(profile):
-        return "Note for the approver." if profile["rows"] else None
+def run_pipeline(**kwargs):
+    runner, calls = fake_runner(**kwargs)
+    record = agentic_run.execute(upload_id="upload-01", gate=GATE_REF, author="tester", via="manual", code=CODE,
+                                 runner=runner)
+    return rr.validate(record), [(stage, step) for stage, step, _ in calls], calls
 
-    upload(s3, credit_table(2000))
-    runner, seen = fake_runner(monkeypatch, s3, diligent_data_agent("upload-01", concern_when=concern))
-    record, result = agentic_run.execute_stage(stage="data", upload_id="upload-01", gate=GATE_REF, author="tester",
-                                               via="manual", code=CODE, runner=runner)
-    assert seen[0][:2] == ("data", "data") and seen[0][2]["run_id"] == record["run_id"]
+
+def test_a_full_agentic_run_ends_awaiting_approval_with_the_concerns():
+    record, stages, calls = run_pipeline(concern_at=("data", "qa"))
+    assert stages == [("data", "data"), ("training", "training"), ("register", "registry"), ("qa", "qa"),
+                      ("record_gate_decision", "registry")]
     assert record["pipeline"] == "agentic" and record["run_id"].startswith("agentic-")
     assert record["decision_layer"] == definitions.decision_layer()
-    (stage,) = record["stages"]
-    assert stage["llm"]["calls"] == 4 and stage["outputs"]["agent"]["decision"] == "escalate"
-    assert record["decisions"][0]["decided_by"] == "data_agent" and record["decisions"][0]["decision"] == "proceed"
-    assert record["concerns"] == [{"stage": "data", "concern": "Note for the approver.", "raised_by": "data_agent",
-                                   "at": record["concerns"][0]["at"]}]
-    assert record["dataset"]["sha256"] and record["gate"]["results"]["data"]["passed"]
-    assert record["outcome"] is None  # not a complete run: never validated or stored
-    json.dumps(record, allow_nan=False)
+    assert set(record["decision_layer"]["agents"]) == {"data", "training", "qa"}
+    assert record["outcome"] == {"status": "awaiting_approval", "stage": "qa", "reason": "qa agent said so"}
+    assert [d["decided_by"] for d in record["decisions"]] == ["data_agent", "training_agent", "qa_agent"]
+    assert [(c["stage"], c["raised_by"]) for c in record["concerns"]] == [("data", "data_agent"), ("qa", "qa_agent")]
+    assert [s["llm"] for s in record["stages"] if s["stage"] in AGENT_OF] == [USAGE] * 3
+    assert calls[1][2]["pipeline"] == "agentic"  # MLflow and the registry record which pipeline trained it
 
 
-def test_a_record_finished_from_the_agentic_stage_validates(s3, monkeypatch):
-    """The shape the run record will have when Block J completes the run: schema unchanged."""
-    df = apply_scenario(credit_table(2000), SCENARIOS["fault-duplicates"], data.TARGET, data.SENSITIVE)
-    upload(s3, df)
-    runner, _ = fake_runner(monkeypatch, s3, [call("get_data_profile", upload_id="upload-01"),
-                                              call("get_quality_checks", upload_id="upload-01"),
-                                              call("submit_decision", upload_id="upload-01", decision="proceed",
-                                                   rationale="Fine.")])
-    record, _ = agentic_run.execute_stage(stage="data", upload_id="upload-01", gate=GATE_REF, author="tester",
-                                          via="manual", code=CODE, runner=runner)
-    rr.finish(record, "stopped", stage="data", reason=record["decisions"][-1]["reason"])
-    assert rr.validate(record)["decisions"][0]["decided_by"] == "quality_gate"
+def test_the_training_agent_can_stop_the_run():
+    record, stages, _ = run_pipeline(stop_at="training")
+    assert stages == [("data", "data"), ("training", "training")]
+    assert record["outcome"]["status"] == "stopped" and record["outcome"]["stage"] == "training"
+    assert record["candidate"] is None
 
 
-def test_a_definition_mismatch_fails_the_run(s3, monkeypatch):
-    upload(s3, credit_table(2000))
-    runner, _ = fake_runner(monkeypatch, s3, diligent_data_agent("upload-01"))
-    monkeypatch.setattr(definitions, "decision_layer", lambda: {
-        "kind": "llm_agents", "agents": {"data": {"definition_sha256": "0" * 64}}})
-    with pytest.raises(classic_run.PipelineError, match="this commit records 0000"):
-        agentic_run.execute_stage(stage="data", upload_id="upload-01", gate=GATE_REF, author="tester", via="manual",
-                                  code=CODE, runner=runner)
+def test_a_qa_stop_still_records_the_gate_decision():
+    record, stages, _ = run_pipeline(stop_at="qa")
+    assert stages[-1] == ("record_gate_decision", "registry") and record["outcome"]["status"] == "stopped"
 
 
-def test_a_failed_stage_is_recorded_without_a_decision():
-    def runner(stage, step, inputs):
-        return {"status": "failed", "result": None, "error": "Traceback\nRuntimeError: boom",
-                "started_at": rr.utc_now(), "ended_at": rr.utc_now()}
+@pytest.mark.parametrize("stage", ["data", "training", "qa"])
+def test_a_stage_from_another_agent_definition_fails_the_run(stage):
+    record, stages, _ = run_pipeline(wrong_definition_at=stage)
+    assert stages[-1][0] == stage and record["outcome"]["status"] == "failed"
+    expected = definitions.hashes(stage)["definition_sha256"]
+    assert record["outcome"]["reason"] == (f"stage {stage} failed: {stage}: the {stage} agent ran definition "
+                                           f"{'0' * 64}, this commit records {expected}")
+    before = {"data": [], "training": ["data"], "qa": ["data", "training"]}[stage]
+    assert [d["stage"] for d in record["decisions"]] == before  # the failed stage's decision is not recorded
 
-    record, result = agentic_run.execute_stage(stage="data", upload_id="upload-01", gate=GATE_REF, author="tester",
-                                               via="manual", code=CODE, runner=runner)
-    assert record["stages"][0]["status"] == "failed" and record["decisions"] == [] and result == {}
+
+def test_a_stage_decided_without_an_agent_fails_the_run():
+    record, _, _ = run_pipeline(decided_by="fixed_rules")
+    assert record["outcome"]["status"] == "failed" and record["outcome"]["stage"] == "data"
+    assert "its decision comes from no agent of this pipeline (fixed_rules)" in record["outcome"]["reason"]
+
+
+def test_failures_stop_the_agentic_run_like_the_classic_one():
+    record, stages, _ = run_pipeline(fail_at="register")
+    assert stages[-1] == ("register", "registry")
+    assert record["outcome"] == {"status": "failed", "stage": "register",
+                                 "reason": "stage register failed: RuntimeError: boom"}
+
+
+def test_the_agentic_command_line_is_the_classic_one():
+    source = inspect.getsource(agentic_run.main)
+    assert "classic.main(" in source and agentic_run.STEPS_MODULE == "pipeline_agentic.steps"
 
 
 def test_image_paths_include_the_agents():

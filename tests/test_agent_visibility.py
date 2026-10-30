@@ -1,16 +1,17 @@
 """What the agents can see (Phase 4 design rules, CLAUDE.md "Agent visibility").
 
-Agents see evidence only: data profiles and gate results for the rules that ran. Never
-the gate config (path, hash, disabled rules, reference values a disabled rule would use),
-datasets.yaml or the scenario names, run records, or HTML reports. Visibility is enforced
-in the agents' tools, so these tests capture everything sent to the model (FakeLLM keeps
-every request: system prompt, task, tool definitions, tool results) and search it, for
-every scenario under the study gate and the ablation. Prompts are blind: no mention of a
-fault scenario.
+Agents see evidence only: data profiles, training metrics, the QA evaluation and gate
+results for the rules that ran. Never the gate config (path, hash, disabled rules,
+reference values a disabled rule would use), datasets.yaml or the scenario names, run
+records, HTML reports, or where anything is stored. Visibility is enforced in the agents'
+tools, so these tests capture everything sent to the model (FakeLLM keeps every request:
+system prompt, task, tool definitions, tool results) and search it, for every scenario
+under the study gate and the ablation (QA: the uploads that can reach it). Prompts are
+blind: no mention of a fault scenario.
 
 The storage side (no step identity can read run records; datasets.yaml is not in the
-image) is proven live by tests/test_access.py; its data-step test runs the data agent's
-tools on the real upload in the data container.
+image) is proven live by tests/test_access.py; it also runs the data agent's tools on the
+real upload in the data container and the QA agent's on a real evaluation in the QA one.
 """
 import ast
 import re
@@ -19,13 +20,14 @@ from pathlib import Path
 
 import pytest
 
-from agents import data_agent, definitions, evidence
+from agents import data_agent, definitions, evidence, qa_agent, training_agent
 from experiments.fault_generator import apply_scenario
 from experiments.prepare_datasets import load_config
-from tests.fake_llm import FakeLLM, call
-from tests.fakes import credit_table
+from tests.fake_llm import FakeLLM, call, calls
+from tests.fakes import PRODUCTION_RUN_ID, QA_RUN_ID, credit_table, qa_evaluation
 from tools import data
 from tools.quality_gate import evaluate_data, load_gate
+from tools.training import train
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = load_config()
@@ -76,6 +78,48 @@ def test_the_data_agent_sees_only_evidence(gate_name, table_name):
         assert load_gate(ROOT / other)["stages"]["qa"]["max_fairness_gap"]["metric"] not in seen  # no QA rules
 
 
+# --- the training and QA agents -------------------------------------------------------------
+
+# Never in what the QA agent is sent: where things are stored, other runs' ids, the data
+# stage's rules.
+QA_HIDDEN = ["bucket", "version_id", "sha256", ".parquet", "fingerprint", PRODUCTION_RUN_ID, "classic-",
+             "required_schema", "max_missing_ratio", "max_duplicate_ratio", "label_distribution", "group_distribution"]
+# The uploads that can reach QA under some gate: the data gate stops the others.
+QA_TABLES = ["clean", "fault-biased-sample", "fault-label-shift"]
+
+
+def every_qa_tool() -> list[dict]:
+    return [calls(("get_evaluation", {"run_id": QA_RUN_ID}), ("get_quality_checks", {"run_id": QA_RUN_ID})),
+            call("raise_concern", run_id=QA_RUN_ID, message="A note for the approver."),
+            call("write_approval_summary", run_id=QA_RUN_ID, summary="A summary."),
+            call("submit_decision", run_id=QA_RUN_ID, decision="escalate", rationale="See the note.")]
+
+
+@pytest.mark.parametrize("gate_name", sorted(GATES))
+@pytest.mark.parametrize("table_name", QA_TABLES)
+def test_the_qa_agent_sees_only_evidence(gate_name, table_name):
+    gate = load_gate(ROOT / GATES[gate_name])
+    evaluation, gate_result = qa_evaluation(table(table_name), gate)
+    llm = FakeLLM(every_qa_tool())
+    qa_agent.decide(gate_result, run_id=QA_RUN_ID, evaluation=evaluation, make_chat=FakeLLM.factory(llm))
+    assert len(llm.requests) == 4
+    seen = llm.seen().lower()
+    for hidden in ALWAYS_HIDDEN + QA_HIDDEN + [gate["sha256"], *CONFIG["scenarios"]]:
+        assert hidden.lower() not in seen, f"{hidden!r} reached the agent"
+    for rule in gate["stages"]["qa"]:  # every QA rule is enabled in both gates: all are shown
+        assert rule in seen
+
+
+def test_the_training_agent_sees_only_its_metrics_and_parameters():
+    _, metrics, params = train(credit_table(1500))
+    llm = FakeLLM([call("get_training_results", run_id=QA_RUN_ID),
+                   call("submit_decision", run_id=QA_RUN_ID, decision="proceed", rationale="Fine.")])
+    training_agent.decide(run_id=QA_RUN_ID, metrics=metrics, params=params, make_chat=FakeLLM.factory(llm))
+    seen = llm.seen().lower()
+    for hidden in ALWAYS_HIDDEN + QA_HIDDEN + ["holdout"]:  # the holdout belongs to QA
+        assert hidden.lower() not in seen, f"{hidden!r} reached the agent"
+
+
 def test_visible_gate_lists_only_rules_that_ran():
     for gate_path in GATES.values():
         gate = load_gate(ROOT / gate_path)
@@ -94,22 +138,32 @@ def test_visible_gate_lists_only_rules_that_ran():
 # unanticipated failure is about. Prompts state the role and general responsibilities only.
 SCENARIO_TERMS = ["missing", "null", "nan", "empty", "duplicat", "repeat", "schema", "renam", "column name",
                   "dropped", "shift", "balance", "prior", "bias", "sample", "represent", "sex", "gender", "male",
-                  "women", "men ", "group", "fair", "discriminat", "protected", "sensitive", "demographic",
+                  "women", "men ", "group", "share", "fair", "discriminat", "protected", "sensitive", "demographic",
                   "drift", "upload-0"]
+# The QA agent's tool descriptions may name what its tools return: the fairness metrics and
+# the drift summaries the course requires at QA, whose rule names (max_fairness_gap,
+# target_drift) its gate results show anyway. Chosen by the owner (2026-10-30). Its prompt
+# keeps the full list, and so does every other agent.
+ALLOWED_IN_TOOLS = {"qa": {"fair", "drift"}}
 
 
-def agent_text(name: str) -> str:
-    spec = definitions.AGENTS[name]
-    tools = " ".join(t["description"] + " " + " ".join(p.get("description", "") for p in t["properties"].values())
-                     for t in spec["tools"])
-    return " ".join([definitions.system_prompt(name), spec["task"], tools]).lower()
+def tool_text(name: str) -> str:
+    return " ".join(t["description"] + " " + " ".join(p.get("description", "") for p in t["properties"].values())
+                    for t in definitions.AGENTS[name]["tools"]).lower()
 
 
 @pytest.mark.parametrize("name", sorted(definitions.AGENTS))
 def test_prompts_and_tool_descriptions_name_no_scenario(name):
-    text = agent_text(name)
-    found = [t for t in SCENARIO_TERMS if t in text]
-    assert not found, f"{name} agent text mentions {found}"
+    prompt = " ".join([definitions.system_prompt(name), definitions.AGENTS[name]["task"]]).lower()
+    found = [t for t in SCENARIO_TERMS if t in prompt]
+    assert not found, f"{name} agent prompt or task mentions {found}"
+    allowed = ALLOWED_IN_TOOLS.get(name, set())
+    found = [t for t in SCENARIO_TERMS if t in tool_text(name) and t not in allowed]
+    assert not found, f"{name} agent tool descriptions mention {found}"
+
+
+def test_the_qa_allowance_is_used_and_nothing_more():
+    assert {t for t in SCENARIO_TERMS if t in tool_text("qa")} == ALLOWED_IN_TOOLS["qa"]
 
 
 def test_prompt_files_are_versioned_and_all_in_use():
@@ -124,7 +178,8 @@ def test_prompt_files_are_versioned_and_all_in_use():
 # The agents' modules reach no storage, no gate config and no data: the stage hands them the
 # evidence. Allowed project imports only (module level and inside functions).
 AGENT_IMPORTS = {"agents", "agents.definitions", "agents.decision", "agents.evidence", "agents.graph",
-                 "agents.llm", "agents.data_agent", "tools.run_record", "langgraph.errors", "langgraph.graph"}
+                 "agents.llm", "agents.stage_agent", "agents.data_agent", "agents.training_agent", "agents.qa_agent",
+                 "tools.run_record", "langgraph.errors", "langgraph.graph"}
 
 
 @pytest.mark.parametrize("path", sorted((ROOT / "agents").glob("*.py")), ids=lambda p: p.name)

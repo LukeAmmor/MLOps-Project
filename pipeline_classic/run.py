@@ -20,6 +20,10 @@ CI runner later), and it holds no storage or MLflow credentials itself. One run:
 A run never reaches production: it ends at best awaiting human approval
 (pipeline_classic/approve.py).
 
+The agentic pipeline runs through this same code (pipeline_agentic/run.py): execute()
+and run() take the pipeline's name, its decision layer and the stage runner, and nothing
+else differs.
+
 Secrets come from MLOPS_ENV_FILE (default: the repository's .env), so the CI runner's
 checkout uses the one .env in ~/MLOps-Project without copying it.
 
@@ -207,10 +211,10 @@ def record_stage(record: dict, name: str, step: str, res: dict) -> tuple[bool, d
 
 
 def execute(*, upload_id: str, gate: dict, author: str, via: str, code: dict, runner=run_stage,
-            ci_run: str | None = None) -> dict:
+            ci_run: str | None = None, pipeline: str = PIPELINE, decision_layer: dict = DECISION_LAYER) -> dict:
     """Run every stage for one upload and return the finished (unvalidated) run record.
     `runner(stage, step, inputs)` runs one stage; tests pass a fake."""
-    record = start_record(pipeline=PIPELINE, decision_layer=DECISION_LAYER, upload_id=upload_id, gate=gate,
+    record = start_record(pipeline=pipeline, decision_layer=decision_layer, upload_id=upload_id, gate=gate,
                           author=author, via=via, code=code, ci_run=ci_run)
     run_id = record["run_id"]
 
@@ -231,7 +235,7 @@ def execute(*, upload_id: str, gate: dict, author: str, via: str, code: dict, ru
         return stopped("data")
 
     ok, training = stage("training", "training", {
-        "pipeline": PIPELINE, "author": author, "dataset_id": upload_id,
+        "pipeline": pipeline, "author": author, "dataset_id": upload_id,
         "upload_sha256": record["dataset"]["sha256"], "processed": data["outputs"]["processed"]})
     if not ok:
         return failed("training")
@@ -262,8 +266,10 @@ def execute(*, upload_id: str, gate: dict, author: str, via: str, code: dict, ru
 EXIT_CODES = {"awaiting_approval": 0, "stopped": 2, "failed": 1}
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(*, pipeline: str = PIPELINE, decision_layer: dict = DECISION_LAYER, runner=run_stage,
+         description: str = __doc__, label: str = "Pipeline run") -> int:
+    """Command line of both orchestrators; pipeline_agentic/run.py passes its own layer and runner."""
+    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--upload", required=True, help="upload id, e.g. upload-01")
     parser.add_argument("--gate", default=DEFAULT_GATE, help=f"gate config under configs/ (default {DEFAULT_GATE})")
     parser.add_argument("--author", default=None, help="who triggers the run (default: the GitHub user under CI, else git user.name)")
@@ -272,13 +278,13 @@ def main() -> int:
     parser.add_argument("--no-notify", action="store_true", help="no Discord message (e.g. batches of study runs)")
     args = parser.parse_args()
     try:
-        return run(args)
+        return run(args, pipeline=pipeline, decision_layer=decision_layer, runner=runner)
     except Exception as e:
-        announce(notify.error_message(f"Pipeline run of upload {args.upload!r}", str(e)), not args.no_notify)
+        announce(notify.error_message(f"{label} of upload {args.upload!r}", str(e)), not args.no_notify)
         raise
 
 
-def run(args) -> int:
+def run(args, *, pipeline: str = PIPELINE, decision_layer: dict = DECISION_LAYER, runner=run_stage) -> int:
     if not UPLOAD_ID_PATTERN.match(args.upload):
         raise PipelineError(f"invalid upload id {args.upload!r}")
     started_by = trigger(args.author)
@@ -291,7 +297,8 @@ def run(args) -> int:
 
     record = execute(upload_id=args.upload, gate=gate, author=started_by["by"], via=started_by["via"],
                      ci_run=started_by.get("ci_run"),
-                     code={"git_commit": commit, "git_dirty": dirty, "image_id": image_id})
+                     code={"git_commit": commit, "git_dirty": dirty, "image_id": image_id},
+                     runner=runner, pipeline=pipeline, decision_layer=decision_layer)
     rr.validate(record)
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)

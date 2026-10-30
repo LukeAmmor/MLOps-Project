@@ -91,3 +91,40 @@ def diligent_data_agent(upload_id: str, concern_when=None):
 
     return [call("get_data_profile", upload_id=upload_id), call("get_quality_checks", upload_id=upload_id),
             decide, decide, decide]
+
+
+def diligent_training_agent(run_id: str, concern_when=None):
+    """A scripted training agent: reads the training results, then proceeds, or escalates with
+    one concern when concern_when(results) returns a message."""
+
+    def decide(messages):
+        results = tool_results(messages)
+        message = concern_when(results["get_training_results"]) if concern_when else None
+        if message and "raise_concern" not in results:
+            return call("raise_concern", run_id=run_id, message=message)
+        if message:
+            return call("submit_decision", run_id=run_id, decision="escalate", rationale="See the concern.")
+        return call("submit_decision", run_id=run_id, decision="proceed", rationale="Cross-validation looks sound.")
+
+    return [call("get_training_results", run_id=run_id), decide, decide]
+
+
+def diligent_qa_agent(run_id: str, concern_when=None, summary: str = "The new model is as good as the current one."):
+    """A scripted QA agent: reads both evidence tools in one message, stops if a check failed,
+    else raises one concern when concern_when(evaluation) returns a message, writes the
+    approval summary and requests approval (escalates when it raised a concern)."""
+
+    def decide(messages):
+        results = tool_results(messages)
+        if results["get_quality_checks"]["passed"] is False:
+            return call("submit_decision", run_id=run_id, decision="stop", rationale="A quality check failed.")
+        message = concern_when(results["get_evaluation"]) if concern_when else None
+        if message and "raise_concern" not in results:
+            return call("raise_concern", run_id=run_id, message=message)
+        if "write_approval_summary" not in results:
+            return call("write_approval_summary", run_id=run_id, summary=summary)
+        return call("submit_decision", run_id=run_id, decision="escalate" if message else "request_approval",
+                    rationale="Every check passed." + (" See the concern." if message else ""))
+
+    return [calls(("get_evaluation", {"run_id": run_id}), ("get_quality_checks", {"run_id": run_id})),
+            decide, decide, decide]

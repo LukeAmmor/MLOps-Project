@@ -7,15 +7,15 @@ agent works within:
   fail closed  an agent that did not decide (LLM error, call or time limit, plain answer,
                a runaway of calls) stops the run (decided_by "agent_guard"), reason recorded.
 
-An agent decides stop, escalate, or the stage's way forward ("proceed" at the data stage,
-"request_approval" at QA). The run record keeps its decision vocabulary for both pipelines
-(tools/run_record.py DECISIONS): escalate is recorded as the way forward, with
-details.agent_decision "escalate"; its concerns go to the record's concerns, which the human
-approver sees.
+An agent decides stop, escalate, or the stage's way forward ("proceed" at the data and
+training stages, "request_approval" at QA; training has no gate, so no floor). The run
+record keeps its decision vocabulary for both pipelines (tools/run_record.py DECISIONS):
+escalate is recorded as the way forward, with details.agent_decision "escalate"; its
+concerns go to the record's concerns, which the human approver sees.
 
 Returns what the decision layer hands the shared stage (pipeline_classic/steps.py run):
 the decision fields, plus "concerns", "llm" (run record usage fields) and "agent" (the
-review, kept in the stage outputs).
+review, kept in the stage outputs, with the approval summary the QA agent wrote, if any).
 """
 GUARD = "agent_guard"
 FLOOR = "quality_gate"
@@ -25,6 +25,13 @@ def concerns(review: dict) -> list[dict]:
     """The concerns the agent raised, in order, with the time of each call."""
     return [{"concern": c["arguments"]["message"].strip(), "at": c["at"]} for c in review["tool_calls"]
             if c["ok"] and c["tool"] == "raise_concern"]
+
+
+def approval_summary(review: dict) -> str | None:
+    """The approval summary the agent wrote (the last one, if it wrote several), or None."""
+    written = [c["arguments"]["summary"].strip() for c in review["tool_calls"]
+               if c["ok"] and c["tool"] == "write_approval_summary"]
+    return written[-1] if written else None
 
 
 def stage_decision(*, agent: str, review: dict, forward: str, gate_result: dict | None, record: dict) -> dict:
@@ -59,6 +66,7 @@ def stage_decision(*, agent: str, review: dict, forward: str, gate_result: dict 
         "llm": review["usage"],
         "agent": record | {"status": review["status"], "error": review["error"], "decision": agent_decision,
                            "rationale": rationale, "concerns": [c["concern"] for c in raised],
+                           "approval_summary": approval_summary(review),
                            "tool_calls": review["tool_calls"], "llm_calls": review["llm_calls"],
                            "transcript": review["transcript"]},
     }
