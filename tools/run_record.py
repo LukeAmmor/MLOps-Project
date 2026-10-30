@@ -343,8 +343,9 @@ def validate_approval(approval: dict) -> dict:
 
 # --- recorder entry point (runs in the recorder container) --------------------------------
 
-def write(kind: str, document: dict) -> dict:
-    """Validate and store a run record or approval record with the recorder's identity."""
+def write(kind: str, document: dict, s3=None) -> dict:
+    """Validate and store a run record or approval record, with the recorder's identity
+    (or `s3`: the approval interface stores approval records with its own)."""
     from tools.storage import put_json, s3_client  # boto3: only inside the recorder container
 
     if kind == "record":
@@ -355,7 +356,7 @@ def write(kind: str, document: dict) -> dict:
         raise RunRecordError(f"unknown document kind {kind!r}")
     # Write-once: the server refuses to replace an existing record (If-None-Match), even
     # though the write-only recorder cannot see whether one exists.
-    stored = put_json(s3_client(), BUCKET, key, document, {"run-id": document["run_id"]}, new=True)
+    stored = put_json(s3 or s3_client(), BUCKET, key, document, {"run-id": document["run_id"]}, new=True)
     return {"bucket": BUCKET, "key": key, "sha256": stored["sha256"]}
 
 
