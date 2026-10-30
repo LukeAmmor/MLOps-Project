@@ -94,3 +94,14 @@ def test_every_job_and_step_has_a_time_limit(path):
                 assert "timeout-minutes" not in step, step["id"]
             else:
                 assert 0 < step["timeout-minutes"] < job["timeout-minutes"], step.get("name", step.get("uses"))
+
+
+def test_the_pipeline_workflow_runs_either_pipeline():
+    workflow = load(ROOT / ".github" / "workflows" / "pipeline.yml")
+    choice = workflow["on"]["workflow_dispatch"]["inputs"]["pipeline"]
+    assert choice["type"] == "choice" and choice["options"] == ["classic", "agentic"] and choice["default"] == "classic"
+    [run] = [step for step in steps(workflow) if step.get("id") == "pipeline"]
+    assert run["env"]["PIPELINE"] == "${{ inputs.pipeline }}"
+    for orchestrator in ("pipeline_classic.run", "pipeline_agentic.run"):
+        assert f"orchestrator={orchestrator}" in run["run"]
+    assert 'python3 -m "$orchestrator"' in run["run"]

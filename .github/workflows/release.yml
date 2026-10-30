@@ -1,6 +1,7 @@
 # Release to Kubernetes, started by hand after the owner has approved a run, or a
 # manual rollback. Release refuses anything without a recorded human approval
-# (tools/release.py). The orchestrator posts every outcome on Discord and writes it to
+# (tools/release.py). The canary is decided by the decision layer of the pipeline that
+# produced the run: the fixed rule for a classic run, the release agent for an agentic one. The orchestrator posts every outcome on Discord and writes it to
 # the job summary: promoted, rolled back by the checks, rolled back by an operator,
 # unchanged, refused, failed. This workflow posts only when the job fails or is
 # cancelled before the orchestrator could.

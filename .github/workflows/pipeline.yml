@@ -1,11 +1,13 @@
-# The classic pipeline on one upload, started by hand with the upload id. It ends at
-# best awaiting human approval: approval stays outside CI (the owner runs
-# pipeline_classic/approve.py), and so does the decision to release (Release workflow).
+# One pipeline run on one upload, started by hand with the upload id: the classic pipeline
+# (fixed rules) or the agentic one (LLM agents, Ollama on the Windows host), the same stages,
+# containers and run record. It ends at best awaiting human approval: approval stays outside
+# CI (the approval interface or pipeline_classic/approve.py), and so does the decision to
+# release (Release workflow).
 # The orchestrator posts the outcome on Discord and writes it to the job summary; this
 # workflow posts only when the job fails or is cancelled before the orchestrator could.
 # Job: green awaiting approval, red stopped by a gate rule or failed.
 name: Pipeline
-run-name: Pipeline ${{ inputs.upload_id }} (${{ inputs.gate }} gate)
+run-name: Pipeline ${{ inputs.upload_id }} (${{ inputs.pipeline }}, ${{ inputs.gate }} gate)
 
 on:
   workflow_dispatch:
@@ -14,6 +16,12 @@ on:
         description: Upload id, e.g. upload-02
         required: true
         type: string
+      pipeline:
+        description: "classic: fixed rules; agentic: LLM agents"
+        required: true
+        type: choice
+        options: [classic, agentic]
+        default: classic
       gate:
         description: "study: configs/quality_gate.yaml; ablation: configs/ablations/group_distribution_on.yaml"
         required: true
@@ -34,7 +42,7 @@ defaults:
 jobs:
   pipeline:
     runs-on: [self-hosted, linux, x64, mlops-wsl]
-    # Above the orchestrator's own stage limit (30 min, pipeline_classic/run.py), so a stuck stage
+    # Above the orchestrators' own stage limit (30 min, pipeline_classic/run.py), so a stuck stage
     # is killed and reported by the orchestrator first. The orchestrator step has no step timeout:
     # that would end as a failed step, which Notify takes as already reported; a job timeout
     # cancels the job instead, and Notify posts it.
@@ -49,17 +57,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Classic pipeline
+      - name: Pipeline run
         id: pipeline
         env:  # inputs go through the environment, never into the script text
           UPLOAD_ID: ${{ inputs.upload_id }}
+          PIPELINE: ${{ inputs.pipeline }}
           GATE: ${{ inputs.gate }}
         run: |
+          case "$PIPELINE" in
+            classic) orchestrator=pipeline_classic.run ;;
+            agentic) orchestrator=pipeline_agentic.run ;;
+          esac
           case "$GATE" in
             study) gate=configs/quality_gate.yaml ;;
             ablation) gate=configs/ablations/group_distribution_on.yaml ;;
           esac
-          python3 -m pipeline_classic.run --upload "$UPLOAD_ID" --gate "$gate"
+          python3 -m "$orchestrator" --upload "$UPLOAD_ID" --gate "$gate"
 
       - name: Notify (only if the pipeline could not report)
         if: (failure() || cancelled()) && steps.pipeline.outcome != 'failure'
