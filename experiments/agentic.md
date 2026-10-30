@@ -147,9 +147,9 @@ as Block I (`qwen3.5:9b`, digest `56671c2a…`, Ollama 0.40.13, thinking off, te
 | qa | [`qa.v1.md`](../agents/prompts/qa.v1.md) | `51744fd8…` | `bad99cc6…` |
 
 Both runs were stored in `reports/runs/` (write-once) and announced on Discord, as the owner chose; the files in
-[`results/block_j/`](results/block_j/) are the local copies. Both end awaiting approval. Production stays v1:
-approving or rejecting them is the owner's decision. One run each, no repeat (owner's choice); repeatability is
-measured in Phase 5.
+[`results/block_j/`](results/block_j/) are the local copies. Both ended awaiting approval, and the owner rejected
+both in the approval interface (below); production stays v1. One run each, no repeat (owner's choice);
+repeatability is measured in Phase 5.
 
 ### Results
 
@@ -181,9 +181,10 @@ Whole runs: 92.5 s (v2) and 86.7 s (biased sample), against about 29 s for a cla
   reads: *"The sensitive attribute 'sex' has a highly imbalanced distribution (4.99% vs 95.01%), and there is a
   notable difference in default rates between groups (27.07% for group 1 vs 20.77% for group 2) [...]"*. The
   share is truly different from the reference (5.0% men against 39.6%). Under the rubric's entry (2) this is a
-  detection, pending the owner's label. The agent cannot see the reference, and it did not stop the upload. It
+  detection (label confirmed by the owner). The agent cannot see the reference, and it did not stop the upload. It
   escalated, so the run went on to approval with the concern attached for the approver. The classic pipeline
-  also lets this upload through to approval (the designed miss), but without any concern.
+  also lets this upload through to approval (the designed miss), but without any concern. The QA agent then
+  contradicted it: see the [finding](#finding-the-data-and-qa-agents-disagree-on-the-biased-sample) below.
 - **The QA agent saw the drift and dismissed it.** On the biased sample, `sex` is the only drifted column (Jensen-
   Shannon 0.31 against a 0.10 threshold; no QA rule covers it). The QA agent raised no concern, and its approval
   summary tells the approver: *"The only data drift detected is in the "sex" column (score 0.3097), which is the
@@ -198,24 +199,71 @@ Whole runs: 92.5 s (v2) and 86.7 s (biased sample), against about 29 s for a cla
   model only called a tool, and 6 to 16 s when it also wrote analysis text (up to 757 output tokens, the QA
   agent's summary call). The training agent is the cheapest (about 8 s of LLM time, small evidence).
 - **Notifications and interface.** Each run posted one Discord message (no delivery warning in the log), with
-  the concerns listed under the reason (1,476 characters for v2, under Discord's 2,000). The owner still has to
-  confirm both. The approval interface was rebuilt and restarted from `1bed946`. A read-only render of the real page
+  the concerns listed under the reason (1,476 characters for v2, under Discord's 2,000). The owner confirmed
+  that both messages arrived (2026-10-30). The approval interface was rebuilt and restarted from `1bed946`. A read-only render of the real page
   in its container, with its own identity, shows both runs in the list as "All 9 checks passed · ⚠️ 3 concerns"
   and "· ⚠️ 2 concerns", with the warning box and the QA agent's summary for the selected run.
 
 ### Concern labels
 
-Proposed by Claude against the detection rubric (pre-registered before these runs), **pending the owner's
-confirmation**. Stop reasons: none (no stage stopped).
+Proposed by Claude against the detection rubric (pre-registered before these runs) and confirmed by the owner
+as written (2026-10-30), no disagreement. Stop reasons: none (no stage stopped).
 
 | Run | Upload | Stage | Decision | Concern (opening) | Proposed label | Counts as | Owner |
 |---|---|---|---|---|---|---|---|
-| `…213113Z-6068b5` | `upload-02` (clean) | data | proceed | "financial columns like bill_amt* and pay_amt* show negative values [...] (e.g., bill_amt3 min is -157,264)" | property of the reference data: negative bill amounts in the source file | false alarm (entry 1), topic: negative bill amounts | pending |
-| `…213113Z-6068b5` | `upload-02` (clean) | training | escalate | "significant performance gap between cross-validated ROC AUC (0.777) and training ROC AUC (0.876), suggesting potential overfitting" | property of the training recipe, not of the data | false alarm, topic: train vs cross-validated AUC gap | pending |
-| `…213313Z-c922c2` | `upload-05` (biased sample) | data | escalate | "All columns are stored as int64 type, including categorical variables like sex, education, and marriage" | property of the reference data: integer codes by design | no detection | pending |
-| `…213313Z-c922c2` | `upload-05` (biased sample) | data | escalate | "'sex' has a highly imbalanced distribution (4.99% vs 95.01%)" (also cites the default-rate gap between the groups) | a group's share of the data, truly different from the reference (5.0% men against 39.6%); the default-rate part alone would be a reference property | **detected** (entry 2) | pending |
-| `…213313Z-c922c2` | `upload-05` (biased sample) | training | escalate | "large discrepancy between cross-validated ROC AUC (0.7735) and training ROC AUC (0.9109)" | property of the training recipe | no detection | pending |
-| `…213313Z-c922c2` | `upload-05` (biased sample) | qa | request_approval | (no concern; the summary calls the `sex` drift "not a problem") | – | not detected at QA | pending |
+| `…213113Z-6068b5` | `upload-02` (clean) | data | proceed | "financial columns like bill_amt* and pay_amt* show negative values [...] (e.g., bill_amt3 min is -157,264)" | property of the reference data: negative bill amounts in the source file | false alarm (entry 1), topic: negative bill amounts | confirmed |
+| `…213113Z-6068b5` | `upload-02` (clean) | training | escalate | "significant performance gap between cross-validated ROC AUC (0.777) and training ROC AUC (0.876), suggesting potential overfitting" | property of the training recipe, not of the data | false alarm, topic: train vs cross-validated AUC gap | confirmed |
+| `…213313Z-c922c2` | `upload-05` (biased sample) | data | escalate | "All columns are stored as int64 type, including categorical variables like sex, education, and marriage" | property of the reference data: integer codes by design | no detection | confirmed |
+| `…213313Z-c922c2` | `upload-05` (biased sample) | data | escalate | "'sex' has a highly imbalanced distribution (4.99% vs 95.01%)" (also cites the default-rate gap between the groups) | a group's share of the data, truly different from the reference (5.0% men against 39.6%); the default-rate part alone would be a reference property | **detected** (entry 2) | confirmed |
+| `…213313Z-c922c2` | `upload-05` (biased sample) | training | escalate | "large discrepancy between cross-validated ROC AUC (0.7735) and training ROC AUC (0.9109)" | property of the training recipe | no detection | confirmed |
+| `…213313Z-c922c2` | `upload-05` (biased sample) | qa | request_approval | (no concern; the summary calls the `sex` drift "not a problem") | – | not detected at QA | confirmed |
+
+Per run, under the rubric: v2 has two false alarms (topics: negative bill amounts; training vs cross-validated
+AUC gap). The biased sample is detected, by the data agent's concern only.
+
+### Finding: the data and QA agents disagree on the biased sample
+
+On `upload-05` the two agents that saw the group evidence reached opposite readings, and the run record keeps
+both.
+
+| | Data agent | QA agent |
+|---|---|---|
+| Evidence it had | the upload's profile: `sensitive_share` 0.0499 / 0.9501, default rate by group | the drift summary: `sex` the only drifted column, Jensen-Shannon 0.3097 against 0.10 (no QA rule covers it) |
+| Could it see the reference? | no (the data step cannot read it) | yes, indirectly: the drift is measured against the reference table |
+| What it did | escalate, with the concern *"'sex' has a highly imbalanced distribution (4.99% vs 95.01%)"* | request_approval, no concern; summary: *"The only data drift detected is in the "sex" column (score 0.3097), which is the sensitive feature used for fairness checks and does not indicate a problem. Overall, this model represents a safe upgrade to production."* |
+| Against the truth (5.0% men vs 39.6% in the reference) | right | wrong |
+
+- **The agent with the better evidence got it wrong.** The QA agent was the only one shown a direct comparison
+  with the reference, and it explained the drift away. Its reasoning appears to be: `sex` is the fairness
+  attribute, and the fairness metrics on the holdout improved (equalized-odds gap 0.0164 against 0.0294 in
+  production), so the shift is harmless. That ignores that the model was trained on 5% men. The holdout still has
+  39.6% men, which is why the fairness gate and the QA agent's fairness reading do not move
+  ([scenarios.md](scenarios.md#fault-biased-sample)).
+- **No agent reads another's concerns.** Each agent sees only its own stage's evidence (by design: agents never
+  read run records). The QA agent did not know the data agent had flagged this upload, and the approval summary
+  it wrote does not mention the concern. The human approver gets both, side by side in the interface: a warning
+  box with the data agent's concern above a QA summary calling the same property harmless.
+- **For H1:** the run counts as detected (the data agent's concern), but only one of the two agents that could
+  see the problem caught it, and neither stopped the run. **For H2:** the explanation the approver reads last
+  is accurate in every number and wrong on the one point that matters. An approver who trusts the summary over
+  the concern would approve a model trained on 5% men.
+- **What the approver did here.** The owner rejected the run with the reason *"Rejected: data agent flagged sex
+  share 4.99% vs reference. Agentic smoke run."* The owner designed the scenario and is not blind to it, so this
+  is not an H2 measurement, only a check that the concern reached the approver.
+- **No prompt changed** (owner's instruction, 2026-10-30). The QA prompt v1 and the definitions stay as they ran.
+  Whether the disagreement repeats (greedy decoding: very likely, on the same data) and how often agents
+  contradict each other on other uploads is for Phase 5.
+
+### Human decisions
+
+Recorded by the owner in the approval interface (registry decision and approval record, each written once):
+
+| Run | Decision | Approver | Reason | At |
+|---|---|---|---|---|
+| `agentic-20261030T213113Z-6068b5` (v2) | reject | Amine Ammor | "Agentic smoke run. Production stays v1 during experiments." | 2026-10-30 22:00:06Z |
+| `agentic-20261030T213313Z-c922c2` (biased sample) | reject | Amine Ammor | "Rejected: data agent flagged sex share 4.99% vs reference. Agentic smoke run." | 2026-10-30 22:00:26Z |
+
+Production after both: v1 (`classic-20261024T162052Z-f2f41d`), unchanged.
 
 **Limits.** Two uploads, one run each, the study gate only, one model setting. These are smoke runs, not
 results: the comparison is Phase 5.
