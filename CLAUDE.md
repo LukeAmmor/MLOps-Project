@@ -92,7 +92,7 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
 - Phase 2 Block D (shared tools, classic pipeline, run records, baseline runs): done. Results in experiments/scenarios.md
 - Phase 2 Block E (extended tool-calling evaluation): done. Results in experiments/toolcall_eval.md. Pilot documented there and excluded from results. Agent setting accepted by the owner (2026-10-26): thinking off, greedy (temperature 0), 144/144 steps correct and fully repeatable. Result CSVs stay out of git; raw JSON lines are committed.
 - Phase 3 Block F (serving and release on Kubernetes): done. Results in experiments/deployments.md.
-- Phase 3 Block G (CI/CD and notifications): done. Results in experiments/ci.md (11 workflow runs plus 2 Tests runs; the owner confirmed the Discord messages of runs 1 to 9). v1 serves on localhost:8080 (namespace credit-serving, revision 7, image built at cfe08c7).
+- Phase 3 Block G (CI/CD and notifications): done. Results in experiments/ci.md (11 workflow runs plus 2 Tests runs; the owner confirmed all 11 Discord messages). v1 serves on localhost:8080 (namespace credit-serving, revision 7, image built at cfe08c7).
 - Phase 3 Block H (approval interface): next
 
 ## Current task: Phase 3, completing the classic pipeline

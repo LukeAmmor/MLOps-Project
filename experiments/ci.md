@@ -48,10 +48,10 @@ $ curl -s localhost:8080/predict -H 'content-type: application/json' -d @serving
 - **Each outcome maps to one job colour and one exit code.** Green: awaiting approval, promoted,
   unchanged, manual rollback. Red: stopped by a gate rule (2), rolled back by the checks (2), refused (3),
   failed or invalid input (1). The ablation gate is reachable from the workflow (run 3).
-- **One Discord message per run.** The owner confirmed that all 9 messages of runs 1 to 9 arrived once and
-  read correctly (awaiting approval with the QA rules and the approve command, the two data stops with
-  their rules, run 4's error, promotions, the automatic rollback with its failed check, the refusal and
-  the manual rollback). On every red run, the workflow's own Notify step was skipped because the
+- **One Discord message per run.** The owner confirmed that all 11 messages arrived once and read
+  correctly (awaiting approval with the QA rules and the approve command, the two data stops with their
+  rules, run 4's error, promotions, the automatic rollback with its failed check, the refusal, the manual
+  rollback, and run 11's unchanged). On every red run, the workflow's own Notify step was skipped because the
   orchestrator had already reported (runner log: `Skipping step due to condition evaluation`).
 - **Automatic rollback works under CI as on the host.** Run 7's broken canary was caught by the ready check
   4.3 s after it was applied and scaled to 0; stable v1 kept serving.
