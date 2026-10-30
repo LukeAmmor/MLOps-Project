@@ -1,10 +1,11 @@
 """Decision layer of the classic pipeline: fixed rules, one function per decision point.
 
-This is the only part that differs from the agentic pipeline. The steps call the
-same tools in both (pipeline_classic/steps.py here); where this module applies a
-fixed rule, the agentic pipeline asks an LLM agent. Each function returns
-{"decision", "reason", "details"}, recorded as is in the run record (the
-release decision: in the deployment report).
+This is the only part that differs from the agentic pipeline. Both run the same
+stages (pipeline_classic/steps.py), which hand each decision point to a decision
+layer: this module here, pipeline_agentic/layer.py (LLM agents) there, with the same
+functions and arguments. Each function returns {"decision", "reason", "details"},
+recorded as is in the run record (the release decision: in the deployment report).
+`evidence` is what the stage shows an agent at that point; the fixed rules ignore it.
 
 The rules only follow the quality gate: a stage stops exactly when an enabled
 gate rule fails. Evidence the gate does not cover (data profile, drift report,
@@ -32,7 +33,7 @@ def _stop(stage: str, gate_result: dict) -> dict:
             "details": {"failed_rules": [r["rule"] for r in failed], "rule_counts": _summary(gate_result)}}
 
 
-def after_data_gate(gate_result: dict) -> dict:
+def after_data_gate(gate_result: dict, evidence: dict | None = None) -> dict:
     """Data step, on the raw upload: clean and continue only if the data gate passed."""
     if not gate_result["passed"]:
         return _stop("data", gate_result)
@@ -40,14 +41,14 @@ def after_data_gate(gate_result: dict) -> dict:
             "details": {"failed_rules": [], "rule_counts": _summary(gate_result)}}
 
 
-def after_training(metrics: dict) -> dict:
+def after_training(metrics: dict, evidence: dict | None = None) -> dict:
     """Training step: the classic pipeline judges a model only at QA, on the holdout."""
     return {"decision": "proceed",
             "reason": f"model trained (cross-validated ROC AUC {metrics['cv_roc_auc_mean']:.4f}); evaluate at QA",
             "details": {}}
 
 
-def after_qa_gate(gate_result: dict) -> dict:
+def after_qa_gate(gate_result: dict, evidence: dict | None = None) -> dict:
     """QA step: ask for human approval only if the QA gate passed. Never promote."""
     if not gate_result["passed"]:
         return _stop("qa", gate_result)

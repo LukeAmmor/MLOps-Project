@@ -3,9 +3,15 @@
     python -m pipeline_classic.steps <stage> < inputs.json     (one JSON result on stdout)
 
 Each stage runs in the container of its step, with only that step's credentials
-(infra/docker-compose.yml): it calls the shared tools, applies the fixed rules of
-pipeline_classic/rules.py where there is a decision to make, and prints one JSON
-result. Logs go to stderr. pipeline_classic/run.py chains the stages.
+(infra/docker-compose.yml): it calls the shared tools, hands each decision to the
+decision layer, and prints one JSON result. Logs go to stderr. pipeline_classic/run.py
+chains the stages.
+
+The stages are shared by both pipelines; only the decision layer differs: the fixed
+rules of pipeline_classic/rules.py here, the LLM agents of pipeline_agentic/layer.py in
+the agentic pipeline (python -m pipeline_agentic.steps, same stages). A layer has the
+same functions as rules.py; what it returns besides the decision fields ("concerns",
+"llm", "agent") goes to the stage result's concerns, LLM usage and outputs.agent.
 
     stage                 step      reads                              writes
     data                  data      raw upload                         processed-data/clean/<upload>/
@@ -24,8 +30,9 @@ The release stages run outside a pipeline run, after a human approval, driven by
 pipeline_classic/release.py; their record is the deployment report (tools/release.py).
 
 Result: {"outputs", "decision" (or None), "gate" (gate result or None),
-"artifacts" (reports written), "step_runtime_s", "cpu_s"}. step_runtime_s and
-cpu_s count the whole process, imports included (user + system CPU of all threads).
+"artifacts" (reports written), "step_runtime_s", "cpu_s"}, plus "concerns" and "llm"
+when the decision layer returns them. step_runtime_s and cpu_s count the whole process,
+imports included (user + system CPU of all threads).
 """
 import time
 
@@ -89,13 +96,13 @@ def load_gate_ref(ref: dict) -> dict:
 
 # --- stages ---------------------------------------------------------------------------------
 
-def stage_data(inp: dict) -> dict:
+def stage_data(inp: dict, layer) -> dict:
     gate = load_gate_ref(inp["gate"])
     s3 = s3_client()
     df, upload = load_upload(s3, inp["upload_id"])
     gate_result = evaluate_data(df, gate)
-    decision = rules.after_data_gate(gate_result)
     outputs = {"upload": upload, "profile": profile(df)}
+    decision = layer.after_data_gate(gate_result, {"upload_id": inp["upload_id"], "profile": outputs["profile"]})
     if decision["decision"] == "proceed":
         cleaned, report = clean(df)
         outputs["cleaning"] = report
@@ -103,7 +110,7 @@ def stage_data(inp: dict) -> dict:
     return {"outputs": outputs, "decision": decision, "gate": gate_result}
 
 
-def stage_training(inp: dict) -> dict:
+def stage_training(inp: dict, layer) -> dict:
     from tools.training import (
         MODEL_FORMAT,
         dump_model,
@@ -137,10 +144,11 @@ def stage_training(inp: dict) -> dict:
                                metrics=metrics, tags=tags)
     return {"outputs": {"mlflow": mlflow_run, "model_sha256": tags["model_sha256"], "metrics": metrics,
                         "params": params, "train_prediction_fingerprint": fingerprint},
-            "decision": rules.after_training(metrics)}
+            "decision": layer.after_training(metrics, {"run_id": inp["run_id"], "metrics": metrics,
+                                                       "params": params})}
 
 
-def stage_register(inp: dict) -> dict:
+def stage_register(inp: dict, layer) -> dict:
     from tools.registry import RegistryError, download_mlflow_artifact, fetch_mlflow_run, register_candidate
     from tools.training import load_model
 
@@ -172,7 +180,7 @@ def stage_register(inp: dict) -> dict:
     return {"outputs": {"candidate": refs["model"], "metadata": refs["metadata"]}}
 
 
-def stage_qa(inp: dict) -> dict:
+def stage_qa(inp: dict, layer) -> dict:
     from tools.evaluation import (
         compare,
         drift_report,
@@ -222,10 +230,11 @@ def stage_qa(inp: dict) -> dict:
     reports = store_reports(s3, run_id, evaluation=evaluation, gate_result=gate_result,
                             data_drift_html=drift_html, target_drift_html=target_html)
     return {"outputs": {"evaluation": evaluation, "reports": reports},
-            "decision": rules.after_qa_gate(gate_result), "gate": gate_result, "artifacts": reports}
+            "decision": layer.after_qa_gate(gate_result, {"run_id": run_id, "evaluation": evaluation}),
+            "gate": gate_result, "artifacts": reports}
 
 
-def stage_record_gate_decision(inp: dict) -> dict:
+def stage_record_gate_decision(inp: dict, layer) -> dict:
     from tools.registry import record_gate_decision
 
     s3 = s3_client()
@@ -249,7 +258,7 @@ def stage_record_gate_decision(inp: dict) -> dict:
     return {"outputs": {"gate_decision": ref, "holdout": holdout}}
 
 
-def stage_approve(inp: dict) -> dict:
+def stage_approve(inp: dict, layer) -> dict:
     from tools.registry import record_approval
 
     return {"outputs": record_approval(s3_client(), inp["run_id"], decision=inp["decision"],
@@ -263,8 +272,8 @@ def _requested(inp: dict) -> dict:
     return dict(inp["requested"])
 
 
-def _decide_release(checks: list[dict]) -> dict:
-    return {"decided_by": rules.DECIDED_BY} | rules.after_canary_checks(checks)
+def _release_decider(layer):
+    return lambda checks: {"decided_by": layer.DECIDED_BY} | layer.after_canary_checks(checks)
 
 
 def _stored_report(s3, report: dict) -> dict:
@@ -274,7 +283,7 @@ def _stored_report(s3, report: dict) -> dict:
     return {"outputs": {"report": report, "report_ref": ref}, "artifacts": [ref | {"kind": "deployment_report"}]}
 
 
-def stage_release_prepare(inp: dict) -> dict:
+def stage_release_prepare(inp: dict, layer) -> dict:
     """Check the approval and the model file; hand the verified file to the host-side
     image build. A refusal is reported here, before anything is built."""
     from tools import release
@@ -289,17 +298,17 @@ def stage_release_prepare(inp: dict) -> dict:
     return {"outputs": {"target": target, "model_b64": release.model_b64(model_bytes)}}
 
 
-def stage_release_deploy(inp: dict) -> dict:
+def stage_release_deploy(inp: dict, layer) -> dict:
     from tools import release
 
     s3 = s3_client()
     report = release.deploy(s3, release.KubectlCluster(), deployment_id=inp["deployment_id"],
                             run_id=inp["target_run_id"], image=inp["image"], requested=_requested(inp),
-                            decide=_decide_release, host_phases=inp.get("host_phases", []))
+                            decide=_release_decider(layer), host_phases=inp.get("host_phases", []))
     return _stored_report(s3, report)
 
 
-def stage_release_rollback(inp: dict) -> dict:
+def stage_release_rollback(inp: dict, layer) -> dict:
     from tools import release
 
     s3 = s3_client()
@@ -308,7 +317,7 @@ def stage_release_rollback(inp: dict) -> dict:
     return _stored_report(s3, report)
 
 
-def stage_release_failed(inp: dict) -> dict:
+def stage_release_failed(inp: dict, layer) -> dict:
     """The host could not build or push the image: record the failed release."""
     from tools import release
 
@@ -317,7 +326,7 @@ def stage_release_failed(inp: dict) -> dict:
         reason=inp["reason"], target=inp.get("target"), phases=inp.get("host_phases", [])))
 
 
-def stage_release_status(inp: dict) -> dict:
+def stage_release_status(inp: dict, layer) -> dict:
     from tools import release
 
     return {"outputs": release.status(release.KubectlCluster())}
@@ -338,21 +347,26 @@ STAGES = {
 }
 
 
-def run(stage: str, inputs: dict) -> dict:
+def run(stage: str, inputs: dict, layer=rules) -> dict:
     if stage not in RELEASE_STAGES:  # release stages check their own ids (tools/release.py)
         check_run_id(inputs["run_id"])
-    result = {"decision": None, "gate": None, "artifacts": []} | STAGES[stage](inputs)
+    result = {"decision": None, "gate": None, "artifacts": []} | STAGES[stage](inputs, layer)
     if result["decision"]:
-        result["decision"] = {"decided_by": rules.DECIDED_BY} | result["decision"]
+        decision = dict(result["decision"])
+        result |= {key: decision.pop(key) for key in ("concerns", "llm") if key in decision}
+        if "agent" in decision:
+            result["outputs"]["agent"] = decision.pop("agent")
+        result["decision"] = {"decided_by": layer.DECIDED_BY} | decision
     usage = resource.getrusage(resource.RUSAGE_SELF)
     result["cpu_s"] = round(usage.ru_utime + usage.ru_stime, 3)
     result["step_runtime_s"] = round(time.monotonic() - _STARTED, 3)
     return result
 
 
-def main() -> int:
-    if len(sys.argv) != 2 or sys.argv[1] not in STAGES:
-        print(f"usage: python -m pipeline_classic.steps {{{'|'.join(STAGES)}}} < inputs.json", file=sys.stderr)
+def main(layer=rules, stages=tuple(STAGES), command="pipeline_classic.steps") -> int:
+    """Entry point of a step container; pipeline_agentic/steps.py calls it with its layer."""
+    if len(sys.argv) != 2 or sys.argv[1] not in stages:
+        print(f"usage: python -m {command} {{{'|'.join(stages)}}} < inputs.json", file=sys.stderr)
         return 2
     stage = sys.argv[1]
     step = os.environ.get("PIPELINE_STEP")
@@ -362,7 +376,7 @@ def main() -> int:
     inputs = json.load(sys.stdin)
     # stdout carries only the result: anything a library prints goes to stderr.
     with contextlib.redirect_stdout(sys.stderr):
-        result = run(stage, inputs)
+        result = run(stage, inputs, layer)
     print(json.dumps(result, allow_nan=False))
     return 0
 

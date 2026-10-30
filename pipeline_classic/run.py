@@ -163,8 +163,9 @@ def run_container(cmd: list[str], document: dict, label: str, timeout: float = S
     return {"status": "failed", "result": None, "error": error, "started_at": started, "ended_at": ended}
 
 
-def run_stage(stage: str, step: str, inputs: dict) -> dict:
-    cmd = COMPOSE + ["run", "--rm", "--no-deps", "-T", step, "python", "-m", "pipeline_classic.steps", stage]
+def run_stage(stage: str, step: str, inputs: dict, module: str = "pipeline_classic.steps") -> dict:
+    """One stage in its step container; the agentic pipeline passes module="pipeline_agentic.steps"."""
+    cmd = COMPOSE + ["run", "--rm", "--no-deps", "-T", step, "python", "-m", module, stage]
     return run_container(cmd, inputs, stage)
 
 
@@ -177,26 +178,44 @@ def store_with_recorder(kind: str, document: dict) -> dict:
     return res["result"]
 
 
+def start_record(*, pipeline: str, decision_layer: dict, upload_id: str, gate: dict, author: str, via: str,
+                 code: dict, ci_run: str | None = None) -> dict:
+    """A new run record for one upload; the dataset is filled in by the data stage."""
+    return rr.start(run_id=rr.new_run_id(pipeline), pipeline=pipeline, decision_layer=decision_layer,
+                    trigger={"by": author, "via": via} | ({"ci_run": ci_run} if ci_run else {}), code=code, gate=gate,
+                    dataset={"id": upload_id, "bucket": None, "key": None, "version_id": None, "sha256": None})
+
+
+def record_stage(record: dict, name: str, step: str, res: dict) -> tuple[bool, dict]:
+    """Add what one stage container returned (run_container) to the run record: the stage,
+    its decision and its concerns; for the data stage also the upload as received and the
+    data gate result. Returns (completed, result)."""
+    result = res["result"] or {}
+    rr.add_stage(record, stage=name, step=step, status=res["status"], started_at=res["started_at"],
+                 ended_at=res["ended_at"], outputs=result.get("outputs"), error=res["error"],
+                 cpu_s=result.get("cpu_s"), step_runtime_s=result.get("step_runtime_s"), llm=result.get("llm"))
+    if result.get("decision"):
+        rr.add_decision(record, stage=name, at=res["ended_at"], **result["decision"])
+    for concern in result.get("concerns", []):
+        rr.add_concern(record, stage=name, **concern)
+    if name == "data":
+        upload = (result.get("outputs") or {}).get("upload")
+        if upload:
+            record["dataset"] |= {k: upload[k] for k in ("bucket", "key", "version_id", "sha256")}
+        record["gate"]["results"]["data"] = result.get("gate")
+    return res["status"] == "completed", result
+
+
 def execute(*, upload_id: str, gate: dict, author: str, via: str, code: dict, runner=run_stage,
             ci_run: str | None = None) -> dict:
     """Run every stage for one upload and return the finished (unvalidated) run record.
     `runner(stage, step, inputs)` runs one stage; tests pass a fake."""
-    run_id = rr.new_run_id(PIPELINE)
-    record = rr.start(run_id=run_id, pipeline=PIPELINE, decision_layer=DECISION_LAYER,
-                      trigger={"by": author, "via": via} | ({"ci_run": ci_run} if ci_run else {}), code=code, gate=gate,
-                      dataset={"id": upload_id, "bucket": None, "key": None, "version_id": None, "sha256": None})
+    record = start_record(pipeline=PIPELINE, decision_layer=DECISION_LAYER, upload_id=upload_id, gate=gate,
+                          author=author, via=via, code=code, ci_run=ci_run)
+    run_id = record["run_id"]
 
     def stage(name: str, step: str, inputs: dict) -> tuple[bool, dict]:
-        res = runner(name, step, {"run_id": run_id} | inputs)
-        result = res["result"] or {}
-        rr.add_stage(record, stage=name, step=step, status=res["status"], started_at=res["started_at"],
-                     ended_at=res["ended_at"], outputs=result.get("outputs"), error=res["error"],
-                     cpu_s=result.get("cpu_s"), step_runtime_s=result.get("step_runtime_s"), llm=result.get("llm"))
-        if result.get("decision"):
-            rr.add_decision(record, stage=name, at=res["ended_at"], **result["decision"])
-        for concern in result.get("concerns", []):
-            rr.add_concern(record, stage=name, **concern)
-        return res["status"] == "completed", result
+        return record_stage(record, name, step, runner(name, step, {"run_id": run_id} | inputs))
 
     def failed(name: str) -> dict:
         last_line = record["stages"][-1]["error"].splitlines()[-1]
@@ -206,10 +225,6 @@ def execute(*, upload_id: str, gate: dict, author: str, via: str, code: dict, ru
         return rr.finish(record, "stopped", stage=name, reason=record["decisions"][-1]["reason"])
 
     ok, data = stage("data", "data", {"upload_id": upload_id, "gate": gate})
-    upload = data.get("outputs", {}).get("upload")
-    if upload:
-        record["dataset"] |= {k: upload[k] for k in ("bucket", "key", "version_id", "sha256")}
-    record["gate"]["results"]["data"] = data.get("gate")
     if not ok:
         return failed("data")
     if data["decision"]["decision"] == "stop":
@@ -217,7 +232,7 @@ def execute(*, upload_id: str, gate: dict, author: str, via: str, code: dict, ru
 
     ok, training = stage("training", "training", {
         "pipeline": PIPELINE, "author": author, "dataset_id": upload_id,
-        "upload_sha256": upload["sha256"], "processed": data["outputs"]["processed"]})
+        "upload_sha256": record["dataset"]["sha256"], "processed": data["outputs"]["processed"]})
     if not ok:
         return failed("training")
     if training["decision"]["decision"] == "stop":

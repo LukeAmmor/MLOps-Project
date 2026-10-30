@@ -431,7 +431,7 @@ def test_a_failed_image_build_keeps_the_request_as_asked(monkeypatch):
     monkeypatch.setattr(steps, "s3_client", MemoryS3)
     requested = {"by": "tester", "via": "manual", "target": "production"}
     out = steps.STAGES["release_failed"]({"deployment_id": DEPLOYMENT, "requested": requested,
-                                          "reason": "image build or push failed: no space left"})["outputs"]
+                                          "reason": "image build or push failed: no space left"}, rules)["outputs"]
     assert out["report"]["requested"] == requested
     assert out["report"]["outcome"] == {"status": "failed", "reason": "image build or push failed: no space left"}
 
@@ -466,7 +466,7 @@ def test_host_deploy_stops_at_a_refusal_without_building(monkeypatch, tmp_path):
 
     def release_stage(stage, inputs, timeout=900):
         stages.append(stage)
-        return steps.STAGES[stage](inputs)["outputs"]
+        return steps.STAGES[stage](inputs, rules)["outputs"]
 
     def must_not_build(*args, **kwargs):
         raise AssertionError("a refused release must not build an image")
