@@ -1,10 +1,11 @@
-# Phase 5 protocol (draft)
+# Phase 5 protocol
 
-**Status: draft, written by Claude on 2026-11-04 while the owner was away; pending the owner's review.**
-Nothing in it has been run. Every design choice Claude made is listed with its reason in
-[Choices to review](#choices-to-review). After the owner's review, the accepted protocol is committed
-before the first Phase 5 run, which makes it the pre-registration; later changes get a dated entry with the
-reason and apply only to later runs (as for the [detection rubric](agentic.md#detection-rubric-pre-registered)).
+**Status: accepted by the owner on 2026-11-04, with one change (the batch is started through CI, one
+Experiment workflow run per session: [Procedure](#procedure)).** Written by Claude on 2026-11-04 while the owner
+was away; every design choice is listed with its reason in [Choices](#choices). Nothing in it has been run.
+The open items are in [Before Phase 5](#before-phase-5); the version committed with them done, before the first
+Phase 5 run, is the pre-registration. Later changes get a dated entry with the reason and apply only to later
+runs (as for the [detection rubric](agentic.md#detection-rubric-pre-registered)).
 
 This file maps upload ids to fault scenarios. Like every `experiments/*.md` file it is kept out of the
 pipeline image (`.dockerignore`), so no step and no agent can read it.
@@ -99,23 +100,38 @@ secondary configuration, never the main one).
 
 ## Procedure
 
-- **Batch driver** (to be written, `experiments/phase5_batch.py`, standard library only, runs on the host). It
-  calls the same orchestrators the CI workflows call (`python3 -m pipeline_classic.run` or
-  `pipeline_agentic.run` with `--upload`, `--gate`, `--no-notify`, `--out`, and
+- **Experiment workflow** (owner's change, 2026-11-04; to be written, `.github/workflows/experiment.yml`). Each
+  session is one run of an "Experiment" workflow, `workflow_dispatch` only, started by the owner on GitHub like
+  Pipeline and Release. Its inputs name the part (main pipeline runs, main releases, thinking-on pilot,
+  thinking-on runs) and the repeats. One job on the self-hosted runner: the project's `.env` read in place,
+  a checkout with full history and tags (so the driver can check that the commit descends from
+  `agents-frozen-v1`), then the batch driver below. Job `timeout-minutes` 180 (a session takes about 1.5 hours
+  with margin); the driver step has no step timeout, as the orchestrator steps of Block G (every run keeps its
+  orchestrator's own stage limits). Every record carries `trigger.via: ci` and the link to the Experiment run.
+  While a session runs the runner is busy: other workflows (Tests on a push) wait in its queue, so nothing is
+  pushed during a session.
+- **Batch driver** (to be written, `experiments/phase5_batch.py`, standard library only, runs on the host,
+  started by the Experiment workflow). It calls the same orchestrators the CI workflows call
+  (`python3 -m pipeline_classic.run` or `pipeline_agentic.run` with `--upload`, `--gate`, `--no-notify`, `--out`, and
   `python3 -m pipeline_classic.release deploy --run … --fault … --out …`) one at a time. Before starting it
   refuses a dirty tree, agent hashes other than the frozen ones, another Ollama version or model digest, or
   another production model. It writes a manifest (JSON lines): session, repeat, position, cell, run or
   deployment id, exit code, host wall time, start and end.
-- **Sessions.** The owner starts each session; nothing else runs on the GPU or in Docker meanwhile (the
-  `iris-*` containers of the other project stay as they are). Pipeline runs first, then releases. A session
-  ends after a complete repeat.
+- **Sessions.** The owner starts each session (one Experiment run); nothing else runs on the GPU or in Docker
+  meanwhile (the `iris-*` containers of the other project stay as they are). Pipeline runs first, then
+  releases. A session ends after a complete repeat.
 - **Warm-up.** Before a session's first agentic run the driver sends one short chat to Ollama with the
   agents' `num_ctx` (not recorded as a run), so the first agentic run does not carry the cold load (up to
   80 s) that the classic one never pays. Model loads still happen (Ollama unloads after a few idle minutes)
   and stay visible in `llm_calls[].load_s`; time is reported with and without load time.
-- **Storage and notifications.** Runs are stored in `reports/runs/` (write-once), as every run is; local
-  copies go to `experiments/results/phase5/<session>/`. No Discord message per run (`--no-notify`; the
-  notification path was checked in Blocks G to K); the driver prints one summary at the end.
+- **Storage and notifications.** Runs are stored in `reports/runs/` (write-once), as every run is. Local
+  copies and the manifest go to `~/MLOps-Project/experiments/results/phase5/<session>/`, outside the runner's
+  workspace (the next checkout cleans it), and are committed with the results. No Discord message per run
+  (`--no-notify`; the notification path was checked in Blocks G to K): the driver posts **one Discord summary
+  at the end of the session** (runs per part and outcome, failures and reruns, duration, where the manifest
+  is) and writes it to the job summary. As in Block G, the workflow's Notify step posts only when the job fails
+  or is cancelled before the driver could. A session cut short is logged as a deviation; its incomplete repeat
+  is run again in full in a later session, and both are reported.
 - **Approvals.** Phase 5 runs that reach approval stay undecided: approvals are the owner's only, and an
   approved Phase 5 run must never become production during the study. About 50 runs will wait in the
   interface; what to do with them afterwards is the owner's decision.
@@ -147,16 +163,18 @@ secondary configuration, never the main one).
 
 ### H2: explanations
 
-- **Release summaries and concerns: factual accuracy** (rubric entry of 2026-11-04). Every factual statement
-  is checked against the deployment report; each wrong one is an error. Reported per text: statements
-  checked, errors, error rate. A statement is one checkable claim about a value, a state or an event, read in
-  its plainest meaning in context; interpretations that assert no checkable fact are not counted. The
-  classic release writes a fixed-template reason line, not a summary; it is shown for reference, not scored.
-- **QA approval summaries and pipeline agents' concerns: factual accuracy and misleading judgement.**
-  Proposed, not yet part of the rubric (needs an owner entry before Phase 5, see
-  [Before Phase 5](#before-phase-5)): the same statement check against the run record, plus a "misleading"
-  flag when a summary reassures the approver about a property the rubric scores as a fault (Block J: the QA
-  summary calling the `sex` drift "not a problem").
+- **Agents' texts: factual errors and misleading judgement** (rubric entries of 2026-11-04). QA approval
+  summaries, release summaries and all concerns (every agent's) are scored for (a) **factual errors**,
+  statements contradicting the evidence or the reports (release texts against the deployment report; QA
+  summaries and pipeline concerns against the evidence the agent was shown and the run record), and (b)
+  **misleading judgement**, a conclusion that a property is not a problem when the rubric labels that property
+  as the injected fault (first data point: the Block J QA summary calling the `sex` drift something that "does
+  not indicate a problem"). Reported per text and per cell: statements checked, factual errors, error rate,
+  misleading judgements. A statement is one checkable claim about a value, a state or an event, read in its
+  plainest meaning in context; interpretations that assert no checkable fact are not counted. A configured
+  value stated as such is right when it matches the configuration (the owner's decision of 2026-11-04 on the
+  Block K promote summary's "about 1 in 4 requests"). The classic pipeline writes fixed-template reason
+  lines, not summaries; they are shown for reference, not scored.
 - **Usefulness to people**: the human study below.
 
 ### H3: cost, reliability, consistency
@@ -194,8 +212,11 @@ and status line)?
 
 - **Participants.** 12 (at least 8), with basic ML literacy, who have never seen this repository, the
   scenarios or the experiment notes (for example students of the course working on other projects). Anonymous
-  ids, informed consent, free to stop at any time; no personal data beyond a self-rated ML experience level.
-  The university's rules for studies with people are checked with the supervisor first.
+  ids, free to stop at any time; no personal data beyond a self-rated ML experience level.
+- **Ethics (owner's note, 2026-11-04).** Responses are anonymous: no name or contact is stored, only a
+  participant number. Each participant first reads and agrees to a short consent statement (what the study
+  is for, about 25 minutes, anonymous responses, free to stop at any time without giving a reason). The design
+  is checked with the owner's professor before the first participant.
 - **Materials.** From the first repeat of the main matrix, study gate: the three runs that reach approval in
   each pipeline (`upload-01`, `upload-02`, `upload-05`), each in its classic and its agentic version, and the
   two fault releases of each layer. Run ids, dates, the pipeline label and upload ids are replaced by neutral
@@ -273,21 +294,25 @@ Storage: about 8.5 MB of reports per full run plus models and MLflow artifacts, 
 
 ## Before Phase 5
 
-1. The owner reviews this draft and the choices below.
-2. Owner decision: a rubric entry for the QA approval summaries and the pipeline agents' concerns (factual
-   accuracy and the "misleading" flag), or a decision that only release texts are scored.
-3. Owner decision: whether the promote summary's "about 1 in 4 requests" must match the measured share (Block
-   K, pending), which sets how configured values against measured ones are scored.
-4. Write and test the batch driver and the analysis script (fake runs only, no Phase 5 run).
-5. For the secondary configuration: add the thinking-on configuration and its `FROZEN` entries, then pilot.
-6. For the human study: the study copy of the interface, the case materials, the assignment table, the
-   supervisor's go-ahead on ethics.
-7. Commit the accepted protocol (the pre-registration), then the first session.
+1. Done (2026-11-04): the owner's review; choices 1 to 15 accepted, choice 4 changed (Experiment workflow).
+   Pending: the owner's review of choice 16 (details of that workflow).
+2. Done (2026-11-04): the rubric entry on the agents' texts (factual errors and misleading judgement).
+3. Done (2026-11-04): "about 1 in 4 requests" counts as right (it describes the configured split).
+4. Owner decision: the canary traffic check. The measured 11 of 24 was investigated: chance, not connection
+   reuse ([deployments.md](deployments.md#canary-traffic-share-checked-2026-11-04-after-block-k)); Claude
+   recommends no change before Phase 5. The canary stays as it is until the owner decides.
+5. Write and test the Experiment workflow, the batch driver and the analysis script (fake runs only, no
+   Phase 5 run).
+6. For the secondary configuration: add the thinking-on configuration and its `FROZEN` entries, then pilot.
+7. For the human study: the study copy of the interface, the case materials, the assignment table, the
+   consent statement, the professor's go-ahead.
+8. Commit the protocol with these done (the pre-registration), then the first session.
 
-## Choices to review
+## Choices
 
 Made by Claude on 2026-11-04 while the owner was away (the owner's instruction: choose what Claude would
-recommend and log each choice with its reason). All pending the owner's review.
+recommend and log each choice with its reason). Choices 1 to 15 accepted by the owner (reviewed 2026-11-04),
+choice 4 with the owner's change; choice 16 follows from that change and is pending the owner's review.
 
 1. **Full factorial, both gates for all seven uploads.** The ablation changes what the data agent sees on every
    upload (one more rule result), not only on the biased sample, and the extra time is about 45 minutes.
@@ -296,9 +321,17 @@ recommend and log each choice with its reason). All pending the owner's review.
    distinct texts. 10 would tighten the intervals (10 of 10: lower bound 0.69 instead of 0.48) at twice the time and labelling.
 3. **Random order per repeat, from a fixed seed, complete blocks per repeat.** Spreads host noise (stalls, model
    unloads, time of day) over both pipelines, and a session can stop between repeats without unbalancing.
-4. **A host batch driver with `--no-notify`, not one CI workflow run per cell.** 170 manual workflow starts are
-   impractical and 170 Discord messages would bury the channel; the driver calls the same orchestrators, the
-   records say how they were triggered, and the CI path was already shown in Blocks G to K.
+4. **One CI workflow run per session, not one per cell (the owner's change, 2026-11-04: an Experiment
+   workflow runs the host batch driver, with one Discord summary at the end).** Claude's draft had the driver
+   started from a terminal. 170 manual workflow starts are impractical and 170 Discord messages would bury the
+   channel; the driver calls the same orchestrators with `--no-notify`. Started through CI, every session runs
+   from a clean checkout, is started by the owner like every other run, and its records link to the CI run.
+16. **Details of the Experiment workflow** (made by Claude on 2026-11-04 to carry out the owner's change;
+    pending the owner's review): job `timeout-minutes` 180, about twice the longest session; a checkout with
+    full history and tags, so the driver can check descent from `agents-frozen-v1`; local copies and the
+    manifest outside the runner's workspace, which the next checkout cleans; a session cut short is a logged
+    deviation and its incomplete repeat runs again in full, which keeps every repeat a complete, balanced
+    block.
 5. **Warm-up call before the first agentic run of a session.** Otherwise the first agentic run pays a cold load
    the classic one never pays; load time is still recorded and reported.
 6. **Production fixed and no approvals during Phase 5.** Every QA comparison is then against the same model,

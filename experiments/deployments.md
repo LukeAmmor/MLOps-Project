@@ -118,3 +118,60 @@ the cache.
 - **Refusal reports name the requested run only in the reason text** (`requested` holds who and how, not
   which run). A structured field fits Block G, when `requested` also records the CI trigger.
 - One node, local registry, no ingress: enough to show the release logic, not production capacity.
+
+## Canary traffic share (checked 2026-11-04, after Block K)
+
+**Question (the owner, 2026-11-04).** In the Block K promotion (`deploy-20261104T165748Z-59f807`) the canary
+answered 11 of the 24 traffic-check requests (46%), against 1 in 4 configured (1 canary : 3 stable). Is
+connection reuse (keep-alive) skewing the canary's traffic?
+
+**The check's path.** `check_traffic` (`tools/release.py`) sends each request with `urllib`, which opens a new
+connection per request (`Connection: close`), to a `kubectl proxy` inside the release container, which
+forwards it to the API server's Service proxy (`services/credit-api:http/proxy`). The API server picks a ready
+endpoint of the Service at random for each request and calls that pod directly. kube-proxy is not on this
+path.
+
+**Probe** (`experiments/canary_routing_probe.py`, read-only `GET /model`, 300 requests per mode, on the 3
+stable pods of production, run from the host with the admin context, 2026-11-04):
+
+| Path | Client connections | Answers per pod | χ² (2 df), p |
+|---|---|---|---|
+| API server's Service proxy (the check's path) | new per request, as the check | 98 / 95 / 107 | 0.78, 0.68 |
+| API server's Service proxy | one keep-alive connection | 109 / 85 / 106 | 3.42, 0.18 |
+| Service LoadBalancer, `localhost:8080` | new per request | 102 / 95 / 103 | 0.38, 0.83 |
+| Service LoadBalancer, `localhost:8080` | one keep-alive connection | 0 / 300 / 0 | – |
+
+**Every release with 3 stable pods and a canary** (local copies of the reports):
+
+| Deployment | Canary answers of 24 |
+|---|---|
+| `deploy-20261026T210112Z-bbae8f` (Block F) | 9 |
+| `deploy-20261030T010106Z-0b5dad` (Block G) | 5 |
+| `deploy-20261030T010203Z-be8102` (Block G) | 4 |
+| `deploy-20261030T012337Z-b80178` (Block G) | 9 |
+| `deploy-20261104T165748Z-59f807` (Block K) | 11 |
+| **Pooled** | **38 of 120 (31.7%), exact 95% interval 23.5% to 40.8%** |
+
+**Cause: chance, not keep-alive.** The check opens a new connection for every request, and even over one
+reused connection the API server chooses the pod per request (row 2: still even). The pooled share is
+consistent with 1 in 4. With 24 requests at 1 in 4, one release's count falls between 2 and 10 with 95%
+probability; 11 or more has probability 0.021 for one release, and 0.10 that the highest of five releases
+reaches it.
+
+**Where keep-alive does matter: client traffic.** Through the LoadBalancer (`localhost:8080`, what clients
+use) the pod is chosen per connection, so a client that reuses one connection stays on one pod (row 4: all
+300 on one pod). During a canary such a client gets all or none of its answers from the canary. "1 in 4" holds
+across connections, not across the requests of one client. The traffic check does not use this path, so its
+counts are not affected.
+
+**Proposed fix (the owner's decision; nothing changed).**
+
+1. *Recommended: no change before Phase 5.* The check is not skewed, and changing its output now would change
+   what the release agent reads after the freeze, and its comparability with Block K. Phase 5 reports each
+   healthy release's canary count and the pooled share against 1 in 4 (10 healthy releases, 240 requests).
+2. *If one report's count should be informative on its own:* raise `TRAFFIC_REQUESTS` from 24 to 96 (one
+   release's 95% range becomes 16 to 33, that is 17% to 34%; the 24 requests took 0.3 s in Block K, so about
+   1 s) and put the configured share next to the count in the check's summary ("canary served 11/24 requests,
+   configured 1 in 4"). Both change the release agent's evidence: before the pre-registration or not at all.
+3. *Client traffic:* per-request balancing for clients would need a layer-7 proxy (an ingress or a service
+   mesh), a new component. Recommended: document it as a limit, no change.

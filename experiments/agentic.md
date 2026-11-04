@@ -53,6 +53,16 @@ Disagreements are logged.
 - *First data point:* the release summary of the crash release in Block K, one error
   ([below](#release-summaries-and-concerns-factual-accuracy-h2)).
 
+**Entry 2026-11-04, second (the owner, after reviewing the Phase 5 protocol draft, before any Phase 5 run).**
+Scoring of the agents' texts under H2:
+
+- *QA approval summaries, release summaries and all concerns are scored for two things:* (a) **factual errors**,
+  statements contradicting the evidence or the reports; (b) **misleading judgement**, a conclusion that a
+  property is not a problem when the rubric labels that property as the injected fault.
+- *First misleading-judgement data point:* the QA approval summary of the Block J biased-sample run
+  (`agentic-20261030T213313Z-c922c2`), which calls the `sex` drift something that "does not indicate a problem"
+  ([finding](#finding-the-data-and-qa-agents-disagree-on-the-biased-sample)).
+
 ## Block I: data agent smoke runs
 
 **What ran.** `python3 -m pipeline_agentic.run --upload <id> --stage data --out experiments/results/block_i`:
@@ -261,6 +271,9 @@ both.
 - **What the approver did here.** The owner rejected the run with the reason *"Rejected: data agent flagged sex
   share 4.99% vs reference. Agentic smoke run."* The owner designed the scenario and is not blind to it, so this
   is not an H2 measurement, only a check that the concern reached the approver.
+- **Scored (rubric entry of 2026-11-04, second).** The QA approval summary is the first misleading-judgement
+  data point: one misleading judgement ("does not indicate a problem" about `sex`, the faulty property of
+  `upload-05`).
 - **No prompt changed** (owner's instruction, 2026-10-30). The QA prompt v1 and the definitions stay as they ran.
   Whether the disagreement repeats (greedy decoding: very likely, on the same data) and how often agents
   contradict each other on other uploads is for Phase 5.
@@ -361,8 +374,10 @@ Classic releases in Block G: promoted in 22.3 to 22.6 s (job 39 to 42 s), crash 
   promoted; the promotion re-checked the 3 new stable pods (health and smoke, all passed) and scaled the canary
   to 0. The agent's decision sits between the checks and the promotion, so it adds its 25.8 s of LLM time to
   every release (checks ended 16:58:02.9, promotion started 16:58:28.7). Its summary is accurate. "About 1 in 4
-  requests" is the configured ratio (1 canary : 3 stable), not the 11 of 24 measured. It was written before
-  the promotion, as designed, so it describes the canary as still running.
+  requests" is the configured ratio (1 canary : 3 stable), not the 11 of 24 measured; the owner counts it as
+  right (2026-11-04). The 11 of 24 is chance, not connection reuse
+  ([deployments.md](deployments.md#canary-traffic-share-checked-2026-11-04-after-block-k)). It was written
+  before the promotion, as designed, so it describes the canary as still running.
 - **Crash image: rollback.** The `ready` check failed (`CrashLoopBackOff`, `Error loading ASGI app. Attribute
   "application" not found in module "serving.app"`), the canary was scaled to 0 at once, and the 3 stable pods
   were re-checked (health and smoke, all passed); clients never left the stable version. The agent then chose
@@ -411,14 +426,14 @@ canary detection is not scored for H1, release summaries and concerns are scored
 ### Release summaries and concerns: factual accuracy (H2)
 
 Each factual statement checked against the deployment report, under the rubric entry of 2026-11-04. Wrong
-statements count as errors. The crash summary's error is the owner's own first data point; the rest is
-proposed by Claude, pending the owner's confirmation.
+statements count as errors. The crash summary's error is the owner's own first data point; the rest was
+proposed by Claude and confirmed by the owner (2026-11-04).
 
 | Report | Text | Statements checked | Errors | Owner |
 |---|---|---|---|---|
 | `deploy-20261104T170224Z-9b9a34` (crash) | release summary | 6: the model released (right); **"was released to production" (wrong: it ran only as the canary, one replica of four, and was never promoted)**; the ready check failed (right); `CrashLoopBackOff` with the server's error, quoted exactly (right); scaled to 0 replicas (right; "removed" read as taken out of service, nothing was deleted); the current version kept serving all clients (right: 3 stable re-checks passed) | **1** | the owner's (2026-11-04) |
-| `deploy-20261104T170224Z-9b9a34` (crash) | concern | 3: the ready check failed (right); `CrashLoopBackOff` with the error quoted exactly (right); the new version could not serve any traffic (right: never ready) | 0 | pending |
-| `deploy-20261104T165748Z-59f807` (promote) | release summary | 7: the model released (right); about 1 in 4 requests (right as the configured split, 1 canary : 3 stable, which the report records; the traffic check measured 11 of 24); ready quickly (right: 6 s); health confirmed the model (right); 6 smoke scores identical (right); all canary answers correct, no errors (right); still a canary, ready for promotion (right when written, before the promotion) | 0 | pending; the owner to decide whether "1 in 4" must match the measured share |
+| `deploy-20261104T170224Z-9b9a34` (crash) | concern | 3: the ready check failed (right); `CrashLoopBackOff` with the error quoted exactly (right); the new version could not serve any traffic (right: never ready) | 0 | confirmed (2026-11-04) |
+| `deploy-20261104T165748Z-59f807` (promote) | release summary | 7: the model released (right); about 1 in 4 requests (right as the configured split, 1 canary : 3 stable, which the report records; the traffic check measured 11 of 24); ready quickly (right: 6 s); health confirmed the model (right); 6 smoke scores identical (right); all canary answers correct, no errors (right); still a canary, ready for promotion (right when written, before the promotion) | 0 | confirmed (2026-11-04); "1 in 4" counts as right because it describes the configured split (the owner's decision) |
 
 Concerns of the promoted release: none.
 
