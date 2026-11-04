@@ -274,9 +274,13 @@ Release design choices:
 - **kubectl in the release image**, pinned and checksum-verified, as the only cluster client: every cluster
   call is a kubectl command one can rerun by hand in a demo, and it maps one to one onto the Role's verbs.
 - **Canary by replica ratio** (3 stable : 1 canary behind one Service), not a service mesh or ingress
-  weights: no new component, and the split is what kube-proxy does. Limit: until the checks finish (a few
+  weights: no new component, and the split is what kube-proxy does. Limits: until the checks finish (a few
   seconds), a ready but wrong canary answers about a quarter of the requests; a crashing one gets none,
-  because unready pods receive no traffic.
+  because unready pods receive no traffic. Clients are balanced per connection, not per request: a client
+  that reuses one connection stays on one pod, so it gets all or none of its answers from the canary, and
+  "1 in 4" holds across connections (measured 2026-11-04,
+  [deployments.md](experiments/deployments.md#canary-traffic-share-checked-2026-11-04-after-block-k)). The
+  traffic check is not affected: the API server's proxy picks the pod for each request.
 - **Checks through the API server's proxy** (`pods/proxy`, `services/proxy`): the release container needs
   no network path into the cluster, and RBAC decides who may call the pods. The requests go through a
   local `kubectl proxy` holding the release credentials: `kubectl create --raw` posts JSON without a

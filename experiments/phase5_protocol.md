@@ -1,10 +1,10 @@
 # Phase 5 protocol
 
-**Status: accepted by the owner on 2026-11-04, with one change (the batch is started through CI, one
-Experiment workflow run per session: [Procedure](#procedure)).** Written by Claude on 2026-11-04 while the owner
-was away; every design choice is listed with its reason in [Choices](#choices). Nothing in it has been run.
-The open items are in [Before Phase 5](#before-phase-5); the version committed with them done, before the first
-Phase 5 run, is the pre-registration. Later changes get a dated entry with the reason and apply only to later
+**Status: accepted by the owner on 2026-11-04 (choices 1 to 16), with one change (the batch is started
+through CI, one Experiment workflow run per session: [Procedure](#procedure)).** Written by Claude on
+2026-11-04 while the owner was away; every design choice is listed with its reason in [Choices](#choices).
+Nothing in it has been run. The open items are in [Before Phase 5](#before-phase-5); the version committed
+with items 1 to 5 done, before the first Phase 5 run, is the pre-registration. Later changes get a dated entry with the reason and apply only to later
 runs (as for the [detection rubric](agentic.md#detection-rubric-pre-registered)).
 
 This file maps upload ids to fault scenarios. Like every `experiments/*.md` file it is kept out of the
@@ -80,7 +80,11 @@ then the four fault releases in a random order from the same seed rule.
 Under the rubric entry of 2026-11-04, canary detection is not scored for H1 (deterministic and identical in
 both layers). The releases measure H2 (factual accuracy of release summaries and concerns) and H3 (time,
 calls, tokens, consistency). The release agent's decision on a passing canary (promote, or a rollback of a
-healthy version) is reported descriptively.
+healthy version) is reported descriptively, and so is the canary's share of the traffic check: each healthy
+release's count (of 24) and the pooled share against the configured 1 in 4, with its exact 95% interval (the
+owner's decision of 2026-11-04 after the
+[canary investigation](deployments.md#canary-traffic-share-checked-2026-11-04-after-block-k); the check is
+not changed).
 
 ### Secondary: thinking on
 
@@ -294,25 +298,26 @@ Storage: about 8.5 MB of reports per full run plus models and MLflow artifacts, 
 
 ## Before Phase 5
 
-1. Done (2026-11-04): the owner's review; choices 1 to 15 accepted, choice 4 changed (Experiment workflow).
-   Pending: the owner's review of choice 16 (details of that workflow).
+1. Done (2026-11-04): the owner's review; choices 1 to 16 accepted, choice 4 changed (Experiment workflow).
 2. Done (2026-11-04): the rubric entry on the agents' texts (factual errors and misleading judgement).
 3. Done (2026-11-04): "about 1 in 4 requests" counts as right (it describes the configured split).
-4. Owner decision: the canary traffic check. The measured 11 of 24 was investigated: chance, not connection
-   reuse ([deployments.md](deployments.md#canary-traffic-share-checked-2026-11-04-after-block-k)); Claude
-   recommends no change before Phase 5. The canary stays as it is until the owner decides.
+4. Done (2026-11-04): the canary traffic check stays as it is; the 11 of 24 was chance, not connection reuse
+   ([deployments.md](deployments.md#canary-traffic-share-checked-2026-11-04-after-block-k)). Phase 5 reports
+   the per-release counts and the pooled share.
 5. Write and test the Experiment workflow, the batch driver and the analysis script (fake runs only, no
    Phase 5 run).
-6. For the secondary configuration: add the thinking-on configuration and its `FROZEN` entries, then pilot.
-7. For the human study: the study copy of the interface, the case materials, the assignment table, the
-   consent statement, the professor's go-ahead.
-8. Commit the protocol with these done (the pre-registration), then the first session.
+6. Commit the protocol with items 1 to 5 done (the pre-registration), then the first session.
+7. Before the secondary sessions (after the main matrix): add the thinking-on configuration and its `FROZEN`
+   entries, then the pilot.
+8. Before the first participant (the materials come from the first repeat): the study copy of the interface,
+   the case materials, the assignment table, the consent statement, the professor's go-ahead, committed as
+   the study's pre-registration.
 
 ## Choices
 
 Made by Claude on 2026-11-04 while the owner was away (the owner's instruction: choose what Claude would
 recommend and log each choice with its reason). Choices 1 to 15 accepted by the owner (reviewed 2026-11-04),
-choice 4 with the owner's change; choice 16 follows from that change and is pending the owner's review.
+choice 4 with the owner's change; choice 16, which follows from that change, accepted as written (2026-11-04).
 
 1. **Full factorial, both gates for all seven uploads.** The ablation changes what the data agent sees on every
    upload (one more rule result), not only on the biased sample, and the extra time is about 45 minutes.
@@ -327,11 +332,11 @@ choice 4 with the owner's change; choice 16 follows from that change and is pend
    channel; the driver calls the same orchestrators with `--no-notify`. Started through CI, every session runs
    from a clean checkout, is started by the owner like every other run, and its records link to the CI run.
 16. **Details of the Experiment workflow** (made by Claude on 2026-11-04 to carry out the owner's change;
-    pending the owner's review): job `timeout-minutes` 180, about twice the longest session; a checkout with
-    full history and tags, so the driver can check descent from `agents-frozen-v1`; local copies and the
-    manifest outside the runner's workspace, which the next checkout cleans; a session cut short is a logged
-    deviation and its incomplete repeat runs again in full, which keeps every repeat a complete, balanced
-    block.
+    accepted by the owner as written, 2026-11-04): job `timeout-minutes` 180, about twice the longest
+    session; a checkout with full history and tags, so the driver can check descent from `agents-frozen-v1`;
+    local copies and the manifest outside the runner's workspace, which the next checkout cleans; a session
+    cut short is a logged deviation and its incomplete repeat runs again in full, which keeps every repeat a
+    complete, balanced block.
 5. **Warm-up call before the first agentic run of a session.** Otherwise the first agentic run pays a cold load
    the classic one never pays; load time is still recorded and reported.
 6. **Production fixed and no approvals during Phase 5.** Every QA comparison is then against the same model,

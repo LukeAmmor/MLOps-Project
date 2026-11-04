@@ -112,6 +112,10 @@ the cache.
 - **Canary traffic while the checks run**: a ready but wrong canary answers about a quarter of the Service
   requests for a few seconds before it is rolled back (the `wrong_scores` canary did, run 9). A crashing one
   gets none.
+- **Clients are balanced per connection** (found 2026-11-04,
+  [below](#canary-traffic-share-checked-2026-11-04-after-block-k)): through the LoadBalancer a client that reuses one connection stays on one pod, so during a canary it gets all
+  or none of its answers from the canary. Per-request balancing would need a layer-7 proxy (an ingress or a
+  service mesh), a new component; kept as a limit (the owner's decision, 2026-11-04).
 - **False rollback by chance**: the traffic check requires at least one canary answer out of 24. With one
   canary among four pods, a healthy canary gets none with probability 0.75^24 ≈ 0.1%; it is then rolled
   back (the safe direction) and the report says why.
@@ -164,7 +168,9 @@ use) the pod is chosen per connection, so a client that reuses one connection st
 across connections, not across the requests of one client. The traffic check does not use this path, so its
 counts are not affected.
 
-**Proposed fix (the owner's decision; nothing changed).**
+**Decision (the owner, 2026-11-04): options 1 and 3.** No change to the canary or its traffic check; Phase 5
+reports each healthy release's canary count and the pooled share against 1 in 4; per-connection balancing for
+clients is recorded as a limit ([Limits](#limits), README). The options as proposed:
 
 1. *Recommended: no change before Phase 5.* The check is not skewed, and changing its output now would change
    what the release agent reads after the freeze, and its comparability with Block K. Phase 5 reports each
