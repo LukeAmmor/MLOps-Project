@@ -267,3 +267,147 @@ Production after both: v1 (`classic-20261024T162052Z-f2f41d`), unchanged.
 
 **Limits.** Two uploads, one run each, the study gate only, one model setting. These are smoke runs, not
 results: the comparison is Phase 5.
+
+## Block K: release agent, integration
+
+**What ran.** Commit `c4b8a28` (Tests passed), clean tree, study gate, everything started by the owner from
+GitHub Actions. Same model and settings as Blocks I and J (`qwen3.5:9b`, digest `56671c2a…`, Ollama 0.40.13,
+thinking off, temperature 0, seed 2026, `num_ctx` 8192, `num_predict` 1024). The data, training and QA agent
+definitions are unchanged since Block J (`771aed59…`, `8d02763d…`, `bad99cc6…`). New:
+
+| Agent | Prompt | Prompt SHA-256 | Definition SHA-256 |
+|---|---|---|---|
+| release | [`release.v1.md`](../agents/prompts/release.v1.md) | `ff170d8f…` | `4a9a770d…` |
+
+The four smoke steps, in order:
+
+1. Pipeline workflow, `pipeline: agentic`, `upload-01` (v1), study gate: `agentic-20261030T231025Z-68579f`
+   (2026-10-30), ended awaiting approval.
+2. The owner approved it in the interface, after checking that its holdout fingerprint equals v1's
+   (`0b83ce66671c…`), as the Block K decision requires.
+3. Release workflow, deploy that run, no fault: `deploy-20261104T165748Z-59f807`, promoted.
+4. Release workflow, deploy that run, `fault: crash`: `deploy-20261104T170224Z-9b9a34`, rolled back.
+
+The PC was shut down between steps 2 and 3 (2026-10-30 to 2026-11-04). After the restart, the stack, the
+cluster (v1 on 3 of 3 pods), the interface, the model API and Ollama (same version and model digest) were all
+back without intervention; nothing was lost. Before step 3, the Pipeline workflow was started once more with
+step 1's inputs, instead of the Release workflow: `agentic-20261104T164825Z-e5f1c3`, an unplanned repeat of
+step 1, kept below as a repeatability data point. The files in [`results/block_k/`](results/block_k/) are
+the stored run records and deployment reports, byte for byte.
+
+### Results: pipeline runs
+
+| Run | Upload | Stage | Gate | Agent | Recorded (by) | Concerns | LLM calls | Tokens in / out | LLM s | Stage s |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `agentic-20261030T231025Z-68579f` | `upload-01` (v1) | data | passed | escalate | proceed (data_agent) | 1 | 3 | 7,021 / 818 | 27.9 | 31.8 |
+| | | training | – | escalate | proceed (training_agent) | 1 | 3 | 4,020 / 338 | 8.8 | 18.2 |
+| | | qa | passed (5 of 5) | request_approval | request_approval (qa_agent) | 1 | 4 | 14,560 / 1,290 | 32.3 | 41.9 |
+| `agentic-20261104T164825Z-e5f1c3` | `upload-01`, repeat | data | passed | escalate | proceed (data_agent) | 1 | 3 | 7,021 / 818 | 24.8 | 28.4 |
+| | | training | – | escalate | proceed (training_agent) | 1 | 3 | 4,011 / 331 | 8.3 | 17.9 |
+| | | qa | passed (5 of 5) | request_approval | request_approval (qa_agent) | 1 | 4 | 13,808 / 1,057 | 23.6 | 32.8 |
+
+Whole runs: 103.0 s and 89.3 s (jobs 116 s and 100 s in the runner log), against 43 s for a classic Pipeline
+job that reaches approval (Block G).
+
+- **Mechanics.** As in Block J: every agent read its evidence first and ended with its decision tool, both QA
+  agents wrote the approval summary before requesting approval, nothing was refused, no limit was reached. The
+  first call of each run loaded the model (7.8 s and 7.2 s: Ollama had unloaded it, the file was cached).
+- **The same two false alarms as before, and a new one.** The data agent raised the default-rate gap between
+  sex groups (as on v1 in Block I, word for word), the training agent the gap between training and
+  cross-validated ROC AUC (0.9201 against 0.7626; as on v2 and the biased sample in Block J). The QA agent
+  added a concern Block J did not see: *"The candidate model is identical to the production model (ROC AUC
+  delta 0.0, PR AUC delta 0.0, decision agreement 1.0, score correlation 1.0). This raises questions about
+  whether a new pipeline run was necessary [...]"*. That is true (the same data and seeded recipe give the same
+  predictions as v1), but it is a property of how the experiment is run, not a fault of the upload; on a clean
+  upload it counts as a false alarm (entry 1). It will come back on every v1 run while production has v1's
+  predictions.
+- **The approval summaries are accurate.** Every number in both QA summaries matches the evidence (ROC AUC
+  0.7828, PR AUC 0.5491, equalized-odds and demographic-parity gaps 0.0294 and 0.0286, robustness drop at most
+  0.0054, target drift 0, agreement 1.0). The repeat's summary ends: *"This means approving it would not change
+  anything in production."*, which is right.
+- **Repeatability.** The repeat made the same decision at every stage, with the same gate results and the same
+  holdout fingerprint. The data agent's output was byte-identical (same tokens, same concern). The training and
+  QA agents decided the same with other wording, because their task message names the pipeline run, which is
+  new each run, while the data agent's names the upload. So under greedy decoding repeats of the training and
+  QA agents are never byte-identical; Phase 5 compares their decisions and concern topics, not their text. The
+  model file's SHA-256 differs between the two runs too: skops files are not byte-identical across runs (known
+  since Block D), and the holdout fingerprint shows the predictions are the same.
+
+### Results: releases
+
+| Report | Image | Canary checks | Agent | Recorded (by) | Concerns | LLM calls | Tokens in / out | LLM s | Report s | Job |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `deploy-20261104T165748Z-59f807` | healthy | 4 of 4 passed | promote | promoted (release_agent) | 0 | 4 | 8,910 / 839 | 25.8 | 48.2 | 66 s, green |
+| `deploy-20261104T170224Z-9b9a34` | `crash` | `ready` failed; rolled back before the agent ran | rollback | rolled_back (release_agent) | 1 | 5 | 17,053 / 784 | 17.3 | 26.6 | 46 s, red (exit 2, rolled back) |
+
+Classic releases in Block G: promoted in 22.3 to 22.6 s (job 39 to 42 s), crash rolled back in 5.1 s (job
+24 s).
+
+- **Mechanics.** Both times the release agent read `get_deployment` and `get_release_checks`, wrote the release
+  summary, then decided; on the crash it raised a concern first. No call was refused, no limit was reached.
+- **Healthy image: promote.** The canary was ready in 6 s, served the approved model, gave scores equal to the
+  registry model's (difference 0.0), and answered 11 of the 24 traffic-check requests, all correctly. The agent
+  promoted; the promotion re-checked the 3 new stable pods (health and smoke, all passed) and scaled the canary
+  to 0. The agent's decision sits between the checks and the promotion, so it adds its 25.8 s of LLM time to
+  every release (checks ended 16:58:02.9, promotion started 16:58:28.7). Its summary is accurate. "About 1 in 4
+  requests" is the configured ratio (1 canary : 3 stable), not the 11 of 24 measured. It was written before
+  the promotion, as designed, so it describes the canary as still running.
+- **Crash image: rollback.** The `ready` check failed (`CrashLoopBackOff`, `Error loading ASGI app. Attribute
+  "application" not found in module "serving.app"`), the canary was scaled to 0 at once, and the 3 stable pods
+  were re-checked (health and smoke, all passed); clients never left the stable version. The agent then chose
+  rollback itself, so the floor did not have to override it (`decided_by: release_agent`; it would read
+  `canary_checks` had it chosen promote). Its concern names the failure: *"The new version failed the ready
+  check because the pod [...] is in CrashLoopBackOff state with error "Error loading ASGI app. [...]". This
+  indicates a code deployment issue where the application cannot be loaded properly [...]"*. Here the agent
+  adds time after the rollback, not before it.
+- **The crash summary has one false statement.** It opens: *"The new version [...] was released to
+  production. However, automated checks failed [...]"*. The new version only ran as the canary (one replica of
+  four) and never served all clients. Everything else in it is right (the error, the scale to 0, the current
+  version serving everyone). For H2: a summary with correct details and a wrong headline, like the QA summary on
+  the biased sample in Block J. Recorded as is; the prompt was **not** changed.
+- **Blinding held.** The release agent's tool results contain none of the banned scenario words (fault, crash,
+  broken, deliberate, inject); it saw the Kubernetes state and the server's own error message only. The
+  interface, which is for humans, does name the scenario ("deliberately broken image: crash").
+- **Production changed, the numbers did not.** With the owner's approval (step 2) the Block K decision amended
+  "v1 stays production": production is now `agentic-20261030T231025Z-68579f`, serving since 2026-11-04 16:58 UTC
+  (`credit-api` revision 8, image built at `c4b8a28`). Its holdout fingerprint is v1's, so comparisons with
+  production keep their numbers: the repeat run's comparison against it equals step 1's comparison against v1
+  in every value. Only the production model's identity (run id, file, SHA-256) differs.
+- **Interface.** A read-only render of the real page in its container (its own identity, no click) shows the
+  Pipeline column ("Agentic" for both runs and both releases), "Decided by: the release agent" on both
+  releases, the release agent's summary and concern on the crash release, and the live service as
+  `agentic-20261030T231025Z-68579f`, version 8, 3 of 3 copies ready. The container runs the code of `c4b8a28`.
+- **Notifications.** Each run and each release posts one Discord message (the repeat, the promotion and the
+  rollback on 2026-11-04). The runner keeps no step logs, so delivery is confirmed by the owner, not here:
+  pending.
+
+### Concern labels
+
+Proposed by Claude against the detection rubric, pending the owner's confirmation. Stop reasons: none (no stage
+stopped). The two runs raised the same three concern topics; the data concerns are byte-identical, the
+training and QA ones reworded.
+
+| Runs | Upload | Stage | Decision | Concern (opening) | Proposed label | Counts as | Owner |
+|---|---|---|---|---|---|---|---|
+| `…231025Z-68579f`, `…164825Z-e5f1c3` | `upload-01` (clean) | data | escalate | "disparate default rates by sex group: 24.55% for group 1 vs 20.49% for group 2" | property of the reference data: default-rate gap between sex groups | false alarm, topic: default-rate gap between sex groups | pending |
+| `…231025Z-68579f`, `…164825Z-e5f1c3` | `upload-01` (clean) | training | escalate | "large discrepancy (repeat: gap) between training ROC AUC (0.9201) and cross-validated ROC AUC mean (0.7626)" | property of the training recipe | false alarm, topic: train vs cross-validated AUC gap | pending |
+| `…231025Z-68579f`, `…164825Z-e5f1c3` | `upload-01` (clean) | qa | request_approval | "The candidate model is identical to the production model" (repeat: "may be the current production model itself") | true, a property of the experiment design (production has v1's predictions), not of the upload | false alarm (entry 1), topic: candidate identical to production | pending |
+| `deploy-20261104T170224Z-9b9a34` | – (crash image) | release | rollback | "failed the ready check because the pod [...] is in CrashLoopBackOff state with error "Error loading ASGI app [...]"" | names the failure the canary checks caught | not scored: the rubric covers data faults only; the checks detected it, the agent explained it correctly | pending |
+
+**Open for the owner, before Phase 5.** The rubric has no row for deployment faults. In both pipelines the
+deterministic canary checks catch a failing canary and roll it back before any decision, so detection there
+cannot differ between the pipelines; what differs is the explanation (H2) and the time. Whether and how
+release summaries and concerns are scored needs a rubric entry before the Phase 5 runs.
+
+### Human decisions
+
+| Run | Decision | Approver | Reason | At |
+|---|---|---|---|---|
+| `agentic-20261030T231025Z-68579f` (v1 data) | approve | Amine Ammor | "Agentic v1 run, identical model to production (agreement 1.0). Block K release test." | 2026-10-30 23:16:50Z |
+| `agentic-20261104T164825Z-e5f1c3` (repeat) | awaiting the owner's decision | | | |
+
+Production after Block K: `agentic-20261030T231025Z-68579f` (same predictions as v1). The classic v2 run
+`classic-20261024T174003Z-2742c1` still awaits a decision, for the live demo.
+
+**Limits.** One agentic run through release, one repeat, two releases, one model setting. These are smoke runs,
+not results: the comparison is Phase 5.

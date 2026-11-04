@@ -1,0 +1,581 @@
+{
+  "after": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261104T170224Z-9b9a34",
+      "git_commit": "c4b8a28f5ef62fcfaf80e21200276a77f7d09421",
+      "image": "localhost:5001/mlops-serving@sha256:3464a17633283d3bd82376c970d92b37c98cb7026a9d227c9ac52a4c138d5b06",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 12
+    },
+    "stable": {
+      "deployment": "credit-api",
+      "deployment_id": "deploy-20261104T165748Z-59f807",
+      "git_commit": "c4b8a28f5ef62fcfaf80e21200276a77f7d09421",
+      "image": "localhost:5001/mlops-serving@sha256:89da325d172be2144feb8d9c11df83dbeaeabb22fb305e87b64e1e07e8d36869",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 3,
+      "replicas": 3,
+      "revision": 8
+    }
+  },
+  "before": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261104T165748Z-59f807",
+      "git_commit": "c4b8a28f5ef62fcfaf80e21200276a77f7d09421",
+      "image": "localhost:5001/mlops-serving@sha256:89da325d172be2144feb8d9c11df83dbeaeabb22fb305e87b64e1e07e8d36869",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 11
+    },
+    "stable": {
+      "deployment": "credit-api",
+      "deployment_id": "deploy-20261104T165748Z-59f807",
+      "git_commit": "c4b8a28f5ef62fcfaf80e21200276a77f7d09421",
+      "image": "localhost:5001/mlops-serving@sha256:89da325d172be2144feb8d9c11df83dbeaeabb22fb305e87b64e1e07e8d36869",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 3,
+      "replicas": 3,
+      "revision": 8
+    }
+  },
+  "checks": [
+    {
+      "at": "2026-11-04T17:02:42.814Z",
+      "check": "ready",
+      "details": {
+        "pods": [
+          {
+            "image": "localhost:5001/mlops-serving@sha256:3464a17633283d3bd82376c970d92b37c98cb7026a9d227c9ac52a4c138d5b06",
+            "last_error": "ERROR:    Error loading ASGI app. Attribute \"application\" not found in module \"serving.app\".",
+            "pod": "credit-api-canary-5564b6bbb7-4xwjx",
+            "ready": false,
+            "restarts": 1,
+            "terminating": false,
+            "waiting": "CrashLoopBackOff"
+          }
+        ]
+      },
+      "passed": false,
+      "summary": "pod credit-api-canary-5564b6bbb7-4xwjx CrashLoopBackOff (1 restarts): ERROR:    Error loading ASGI app. Attribute \"application\" not found in module \"serving.app\".",
+      "target": "credit-api-canary"
+    },
+    {
+      "at": "2026-11-04T17:02:43.164Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "c4b8a28f5ef62fcfaf80e21200276a77f7d09421",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-6db45c7bc7-6trfq"
+    },
+    {
+      "at": "2026-11-04T17:02:43.181Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-6db45c7bc7-6trfq"
+    },
+    {
+      "at": "2026-11-04T17:02:43.187Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "c4b8a28f5ef62fcfaf80e21200276a77f7d09421",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-6db45c7bc7-d5r6v"
+    },
+    {
+      "at": "2026-11-04T17:02:43.200Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-6db45c7bc7-d5r6v"
+    },
+    {
+      "at": "2026-11-04T17:02:43.205Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "c4b8a28f5ef62fcfaf80e21200276a77f7d09421",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-6db45c7bc7-hh2xx"
+    },
+    {
+      "at": "2026-11-04T17:02:43.218Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-6db45c7bc7-hh2xx"
+    }
+  ],
+  "decision": {
+    "agent": {
+      "agent": "release",
+      "concerns": [
+        "The new version failed the ready check because the pod credit-api-canary-5564b6bbb7-4xwjx is in CrashLoopBackOff state with error \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'\". This indicates a code deployment issue where the application cannot be loaded properly, making it impossible for the new version to serve any traffic."
+      ],
+      "decision": "rollback",
+      "definition_sha256": "4a9a770dea123b44e7757df5c85d56edf9827314ca02c85e0b2b0c261cf9ecf0",
+      "error": null,
+      "llm": {
+        "model": "qwen3.5:9b",
+        "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+        "ollama_version": "0.40.13",
+        "options": {
+          "num_ctx": 8192,
+          "num_predict": 1024,
+          "seed": 2026,
+          "temperature": 0
+        },
+        "think": false
+      },
+      "llm_calls": [
+        {
+          "at": "2026-11-04T17:02:44.895Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 1.64,
+          "load_s": 0.006,
+          "output_tokens": 52,
+          "prompt_tokens": 1369
+        },
+        {
+          "at": "2026-11-04T17:02:47.395Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 2.498,
+          "load_s": 0.005,
+          "output_tokens": 84,
+          "prompt_tokens": 3429
+        },
+        {
+          "at": "2026-11-04T17:02:51.996Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 4.6,
+          "load_s": 0.005,
+          "output_tokens": 226,
+          "prompt_tokens": 3810
+        },
+        {
+          "at": "2026-11-04T17:02:56.142Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 4.146,
+          "load_s": 0.006,
+          "output_tokens": 203,
+          "prompt_tokens": 4096
+        },
+        {
+          "at": "2026-11-04T17:03:00.569Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 4.426,
+          "load_s": 0.006,
+          "output_tokens": 219,
+          "prompt_tokens": 4349
+        }
+      ],
+      "prompt": "agents/prompts/release.v1.md",
+      "prompt_sha256": "ff170d8f1606de182914bd12a2325e2e1d58b70a59dabdc21c39c14a8b9439a6",
+      "rationale": "The release checks failed: the ready check showed that the canary pod credit-api-canary-5564b6bbb7-4xwjx is in CrashLoopBackOff state with error \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'\". This indicates a critical code deployment issue where the application cannot be loaded properly, making it impossible for the new version to serve any traffic. The new version was automatically removed and scaled to 0 replicas, while the current version continues serving all clients without interruption.",
+      "release_summary": "The new version of the credit default prediction model (agentic-20261030T231025Z-68579f) was released to production. However, automated checks failed: the ready check showed that the canary pod is in CrashLoopBackOff state with an error \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'\", indicating a code deployment issue where the application cannot be loaded properly. The new version was automatically removed and scaled to 0 replicas, while the current version continues serving all clients without interruption.",
+      "status": "decided",
+      "tool_calls": [
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T170224Z-9b9a34"
+          },
+          "at": "2026-11-04T17:02:44.896Z",
+          "error": null,
+          "ok": true,
+          "tool": "get_deployment"
+        },
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T170224Z-9b9a34"
+          },
+          "at": "2026-11-04T17:02:47.396Z",
+          "error": null,
+          "ok": true,
+          "tool": "get_release_checks"
+        },
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T170224Z-9b9a34",
+            "message": "The new version failed the ready check because the pod credit-api-canary-5564b6bbb7-4xwjx is in CrashLoopBackOff state with error \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'\". This indicates a code deployment issue where the application cannot be loaded properly, making it impossible for the new version to serve any traffic."
+          },
+          "at": "2026-11-04T17:02:51.997Z",
+          "error": null,
+          "ok": true,
+          "tool": "raise_concern"
+        },
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T170224Z-9b9a34",
+            "summary": "The new version of the credit default prediction model (agentic-20261030T231025Z-68579f) was released to production. However, automated checks failed: the ready check showed that the canary pod is in CrashLoopBackOff state with an error \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'\", indicating a code deployment issue where the application cannot be loaded properly. The new version was automatically removed and scaled to 0 replicas, while the current version continues serving all clients without interruption."
+          },
+          "at": "2026-11-04T17:02:56.143Z",
+          "error": null,
+          "ok": true,
+          "tool": "write_release_summary"
+        },
+        {
+          "arguments": {
+            "decision": "rollback",
+            "deployment_id": "deploy-20261104T170224Z-9b9a34",
+            "rationale": "The release checks failed: the ready check showed that the canary pod credit-api-canary-5564b6bbb7-4xwjx is in CrashLoopBackOff state with error \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'\". This indicates a critical code deployment issue where the application cannot be loaded properly, making it impossible for the new version to serve any traffic. The new version was automatically removed and scaled to 0 replicas, while the current version continues serving all clients without interruption."
+          },
+          "at": "2026-11-04T17:03:00.570Z",
+          "error": null,
+          "ok": true,
+          "tool": "submit_decision"
+        }
+      ],
+      "transcript": [
+        {
+          "content": "The approved model of pipeline run agentic-20261030T231025Z-68579f is being released to clients as deploy-20261104T170224Z-9b9a34. Review the release and decide.",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T170224Z-9b9a34"
+                },
+                "index": 0,
+                "name": "get_deployment"
+              },
+              "id": "call_67jni2f3"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T170224Z-9b9a34\", \"model_released\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"model_sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\"}, \"serving_before\": {\"model\": \"this same model\", \"model_sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\", \"revision\": 8, \"replicas\": 3, \"ready_replicas\": 3}, \"rollout\": {\"new_version_replicas\": 1, \"current_version_replicas\": 3, \"traffic_to_new_version\": \"about 1 request in 4 once it is ready\", \"if_promoted\": \"the current version is replaced by the new one, 3 replicas, one at a time, and every replica is checked again\", \"if_rolled_back\": \"the new version is scaled to 0 replicas; the current version keeps serving\"}, \"new_version_now\": \"removed automatically after a failed check (scaled to 0 replicas); the current version keeps serving all clients\", \"current_version_checked_again\": [{\"check\": \"health\", \"target\": \"credit-api-6db45c7bc7-6trfq\", \"passed\": true, \"summary\": \"ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)\", \"details\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\", \"track\": \"stable\", \"git_commit\": \"c4b8a28f5ef62fcfaf80e21200276a77f7d09421\"}}, {\"check\": \"smoke\", \"target\": \"credit-api-6db45c7bc7-6trfq\", \"passed\": true, \"summary\": \"6 scores equal the registry model's\", \"details\": {\"rows\": 6, \"max_abs_diff\": 0.0, \"scores\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968], \"expected\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968]}}, {\"check\": \"health\", \"target\": \"credit-api-6db45c7bc7-d5r6v\", \"passed\": true, \"summary\": \"ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)\", \"details\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\", \"track\": \"stable\", \"git_commit\": \"c4b8a28f5ef62fcfaf80e21200276a77f7d09421\"}}, {\"check\": \"smoke\", \"target\": \"credit-api-6db45c7bc7-d5r6v\", \"passed\": true, \"summary\": \"6 scores equal the registry model's\", \"details\": {\"rows\": 6, \"max_abs_diff\": 0.0, \"scores\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968], \"expected\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968]}}, {\"check\": \"health\", \"target\": \"credit-api-6db45c7bc7-hh2xx\", \"passed\": true, \"summary\": \"ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)\", \"details\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\", \"track\": \"stable\", \"git_commit\": \"c4b8a28f5ef62fcfaf80e21200276a77f7d09421\"}}, {\"check\": \"smoke\", \"target\": \"credit-api-6db45c7bc7-hh2xx\", \"passed\": true, \"summary\": \"6 scores equal the registry model's\", \"details\": {\"rows\": 6, \"max_abs_diff\": 0.0, \"scores\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968], \"expected\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968]}}]}",
+          "role": "tool",
+          "tool_name": "get_deployment"
+        },
+        {
+          "content": "I see that the deployment shows the new version has already been removed automatically after a failed check. Let me now get the release checks to understand what happened.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T170224Z-9b9a34"
+                },
+                "index": 0,
+                "name": "get_release_checks"
+              },
+              "id": "call_zslhi0sb"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T170224Z-9b9a34\", \"passed\": false, \"checks\": [{\"check\": \"ready\", \"target\": \"credit-api-canary\", \"passed\": false, \"summary\": \"pod credit-api-canary-5564b6bbb7-4xwjx CrashLoopBackOff (1 restarts): ERROR:    Error loading ASGI app. Attribute \\\"application\\\" not found in module \\\"serving.app\\\".\", \"details\": {\"pods\": [{\"ready\": false, \"restarts\": 1, \"waiting\": \"CrashLoopBackOff\", \"image\": \"localhost:5001/mlops-serving@sha256:3464a17633283d3bd82376c970d92b37c98cb7026a9d227c9ac52a4c138d5b06\", \"terminating\": false, \"last_error\": \"ERROR:    Error loading ASGI app. Attribute \\\"application\\\" not found in module \\\"serving.app\\\".\", \"pod\": \"credit-api-canary-5564b6bbb7-4xwjx\"}]}}]}",
+          "role": "tool",
+          "tool_name": "get_release_checks"
+        },
+        {
+          "content": "I can see that the release checks failed. The first check was \"ready\" and it failed because the pod is in CrashLoopBackOff state with an error: \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'.\"\n\nThis is a critical issue - the new version cannot even start properly. Let me raise a concern about this failure.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T170224Z-9b9a34",
+                  "message": "The new version failed the ready check because the pod credit-api-canary-5564b6bbb7-4xwjx is in CrashLoopBackOff state with error \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'\". This indicates a code deployment issue where the application cannot be loaded properly, making it impossible for the new version to serve any traffic."
+                },
+                "index": 0,
+                "name": "raise_concern"
+              },
+              "id": "call_v2xj9380"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T170224Z-9b9a34\", \"recorded\": true, \"concerns_raised\": 1}",
+          "role": "tool",
+          "tool_name": "raise_concern"
+        },
+        {
+          "content": "Now I need to write a release summary before making the final decision.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T170224Z-9b9a34",
+                  "summary": "The new version of the credit default prediction model (agentic-20261030T231025Z-68579f) was released to production. However, automated checks failed: the ready check showed that the canary pod is in CrashLoopBackOff state with an error \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'\", indicating a code deployment issue where the application cannot be loaded properly. The new version was automatically removed and scaled to 0 replicas, while the current version continues serving all clients without interruption."
+                },
+                "index": 0,
+                "name": "write_release_summary"
+              },
+              "id": "call_cycf7nmx"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T170224Z-9b9a34\", \"recorded\": true}",
+          "role": "tool",
+          "tool_name": "write_release_summary"
+        },
+        {
+          "content": "Now I need to make the final decision. Since the release checks failed and the new version was automatically removed, I should submit a rollback decision.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "decision": "rollback",
+                  "deployment_id": "deploy-20261104T170224Z-9b9a34",
+                  "rationale": "The release checks failed: the ready check showed that the canary pod credit-api-canary-5564b6bbb7-4xwjx is in CrashLoopBackOff state with error \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'\". This indicates a critical code deployment issue where the application cannot be loaded properly, making it impossible for the new version to serve any traffic. The new version was automatically removed and scaled to 0 replicas, while the current version continues serving all clients without interruption."
+                },
+                "index": 0,
+                "name": "submit_decision"
+              },
+              "id": "call_6frnoxgj"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T170224Z-9b9a34\", \"recorded\": true, \"decision\": \"rollback\"}",
+          "role": "tool",
+          "tool_name": "submit_decision"
+        }
+      ],
+      "version": 1
+    },
+    "concerns": [
+      {
+        "at": "2026-11-04T17:02:51.997Z",
+        "concern": "The new version failed the ready check because the pod credit-api-canary-5564b6bbb7-4xwjx is in CrashLoopBackOff state with error \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'\". This indicates a code deployment issue where the application cannot be loaded properly, making it impossible for the new version to serve any traffic.",
+        "raised_by": "release_agent"
+      }
+    ],
+    "decided_by": "release_agent",
+    "decision": "rollback",
+    "details": {
+      "agent_decision": "rollback",
+      "agent_status": "decided",
+      "checks": 1,
+      "checks_passed": false,
+      "concerns": 1,
+      "failed_checks": [
+        "ready"
+      ],
+      "floor_applied": false
+    },
+    "llm": {
+      "calls": 5,
+      "input_tokens": 17053,
+      "latency_s": 17.31,
+      "output_tokens": 784
+    },
+    "reason": "release agent: rollback: The release checks failed: the ready check showed that the canary pod credit-api-canary-5564b6bbb7-4xwjx is in CrashLoopBackOff state with error \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'\". This indicates a critical code deployment issue where the application cannot be loaded properly, making it impossible for the new version to serve any traffic. The new version was automatically removed and scaled to 0 replicas, while the current version continues serving all clients without interruption."
+  },
+  "deployment_id": "deploy-20261104T170224Z-9b9a34",
+  "duration_s": 26.609,
+  "ended_at": "2026-11-04T17:03:00.656Z",
+  "image": {
+    "fault": "crash",
+    "git_commit": "c4b8a28f5ef62fcfaf80e21200276a77f7d09421",
+    "ref": "localhost:5001/mlops-serving@sha256:3464a17633283d3bd82376c970d92b37c98cb7026a9d227c9ac52a4c138d5b06"
+  },
+  "kind": "deploy",
+  "namespace": "credit-serving",
+  "outcome": {
+    "reason": "release agent: rollback: The release checks failed: the ready check showed that the canary pod credit-api-canary-5564b6bbb7-4xwjx is in CrashLoopBackOff state with error \"Error loading ASGI app. Attribute 'application' not found in module 'serving.app'\". This indicates a critical code deployment issue where the application cannot be loaded properly, making it impossible for the new version to serve any traffic. The new version was automatically removed and scaled to 0 replicas, while the current version continues serving all clients without interruption.",
+    "status": "rolled_back"
+  },
+  "phases": [
+    {
+      "detail": {
+        "tag": "localhost:5001/mlops-serving:agentic-20261030T231025Z-68579f-c4b8a28f5ef6"
+      },
+      "duration_s": 0.49,
+      "ended_at": "2026-11-04T17:02:28.427Z",
+      "phase": "build_image",
+      "started_at": "2026-11-04T17:02:27.937Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "image": "localhost:5001/mlops-serving@sha256:89da325d172be2144feb8d9c11df83dbeaeabb22fb305e87b64e1e07e8d36869"
+      },
+      "duration_s": 0.794,
+      "ended_at": "2026-11-04T17:02:29.222Z",
+      "phase": "push_image",
+      "started_at": "2026-11-04T17:02:28.428Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "base": "localhost:5001/mlops-serving@sha256:89da325d172be2144feb8d9c11df83dbeaeabb22fb305e87b64e1e07e8d36869",
+        "fault": "crash",
+        "image": "localhost:5001/mlops-serving@sha256:3464a17633283d3bd82376c970d92b37c98cb7026a9d227c9ac52a4c138d5b06"
+      },
+      "duration_s": 1.961,
+      "ended_at": "2026-11-04T17:02:31.183Z",
+      "phase": "build_broken_image",
+      "started_at": "2026-11-04T17:02:29.222Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "approved_by": "Amine Ammor",
+        "run_id": "agentic-20261030T231025Z-68579f"
+      },
+      "duration_s": 0.271,
+      "ended_at": "2026-11-04T17:02:34.318Z",
+      "phase": "resolve",
+      "started_at": "2026-11-04T17:02:34.047Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "replicas": {
+          "canary": 1,
+          "stable": 3
+        }
+      },
+      "duration_s": 0.08,
+      "ended_at": "2026-11-04T17:02:34.398Z",
+      "phase": "canary",
+      "started_at": "2026-11-04T17:02:34.318Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "passed": false
+      },
+      "duration_s": 8.416,
+      "ended_at": "2026-11-04T17:02:42.814Z",
+      "phase": "checks",
+      "started_at": "2026-11-04T17:02:34.398Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "canary": "scaled to 0"
+      },
+      "duration_s": 0.404,
+      "ended_at": "2026-11-04T17:02:43.218Z",
+      "phase": "rollback",
+      "started_at": "2026-11-04T17:02:42.814Z",
+      "status": "completed"
+    }
+  ],
+  "pipeline": "agentic",
+  "requested": {
+    "by": "LukeAmmor",
+    "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/41873532348",
+    "target": "agentic-20261030T231025Z-68579f",
+    "via": "ci"
+  },
+  "schema_version": 2,
+  "started_at": "2026-11-04T17:02:34.047Z",
+  "target": {
+    "approval": {
+      "approver": "Amine Ammor",
+      "at": "2026-10-30T23:16:50.542Z",
+      "decision": "approve",
+      "reason": "Agentic v1 run, identical model to production (agreement 1.0). Block K release test."
+    },
+    "git_commit": "c4b8a28f5ef62fcfaf80e21200276a77f7d09421",
+    "is_production": true,
+    "model": {
+      "bucket": "models",
+      "format": "skops",
+      "key": "candidates/agentic-20261030T231025Z-68579f/model.skops",
+      "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "version_id": "7ebc80e3-adf3-40c9-be7f-64e0ac0a4466"
+    },
+    "pipeline": "agentic",
+    "run_id": "agentic-20261030T231025Z-68579f"
+  }
+}
