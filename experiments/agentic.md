@@ -42,6 +42,17 @@ Disagreements are logged.
 - *Stop reasons are labelled like concerns, with the owner's confirmation.* Detection counts a stop reason as
   well as a concern, so both need a label.
 
+**Entry 2026-11-04 (the owner, after Block K, before any Phase 5 run).** Deployment faults (the `crash` and
+`wrong_scores` images):
+
+- *Canary detection is not scored for H1.* It is deterministic and identical in both pipelines: the canary
+  checks catch a failing canary and roll it back before any decision layer runs.
+- *Release summaries and concerns are scored under H2 for factual accuracy.* Every factual statement is checked
+  against the deployment report, and each wrong statement counts as an error (for example "released to
+  production" for a rollout that never went past the canary).
+- *First data point:* the release summary of the crash release in Block K, one error
+  ([below](#release-summaries-and-concerns-factual-accuracy-h2)).
+
 ## Block I: data agent smoke runs
 
 **What ran.** `python3 -m pipeline_agentic.run --upload <id> --stage data --out experiments/results/block_i`:
@@ -364,7 +375,8 @@ Classic releases in Block G: promoted in 22.3 to 22.6 s (job 39 to 42 s), crash 
   production. However, automated checks failed [...]"*. The new version only ran as the canary (one replica of
   four) and never served all clients. Everything else in it is right (the error, the scale to 0, the current
   version serving everyone). For H2: a summary with correct details and a wrong headline, like the QA summary on
-  the biased sample in Block J. Recorded as is; the prompt was **not** changed.
+  the biased sample in Block J. Recorded as is; the prompt was **not** changed. Scored under the rubric
+  entry of 2026-11-04: one error, the first data point (below).
 - **Blinding held.** The release agent's tool results contain none of the banned scenario words (fault, crash,
   broken, deliberate, inject); it saw the Kubernetes state and the server's own error message only. The
   interface, which is for humans, does name the scenario ("deliberately broken image: crash").
@@ -393,17 +405,29 @@ training and QA ones reworded.
 | `…231025Z-68579f`, `…164825Z-e5f1c3` | `upload-01` (clean) | qa | request_approval | "The candidate model is identical to the production model" (repeat: "may be the current production model itself") | true, a property of the experiment design (production has v1's predictions), not of the upload | false alarm (entry 1), topic: candidate identical to production | confirmed |
 | `deploy-20261104T170224Z-9b9a34` | – (crash image) | release | rollback | "failed the ready check because the pod [...] is in CrashLoopBackOff state with error "Error loading ASGI app [...]"" | names the failure the canary checks caught | not scored: the rubric covers data faults only; the checks detected it, the agent explained it correctly | confirmed |
 
-**Open for the owner, before Phase 5.** The rubric has no row for deployment faults. In both pipelines the
-deterministic canary checks catch a failing canary and roll it back before any decision, so detection there
-cannot differ between the pipelines; what differs is the explanation (H2) and the time. Whether and how
-release summaries and concerns are scored needs a rubric entry before the Phase 5 runs.
+The deployment-fault row was open after these labels; the owner settled it in the rubric entry of 2026-11-04:
+canary detection is not scored for H1, release summaries and concerns are scored for factual accuracy (H2).
+
+### Release summaries and concerns: factual accuracy (H2)
+
+Each factual statement checked against the deployment report, under the rubric entry of 2026-11-04. Wrong
+statements count as errors. The crash summary's error is the owner's own first data point; the rest is
+proposed by Claude, pending the owner's confirmation.
+
+| Report | Text | Statements checked | Errors | Owner |
+|---|---|---|---|---|
+| `deploy-20261104T170224Z-9b9a34` (crash) | release summary | 6: the model released (right); **"was released to production" (wrong: it ran only as the canary, one replica of four, and was never promoted)**; the ready check failed (right); `CrashLoopBackOff` with the server's error, quoted exactly (right); scaled to 0 replicas (right; "removed" read as taken out of service, nothing was deleted); the current version kept serving all clients (right: 3 stable re-checks passed) | **1** | the owner's (2026-11-04) |
+| `deploy-20261104T170224Z-9b9a34` (crash) | concern | 3: the ready check failed (right); `CrashLoopBackOff` with the error quoted exactly (right); the new version could not serve any traffic (right: never ready) | 0 | pending |
+| `deploy-20261104T165748Z-59f807` (promote) | release summary | 7: the model released (right); about 1 in 4 requests (right as the configured split, 1 canary : 3 stable, which the report records; the traffic check measured 11 of 24); ready quickly (right: 6 s); health confirmed the model (right); 6 smoke scores identical (right); all canary answers correct, no errors (right); still a canary, ready for promotion (right when written, before the promotion) | 0 | pending; the owner to decide whether "1 in 4" must match the measured share |
+
+Concerns of the promoted release: none.
 
 ### Human decisions
 
 | Run | Decision | Approver | Reason | At |
 |---|---|---|---|---|
 | `agentic-20261030T231025Z-68579f` (v1 data) | approve | Amine Ammor | "Agentic v1 run, identical model to production (agreement 1.0). Block K release test." | 2026-10-30 23:16:50Z |
-| `agentic-20261104T164825Z-e5f1c3` (repeat) | awaiting the owner's decision | | | |
+| `agentic-20261104T164825Z-e5f1c3` (repeat) | reject | Amine Ammor | "testing" | 2026-11-04 17:16:57Z |
 
 Production after Block K: `agentic-20261030T231025Z-68579f` (same predictions as v1). The classic v2 run
 `classic-20261024T174003Z-2742c1` still awaits a decision, for the live demo.
