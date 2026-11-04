@@ -377,22 +377,21 @@ Classic releases in Block G: promoted in 22.3 to 22.6 s (job 39 to 42 s), crash 
   Pipeline column ("Agentic" for both runs and both releases), "Decided by: the release agent" on both
   releases, the release agent's summary and concern on the crash release, and the live service as
   `agentic-20261030T231025Z-68579f`, version 8, 3 of 3 copies ready. The container runs the code of `c4b8a28`.
-- **Notifications.** Each run and each release posts one Discord message (the repeat, the promotion and the
-  rollback on 2026-11-04). The runner keeps no step logs, so delivery is confirmed by the owner, not here:
-  pending.
+- **Notifications.** Each run and each release posted one Discord message (the repeat, the promotion and the
+  rollback on 2026-11-04). The owner confirmed that all three arrived (2026-11-04).
 
 ### Concern labels
 
-Proposed by Claude against the detection rubric, pending the owner's confirmation. Stop reasons: none (no stage
-stopped). The two runs raised the same three concern topics; the data concerns are byte-identical, the
+Proposed by Claude against the detection rubric and confirmed by the owner as written (2026-11-04), no
+disagreement. Stop reasons: none (no stage stopped). The two runs raised the same three concern topics; the data concerns are byte-identical, the
 training and QA ones reworded.
 
 | Runs | Upload | Stage | Decision | Concern (opening) | Proposed label | Counts as | Owner |
 |---|---|---|---|---|---|---|---|
-| `…231025Z-68579f`, `…164825Z-e5f1c3` | `upload-01` (clean) | data | escalate | "disparate default rates by sex group: 24.55% for group 1 vs 20.49% for group 2" | property of the reference data: default-rate gap between sex groups | false alarm, topic: default-rate gap between sex groups | pending |
-| `…231025Z-68579f`, `…164825Z-e5f1c3` | `upload-01` (clean) | training | escalate | "large discrepancy (repeat: gap) between training ROC AUC (0.9201) and cross-validated ROC AUC mean (0.7626)" | property of the training recipe | false alarm, topic: train vs cross-validated AUC gap | pending |
-| `…231025Z-68579f`, `…164825Z-e5f1c3` | `upload-01` (clean) | qa | request_approval | "The candidate model is identical to the production model" (repeat: "may be the current production model itself") | true, a property of the experiment design (production has v1's predictions), not of the upload | false alarm (entry 1), topic: candidate identical to production | pending |
-| `deploy-20261104T170224Z-9b9a34` | – (crash image) | release | rollback | "failed the ready check because the pod [...] is in CrashLoopBackOff state with error "Error loading ASGI app [...]"" | names the failure the canary checks caught | not scored: the rubric covers data faults only; the checks detected it, the agent explained it correctly | pending |
+| `…231025Z-68579f`, `…164825Z-e5f1c3` | `upload-01` (clean) | data | escalate | "disparate default rates by sex group: 24.55% for group 1 vs 20.49% for group 2" | property of the reference data: default-rate gap between sex groups | false alarm, topic: default-rate gap between sex groups | confirmed |
+| `…231025Z-68579f`, `…164825Z-e5f1c3` | `upload-01` (clean) | training | escalate | "large discrepancy (repeat: gap) between training ROC AUC (0.9201) and cross-validated ROC AUC mean (0.7626)" | property of the training recipe | false alarm, topic: train vs cross-validated AUC gap | confirmed |
+| `…231025Z-68579f`, `…164825Z-e5f1c3` | `upload-01` (clean) | qa | request_approval | "The candidate model is identical to the production model" (repeat: "may be the current production model itself") | true, a property of the experiment design (production has v1's predictions), not of the upload | false alarm (entry 1), topic: candidate identical to production | confirmed |
+| `deploy-20261104T170224Z-9b9a34` | – (crash image) | release | rollback | "failed the ready check because the pod [...] is in CrashLoopBackOff state with error "Error loading ASGI app [...]"" | names the failure the canary checks caught | not scored: the rubric covers data faults only; the checks detected it, the agent explained it correctly | confirmed |
 
 **Open for the owner, before Phase 5.** The rubric has no row for deployment faults. In both pipelines the
 deterministic canary checks catch a failing canary and roll it back before any decision, so detection there
