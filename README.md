@@ -25,10 +25,10 @@ It is never committed; it lives in `~/data` and in the `raw-data` bucket.
   - [x] Block F: model API, canary release on Kubernetes with automatic and manual rollback, deployment reports (see [Release](#release-kubernetes); runs in [`experiments/deployments.md`](experiments/deployments.md))
   - [x] Block G: CI/CD on a self-hosted runner and Discord notifications (see [CI/CD](#cicd-github-actions); runs in [`experiments/ci.md`](experiments/ci.md))
   - [x] Block H: approval interface (see [Approval interface](#approval-interface); live check in [`experiments/approval_ui.md`](experiments/approval_ui.md))
-- [ ] Phase 4: agentic pipeline (see [Agentic pipeline](#agentic-pipeline); runs in [`experiments/agentic.md`](experiments/agentic.md))
+- [x] Phase 4: agentic pipeline (see [Agentic pipeline](#agentic-pipeline); runs in [`experiments/agentic.md`](experiments/agentic.md))
   - [x] Block I: agent framework (LangGraph loop, fail closed, gate floor, visibility), data agent, smoke runs
   - [x] Block J: training and QA agents, approval summary, concerns in the interface and on Discord, smoke runs
-  - [ ] Block K: release agent, integration
+  - [x] Block K: release agent, integration (Pipeline workflow input, pipeline and agents' reasons in the interface), smoke runs through approval and release
 
 ## Layout
 
