@@ -63,6 +63,9 @@ Scoring of the agents' texts under H2:
   (`agentic-20261030T213313Z-c922c2`), which calls the `sex` drift something that "does not indicate a problem"
   ([finding](#finding-the-data-and-qa-agents-disagree-on-the-biased-sample)).
 
+**Phase 5 pre-registration** (2026-11-04): tag `phase5-preregistration` holds this rubric with the entries above,
+together with the [Phase 5 protocol](phase5_protocol.md) and the analysis script that applies it.
+
 ## Block I: data agent smoke runs
 
 **What ran.** `python3 -m pipeline_agentic.run --upload <id> --stage data --out experiments/results/block_i`:

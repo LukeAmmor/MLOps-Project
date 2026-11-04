@@ -1,11 +1,13 @@
 # Phase 5 protocol
 
-**Status: accepted by the owner on 2026-11-04 (choices 1 to 16), with one change (the batch is started
-through CI, one Experiment workflow run per session: [Procedure](#procedure)).** Written by Claude on
+**Status: pre-registered on 2026-11-04, tag `phase5-preregistration`** (this protocol, the
+[detection rubric](agentic.md#detection-rubric-pre-registered) with its entries up to 2026-11-04, the frozen
+agents of tag `agents-frozen-v1`, the batch driver, the Experiment workflow and the analysis script, as
+committed there). Accepted by the owner on 2026-11-04 (choices 1 to 16), with one change (the batch is
+started through CI, one Experiment workflow run per session: [Procedure](#procedure)). Written by Claude on
 2026-11-04 while the owner was away; every design choice is listed with its reason in [Choices](#choices).
-Nothing in it has been run. The open items are in [Before Phase 5](#before-phase-5); the version committed
-with items 1 to 5 done, before the first Phase 5 run, is the pre-registration. Later changes get a dated entry with the reason and apply only to later
-runs (as for the [detection rubric](agentic.md#detection-rubric-pre-registered)).
+No Phase 5 run before the tag. Later changes get a dated entry with the reason and apply only to later runs
+(as for the rubric); every session runs the tagged commit.
 
 This file maps upload ids to fault scenarios. Like every `experiments/*.md` file it is kept out of the
 pipeline image (`.dockerignore`), so no step and no agent can read it.
@@ -28,7 +30,7 @@ reason.
 
 | Item | Value |
 |---|---|
-| Code | one Phase 5 commit, a descendant of tag `agents-frozen-v1`, clean tree (`git_dirty: false`) |
+| Code | the commit tagged `phase5-preregistration` (a descendant of `agents-frozen-v1`), clean tree (`git_dirty: false`), started through CI (`trigger.via: ci`) |
 | Agents | version 1, prompt and definition hashes as frozen (CLAUDE.md; `tests/test_agents.py` `FROZEN`) |
 | LLM | `qwen3.5:9b`, model digest `56671c2a…`, Ollama 0.40.13, thinking off, temperature 0, seed 2026, `num_ctx` 8192, `num_predict` 1024 |
 | Study gate | `configs/quality_gate.yaml`, SHA-256 `202b4306…` (`group_distribution` off) |
@@ -104,26 +106,37 @@ secondary configuration, never the main one).
 
 ## Procedure
 
-- **Experiment workflow** (owner's change, 2026-11-04; to be written, `.github/workflows/experiment.yml`). Each
-  session is one run of an "Experiment" workflow, `workflow_dispatch` only, started by the owner on GitHub like
-  Pipeline and Release. Its inputs name the part (main pipeline runs, main releases, thinking-on pilot,
-  thinking-on runs) and the repeats. One job on the self-hosted runner: the project's `.env` read in place,
-  a checkout with full history and tags (so the driver can check that the commit descends from
-  `agents-frozen-v1`), then the batch driver below. Job `timeout-minutes` 180 (a session takes about 1.5 hours
-  with margin); the driver step has no step timeout, as the orchestrator steps of Block G (every run keeps its
-  orchestrator's own stage limits). Every record carries `trigger.via: ci` and the link to the Experiment run.
-  While a session runs the runner is busy: other workflows (Tests on a push) wait in its queue, so nothing is
-  pushed during a session.
-- **Batch driver** (to be written, `experiments/phase5_batch.py`, standard library only, runs on the host,
-  started by the Experiment workflow). It calls the same orchestrators the CI workflows call
-  (`python3 -m pipeline_classic.run` or `pipeline_agentic.run` with `--upload`, `--gate`, `--no-notify`, `--out`, and
-  `python3 -m pipeline_classic.release deploy --run … --fault … --out …`) one at a time. Before starting it
-  refuses a dirty tree, agent hashes other than the frozen ones, another Ollama version or model digest, or
-  another production model. It writes a manifest (JSON lines): session, repeat, position, cell, run or
-  deployment id, exit code, host wall time, start and end.
+- **Experiment workflow** (owner's change, 2026-11-04; `.github/workflows/experiment.yml`). Each session is one
+  run of the "Experiment" workflow, `workflow_dispatch` only, started by the owner on GitHub like Pipeline and
+  Release. Inputs: `pipeline_repeats` (for example `1-3`), `release_repeats` (for example `1-5`, or `none`) and
+  `dry_run` (on by default, so a real session is a deliberate choice). One job on the self-hosted runner: the
+  project's `.env` read in place, a checkout of the tag `phase5-preregistration` (whatever branch the
+  workflow is started from) with full history and tags, then the batch driver below. The secondary
+  (thinking-on) configuration needs its own commit, so its sessions come with a later workflow change. Job
+  `timeout-minutes` 180 (a session takes about 1.5 hours with margin); the driver step has no step timeout,
+  as the orchestrator steps of Block G (every run keeps its orchestrator's own stage limits). Every record
+  carries `trigger.via: ci` and the link to the Experiment run. While a session runs the runner is busy:
+  other workflows (Tests on a push) wait in its queue, so nothing is pushed during a session.
+- **Batch driver** (`experiments/phase5_batch.py`, standard library only, runs on the host, started by the
+  Experiment workflow). It calls the same orchestrators the CI workflows call
+  (`python3 -m pipeline_classic.run` or `pipeline_agentic.run` with `--upload`, `--gate`, `--no-notify`,
+  `--out`, and `python3 -m pipeline_classic.release deploy --run … [--fault …] --no-notify --out …`) one at a
+  time. Before starting it refuses: a commit other than the tagged one, or one not descending from
+  `agents-frozen-v1`; a dirty tree; agent hashes other than the frozen ones; gate configs with other SHA-256;
+  another Ollama version or model digest (checked from a container, with the agents' own client); another
+  production model in the registry (pipeline runs); a cluster whose stable version is not production, or
+  with a canary running (releases); a repeat already complete in an earlier session. It writes a manifest
+  (JSON lines): a session line with every precheck, then per item its repeat, position, cell, attempt, run
+  or deployment id, exit code, outcome, host wall time, start and end, then an end line (complete,
+  interrupted or error). `--dry-run` (the workflow's default) does the prechecks and the warm-up and prints
+  the plan: no run, no release, no manifest, and its Discord message says so.
 - **Sessions.** The owner starts each session (one Experiment run); nothing else runs on the GPU or in Docker
   meanwhile (the `iris-*` containers of the other project stay as they are). Pipeline runs first, then
-  releases. A session ends after a complete repeat.
+  releases. A session ends after a complete repeat. Session 1: `pipeline_repeats` `1-3`, `release_repeats`
+  `none`; session 2: `pipeline_repeats` `4-5`, `release_repeats` `1-5`. Each is preceded by a dry run.
+  Releases never change the registry's production model (only an approval does); a release session cut
+  short between the two healthy releases leaves v1 serving, and the next release session refuses to start
+  until the owner has released production again (Release workflow, logged as a deviation).
 - **Warm-up.** Before a session's first agentic run the driver sends one short chat to Ollama with the
   agents' `num_ctx` (not recorded as a run), so the first agentic run does not carry the cold load (up to
   80 s) that the classic one never pays. Model loads still happen (Ollama unloads after a few idle minutes)
@@ -141,7 +154,10 @@ secondary configuration, never the main one).
   interface; what to do with them afterwards is the owner's decision.
 - **Failures.** An infrastructure failure outside the decision layer (storage or MLflow unreachable, Docker
   restarted) is rerun once; both records are kept and reported. Anything the decision layer does (a stop by
-  `agent_guard`, a limit reached, a refused call) is a result and is never rerun.
+  `agent_guard`, a limit reached, a refused call) is a result and is never rerun. In the driver: an item that
+  ends `failed` (exit 1, or no result at all) is run once more at once. `failed` is kept for crashes, never
+  for a decision (an agent that does not decide ends as stopped by `agent_guard`, Block I), so a decision is
+  never rerun; the analysis uses the second attempt and reports both.
 - **Deviations** from this protocol are logged with date and reason in the Phase 5 results file.
 
 ## Metrics per hypothesis
@@ -251,9 +267,21 @@ and status line)?
 
 ## Analysis and reporting
 
-- An analysis script (to be written, `experiments/phase5_analysis.py`, pandas and SciPy from the pipeline
-  image, nothing new) reads the local copies and the manifest, applies the inclusion checks, and writes the
-  tables. Labels come from a file the owner confirms, never from the script.
+- The analysis script (`experiments/phase5_analysis.py`, SciPy and PyYAML from the pipeline image, nothing
+  new; run in that image with the repository mounted read-only) reads the manifests and the local copies,
+  applies the inclusion checks of [What is fixed](#what-is-fixed) (every excluded item listed with its
+  reason), and writes `report.md` and `report.json`. A repeat counts from the first session in which every
+  one of its cells ran; a cut-short repeat is excluded. The upload-to-scenario mapping is read from
+  `experiments/datasets.yaml` at run time, never written in the script (it is in the image).
+- Labels live in `experiments/results/phase5/labels.json`, one entry per distinct text (SHA-256): its kind
+  (concern, agent stop reason, approval summary, release summary, release concern), where it occurred, the
+  label Claude proposes and the label the owner confirms (faulty property named, topic, statements, factual
+  errors, misleading judgement). `phase5_analysis.py texts` adds new texts unlabelled; the script never
+  labels. Only confirmed labels count: a detection that depends on a missing label is reported as waiting
+  for labels, with no interval.
+- Agent level (H1): stops decided by an agent (`data_agent`, `training_agent`, `qa_agent`) and concerns;
+  pipeline level adds stops by the gate floor (`quality_gate`, mapped through the rule names like the
+  classic stops) and by `agent_guard`.
 - Counts with exact (Clopper-Pearson) 95% intervals; times and token counts as medians, interquartile ranges
   and ranges. With 5 repeats per cell, these are smoke-sized samples for variance: 5 of 5 has a lower 95%
   bound of 0.48. The report says so rather than claiming significance.
@@ -304,9 +332,10 @@ Storage: about 8.5 MB of reports per full run plus models and MLflow artifacts, 
 4. Done (2026-11-04): the canary traffic check stays as it is; the 11 of 24 was chance, not connection reuse
    ([deployments.md](deployments.md#canary-traffic-share-checked-2026-11-04-after-block-k)). Phase 5 reports
    the per-release counts and the pooled share.
-5. Write and test the Experiment workflow, the batch driver and the analysis script (fake runs only, no
-   Phase 5 run).
-6. Commit the protocol with items 1 to 5 done (the pre-registration), then the first session.
+5. Done (2026-11-04): the Experiment workflow, the batch driver and the analysis script, tested with fakes
+   and stored records of Blocks D to K only (`tests/test_phase5_batch.py`, `tests/test_phase5_analysis.py`,
+   `tests/test_workflows.py`); the driver's prechecks were also run live, read-only (no run, no record).
+6. Done (2026-11-04): the pre-registration, tag `phase5-preregistration`. Next: a dry run, then session 1.
 7. Before the secondary sessions (after the main matrix): add the thinking-on configuration and its `FROZEN`
    entries, then the pilot.
 8. Before the first participant (the materials come from the first repeat): the study copy of the interface,
