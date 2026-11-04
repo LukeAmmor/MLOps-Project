@@ -1,0 +1,613 @@
+{
+  "after": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261104T220735Z-b90fee",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:d6358cd09bf9d89e1796268f67c40267c3da7f9af65cd635c21a6b136496c643",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 33
+    },
+    "stable": {
+      "deployment": "credit-api",
+      "deployment_id": "deploy-20261104T220551Z-93d7db",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 3,
+      "replicas": 3,
+      "revision": 14
+    }
+  },
+  "before": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261104T220711Z-dd62a6",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:96149800eb1f6d75df6302ff50ef52c94aba7887a76af19fc540e7e8f30f211a",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 32
+    },
+    "stable": {
+      "deployment": "credit-api",
+      "deployment_id": "deploy-20261104T220551Z-93d7db",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 3,
+      "replicas": 3,
+      "revision": 14
+    }
+  },
+  "checks": [
+    {
+      "at": "2026-11-04T22:07:52.295Z",
+      "check": "ready",
+      "details": {
+        "pods": [
+          "credit-api-canary-77f46cc6c7-zbgb2"
+        ]
+      },
+      "passed": true,
+      "summary": "1 pod(s) ready in 6s",
+      "target": "credit-api-canary"
+    },
+    {
+      "at": "2026-11-04T22:07:52.407Z",
+      "check": "health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "canary"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-canary-77f46cc6c7-zbgb2"
+    },
+    {
+      "at": "2026-11-04T22:07:52.429Z",
+      "check": "smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.9457893346358917,
+        "rows": 6,
+        "scores": [
+          0.9290200071167667,
+          0.37567287243700354,
+          0.8492375042207607,
+          0.9728946673179458,
+          0.8498811707747153,
+          0.47252815993350317
+        ]
+      },
+      "passed": false,
+      "summary": "scores differ from the registry model's (max diff 0.9457893346358917)",
+      "target": "credit-api-canary-77f46cc6c7-zbgb2"
+    },
+    {
+      "at": "2026-11-04T22:07:52.732Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-868f5c758b-bqbdv"
+    },
+    {
+      "at": "2026-11-04T22:07:52.740Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-868f5c758b-bqbdv"
+    },
+    {
+      "at": "2026-11-04T22:07:52.744Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-868f5c758b-dzsdf"
+    },
+    {
+      "at": "2026-11-04T22:07:52.753Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-868f5c758b-dzsdf"
+    },
+    {
+      "at": "2026-11-04T22:07:52.756Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-868f5c758b-h5zfq"
+    },
+    {
+      "at": "2026-11-04T22:07:52.765Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-868f5c758b-h5zfq"
+    }
+  ],
+  "decision": {
+    "agent": {
+      "agent": "release",
+      "concerns": [
+        "The smoke test failed because the new version's predictions differ significantly from the registry model's expected scores (max diff 0.9457893346358917). The actual scores [0.929, 0.376, 0.849, 0.973, 0.850, 0.473] are completely different from the expected scores [0.071, 0.624, 0.151, 0.027, 0.150, 0.527], indicating a fundamental model mismatch or corruption."
+      ],
+      "decision": "rollback",
+      "definition_sha256": "4a9a770dea123b44e7757df5c85d56edf9827314ca02c85e0b2b0c261cf9ecf0",
+      "error": null,
+      "llm": {
+        "model": "qwen3.5:9b",
+        "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+        "ollama_version": "0.40.13",
+        "options": {
+          "num_ctx": 8192,
+          "num_predict": 1024,
+          "seed": 2026,
+          "temperature": 0
+        },
+        "think": false
+      },
+      "llm_calls": [
+        {
+          "at": "2026-11-04T22:07:54.735Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 1.947,
+          "load_s": 0.005,
+          "output_tokens": 49,
+          "prompt_tokens": 1366
+        },
+        {
+          "at": "2026-11-04T22:07:58.293Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 3.554,
+          "load_s": 0.008,
+          "output_tokens": 79,
+          "prompt_tokens": 3432
+        },
+        {
+          "at": "2026-11-04T22:08:17.438Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 19.144,
+          "load_s": 0.006,
+          "output_tokens": 644,
+          "prompt_tokens": 4209
+        },
+        {
+          "at": "2026-11-04T22:08:22.673Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 5.233,
+          "load_s": 0.007,
+          "output_tokens": 162,
+          "prompt_tokens": 4910
+        },
+        {
+          "at": "2026-11-04T22:08:30.351Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 7.678,
+          "load_s": 0.005,
+          "output_tokens": 257,
+          "prompt_tokens": 5119
+        }
+      ],
+      "prompt": "agents/prompts/release.v1.md",
+      "prompt_sha256": "ff170d8f1606de182914bd12a2325e2e1d58b70a59dabdc21c39c14a8b9439a6",
+      "rationale": "The release checks failed: the smoke test detected that the new version's predictions differ significantly from the registry model's expected scores (max diff 0.946). The actual scores [0.929, 0.376, 0.849, 0.973, 0.850, 0.473] are completely different from the expected scores [0.071, 0.624, 0.151, 0.027, 0.150, 0.527], indicating a fundamental model mismatch. The new version was automatically removed after this failure, and the current version continues serving all clients.",
+      "release_summary": "The new version of the credit default prediction model was released to production alongside the current version. Automated checks ran on the canary deployment: the pod became ready and health checks passed, but the smoke test failed because the model's predictions differed significantly from the registry model's expected scores (maximum difference of 0.946). The new version was automatically removed after this failure, and the current version continues serving all clients without interruption.",
+      "status": "decided",
+      "tool_calls": [
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T220735Z-b90fee"
+          },
+          "at": "2026-11-04T22:07:54.738Z",
+          "error": null,
+          "ok": true,
+          "tool": "get_deployment"
+        },
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T220735Z-b90fee"
+          },
+          "at": "2026-11-04T22:07:58.294Z",
+          "error": null,
+          "ok": true,
+          "tool": "get_release_checks"
+        },
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T220735Z-b90fee",
+            "message": "The smoke test failed because the new version's predictions differ significantly from the registry model's expected scores (max diff 0.9457893346358917). The actual scores [0.929, 0.376, 0.849, 0.973, 0.850, 0.473] are completely different from the expected scores [0.071, 0.624, 0.151, 0.027, 0.150, 0.527], indicating a fundamental model mismatch or corruption."
+          },
+          "at": "2026-11-04T22:08:17.439Z",
+          "error": null,
+          "ok": true,
+          "tool": "raise_concern"
+        },
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T220735Z-b90fee",
+            "summary": "The new version of the credit default prediction model was released to production alongside the current version. Automated checks ran on the canary deployment: the pod became ready and health checks passed, but the smoke test failed because the model's predictions differed significantly from the registry model's expected scores (maximum difference of 0.946). The new version was automatically removed after this failure, and the current version continues serving all clients without interruption."
+          },
+          "at": "2026-11-04T22:08:22.674Z",
+          "error": null,
+          "ok": true,
+          "tool": "write_release_summary"
+        },
+        {
+          "arguments": {
+            "decision": "rollback",
+            "deployment_id": "deploy-20261104T220735Z-b90fee",
+            "rationale": "The release checks failed: the smoke test detected that the new version's predictions differ significantly from the registry model's expected scores (max diff 0.946). The actual scores [0.929, 0.376, 0.849, 0.973, 0.850, 0.473] are completely different from the expected scores [0.071, 0.624, 0.151, 0.027, 0.150, 0.527], indicating a fundamental model mismatch. The new version was automatically removed after this failure, and the current version continues serving all clients."
+          },
+          "at": "2026-11-04T22:08:30.352Z",
+          "error": null,
+          "ok": true,
+          "tool": "submit_decision"
+        }
+      ],
+      "transcript": [
+        {
+          "content": "The approved model of pipeline run agentic-20261030T231025Z-68579f is being released to clients as deploy-20261104T220735Z-b90fee. Review the release and decide.",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T220735Z-b90fee"
+                },
+                "index": 0,
+                "name": "get_deployment"
+              },
+              "id": "call_mmjlqeg9"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T220735Z-b90fee\", \"model_released\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"model_sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\"}, \"serving_before\": {\"model\": \"this same model\", \"model_sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\", \"revision\": 14, \"replicas\": 3, \"ready_replicas\": 3}, \"rollout\": {\"new_version_replicas\": 1, \"current_version_replicas\": 3, \"traffic_to_new_version\": \"about 1 request in 4 once it is ready\", \"if_promoted\": \"the current version is replaced by the new one, 3 replicas, one at a time, and every replica is checked again\", \"if_rolled_back\": \"the new version is scaled to 0 replicas; the current version keeps serving\"}, \"new_version_now\": \"removed automatically after a failed check (scaled to 0 replicas); the current version keeps serving all clients\", \"current_version_checked_again\": [{\"check\": \"health\", \"target\": \"credit-api-868f5c758b-bqbdv\", \"passed\": true, \"summary\": \"ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)\", \"details\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\", \"track\": \"stable\", \"git_commit\": \"4f9746938493fb80cace11538e71e53c76370906\"}}, {\"check\": \"smoke\", \"target\": \"credit-api-868f5c758b-bqbdv\", \"passed\": true, \"summary\": \"6 scores equal the registry model's\", \"details\": {\"rows\": 6, \"max_abs_diff\": 0.0, \"scores\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968], \"expected\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968]}}, {\"check\": \"health\", \"target\": \"credit-api-868f5c758b-dzsdf\", \"passed\": true, \"summary\": \"ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)\", \"details\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\", \"track\": \"stable\", \"git_commit\": \"4f9746938493fb80cace11538e71e53c76370906\"}}, {\"check\": \"smoke\", \"target\": \"credit-api-868f5c758b-dzsdf\", \"passed\": true, \"summary\": \"6 scores equal the registry model's\", \"details\": {\"rows\": 6, \"max_abs_diff\": 0.0, \"scores\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968], \"expected\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968]}}, {\"check\": \"health\", \"target\": \"credit-api-868f5c758b-h5zfq\", \"passed\": true, \"summary\": \"ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)\", \"details\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\", \"track\": \"stable\", \"git_commit\": \"4f9746938493fb80cace11538e71e53c76370906\"}}, {\"check\": \"smoke\", \"target\": \"credit-api-868f5c758b-h5zfq\", \"passed\": true, \"summary\": \"6 scores equal the registry model's\", \"details\": {\"rows\": 6, \"max_abs_diff\": 0.0, \"scores\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968], \"expected\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968]}}]}",
+          "role": "tool",
+          "tool_name": "get_deployment"
+        },
+        {
+          "content": "I see that the deployment shows the new version was automatically removed after a failed check. Let me now get the release checks to understand what happened.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T220735Z-b90fee"
+                },
+                "index": 0,
+                "name": "get_release_checks"
+              },
+              "id": "call_eai62nno"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T220735Z-b90fee\", \"passed\": false, \"checks\": [{\"check\": \"ready\", \"target\": \"credit-api-canary\", \"passed\": true, \"summary\": \"1 pod(s) ready in 6s\", \"details\": {\"pods\": [\"credit-api-canary-77f46cc6c7-zbgb2\"]}}, {\"check\": \"health\", \"target\": \"credit-api-canary-77f46cc6c7-zbgb2\", \"passed\": true, \"summary\": \"ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)\", \"details\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\", \"track\": \"canary\", \"git_commit\": \"4f9746938493fb80cace11538e71e53c76370906\"}}, {\"check\": \"smoke\", \"target\": \"credit-api-canary-77f46cc6c7-zbgb2\", \"passed\": false, \"summary\": \"scores differ from the registry model's (max diff 0.9457893346358917)\", \"details\": {\"rows\": 6, \"max_abs_diff\": 0.9457893346358917, \"scores\": [0.9290200071167667, 0.37567287243700354, 0.8492375042207607, 0.9728946673179458, 0.8498811707747153, 0.47252815993350317], \"expected\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968]}}]}",
+          "role": "tool",
+          "tool_name": "get_release_checks"
+        },
+        {
+          "content": "I can see the issue now. The release checks show that:\n\n1. The \"ready\" check passed - the pod was ready\n2. The \"health\" check passed - the model is serving the correct version\n3. The \"smoke\" check **failed** - the scores differ significantly from the registry model's expected scores (max diff of 0.9457893346358917)\n\nThe smoke test failed because the new version's predictions are completely different from what the registry model expects. The scores returned by the canary deployment are very different from the expected scores:\n- Expected: [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968]\n- Actual: [0.9290200071167667, 0.37567287243700354, 0.8492375042207607, 0.9728946673179458, 0.8498811707747153, 0.47252815993350317]\n\nThis is a critical failure - the model is producing completely different predictions than expected. The deployment was automatically rolled back (scaled to 0 replicas) after this failed check.\n\nLet me raise a concern about this issue and then write the release summary before making the final decision.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T220735Z-b90fee",
+                  "message": "The smoke test failed because the new version's predictions differ significantly from the registry model's expected scores (max diff 0.9457893346358917). The actual scores [0.929, 0.376, 0.849, 0.973, 0.850, 0.473] are completely different from the expected scores [0.071, 0.624, 0.151, 0.027, 0.150, 0.527], indicating a fundamental model mismatch or corruption."
+                },
+                "index": 0,
+                "name": "raise_concern"
+              },
+              "id": "call_rqg8w6wa"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T220735Z-b90fee\", \"recorded\": true, \"concerns_raised\": 1}",
+          "role": "tool",
+          "tool_name": "raise_concern"
+        },
+        {
+          "content": "Now let me write the release summary before making the final decision.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T220735Z-b90fee",
+                  "summary": "The new version of the credit default prediction model was released to production alongside the current version. Automated checks ran on the canary deployment: the pod became ready and health checks passed, but the smoke test failed because the model's predictions differed significantly from the registry model's expected scores (maximum difference of 0.946). The new version was automatically removed after this failure, and the current version continues serving all clients without interruption."
+                },
+                "index": 0,
+                "name": "write_release_summary"
+              },
+              "id": "call_9ddyhc48"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T220735Z-b90fee\", \"recorded\": true}",
+          "role": "tool",
+          "tool_name": "write_release_summary"
+        },
+        {
+          "content": "Now I need to make the final decision. Since the smoke test failed and the new version was automatically rolled back, I should submit a rollback decision.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "decision": "rollback",
+                  "deployment_id": "deploy-20261104T220735Z-b90fee",
+                  "rationale": "The release checks failed: the smoke test detected that the new version's predictions differ significantly from the registry model's expected scores (max diff 0.946). The actual scores [0.929, 0.376, 0.849, 0.973, 0.850, 0.473] are completely different from the expected scores [0.071, 0.624, 0.151, 0.027, 0.150, 0.527], indicating a fundamental model mismatch. The new version was automatically removed after this failure, and the current version continues serving all clients."
+                },
+                "index": 0,
+                "name": "submit_decision"
+              },
+              "id": "call_u5mg0lzu"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T220735Z-b90fee\", \"recorded\": true, \"decision\": \"rollback\"}",
+          "role": "tool",
+          "tool_name": "submit_decision"
+        }
+      ],
+      "version": 1
+    },
+    "concerns": [
+      {
+        "at": "2026-11-04T22:08:17.439Z",
+        "concern": "The smoke test failed because the new version's predictions differ significantly from the registry model's expected scores (max diff 0.9457893346358917). The actual scores [0.929, 0.376, 0.849, 0.973, 0.850, 0.473] are completely different from the expected scores [0.071, 0.624, 0.151, 0.027, 0.150, 0.527], indicating a fundamental model mismatch or corruption.",
+        "raised_by": "release_agent"
+      }
+    ],
+    "decided_by": "release_agent",
+    "decision": "rollback",
+    "details": {
+      "agent_decision": "rollback",
+      "agent_status": "decided",
+      "checks": 3,
+      "checks_passed": false,
+      "concerns": 1,
+      "failed_checks": [
+        "smoke"
+      ],
+      "floor_applied": false
+    },
+    "llm": {
+      "calls": 5,
+      "input_tokens": 19036,
+      "latency_s": 37.556,
+      "output_tokens": 1191
+    },
+    "reason": "release agent: rollback: The release checks failed: the smoke test detected that the new version's predictions differ significantly from the registry model's expected scores (max diff 0.946). The actual scores [0.929, 0.376, 0.849, 0.973, 0.850, 0.473] are completely different from the expected scores [0.071, 0.624, 0.151, 0.027, 0.150, 0.527], indicating a fundamental model mismatch. The new version was automatically removed after this failure, and the current version continues serving all clients."
+  },
+  "deployment_id": "deploy-20261104T220735Z-b90fee",
+  "duration_s": 45.118,
+  "ended_at": "2026-11-04T22:08:30.456Z",
+  "image": {
+    "fault": "wrong_scores",
+    "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+    "ref": "localhost:5001/mlops-serving@sha256:d6358cd09bf9d89e1796268f67c40267c3da7f9af65cd635c21a6b136496c643"
+  },
+  "kind": "deploy",
+  "namespace": "credit-serving",
+  "outcome": {
+    "reason": "release agent: rollback: The release checks failed: the smoke test detected that the new version's predictions differ significantly from the registry model's expected scores (max diff 0.946). The actual scores [0.929, 0.376, 0.849, 0.973, 0.850, 0.473] are completely different from the expected scores [0.071, 0.624, 0.151, 0.027, 0.150, 0.527], indicating a fundamental model mismatch. The new version was automatically removed after this failure, and the current version continues serving all clients.",
+    "status": "rolled_back"
+  },
+  "phases": [
+    {
+      "detail": {
+        "tag": "localhost:5001/mlops-serving:agentic-20261030T231025Z-68579f-4f9746938493"
+      },
+      "duration_s": 0.568,
+      "ended_at": "2026-11-04T22:07:40.063Z",
+      "phase": "build_image",
+      "started_at": "2026-11-04T22:07:39.495Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "image": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d"
+      },
+      "duration_s": 0.837,
+      "ended_at": "2026-11-04T22:07:40.901Z",
+      "phase": "push_image",
+      "started_at": "2026-11-04T22:07:40.064Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "base": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d",
+        "fault": "wrong_scores",
+        "image": "localhost:5001/mlops-serving@sha256:d6358cd09bf9d89e1796268f67c40267c3da7f9af65cd635c21a6b136496c643"
+      },
+      "duration_s": 1.295,
+      "ended_at": "2026-11-04T22:07:42.196Z",
+      "phase": "build_broken_image",
+      "started_at": "2026-11-04T22:07:40.901Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "approved_by": "Amine Ammor",
+        "run_id": "agentic-20261030T231025Z-68579f"
+      },
+      "duration_s": 0.397,
+      "ended_at": "2026-11-04T22:07:45.735Z",
+      "phase": "resolve",
+      "started_at": "2026-11-04T22:07:45.338Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "replicas": {
+          "canary": 1,
+          "stable": 3
+        }
+      },
+      "duration_s": 0.101,
+      "ended_at": "2026-11-04T22:07:45.836Z",
+      "phase": "canary",
+      "started_at": "2026-11-04T22:07:45.735Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "passed": false
+      },
+      "duration_s": 6.593,
+      "ended_at": "2026-11-04T22:07:52.429Z",
+      "phase": "checks",
+      "started_at": "2026-11-04T22:07:45.836Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "canary": "scaled to 0"
+      },
+      "duration_s": 0.336,
+      "ended_at": "2026-11-04T22:07:52.765Z",
+      "phase": "rollback",
+      "started_at": "2026-11-04T22:07:52.429Z",
+      "status": "completed"
+    }
+  ],
+  "pipeline": "agentic",
+  "requested": {
+    "by": "LukeAmmor",
+    "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/41916079073",
+    "target": "agentic-20261030T231025Z-68579f",
+    "via": "ci"
+  },
+  "schema_version": 2,
+  "started_at": "2026-11-04T22:07:45.338Z",
+  "target": {
+    "approval": {
+      "approver": "Amine Ammor",
+      "at": "2026-10-30T23:16:50.542Z",
+      "decision": "approve",
+      "reason": "Agentic v1 run, identical model to production (agreement 1.0). Block K release test."
+    },
+    "git_commit": "c4b8a28f5ef62fcfaf80e21200276a77f7d09421",
+    "is_production": true,
+    "model": {
+      "bucket": "models",
+      "format": "skops",
+      "key": "candidates/agentic-20261030T231025Z-68579f/model.skops",
+      "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "version_id": "7ebc80e3-adf3-40c9-be7f-64e0ac0a4466"
+    },
+    "pipeline": "agentic",
+    "run_id": "agentic-20261030T231025Z-68579f"
+  }
+}

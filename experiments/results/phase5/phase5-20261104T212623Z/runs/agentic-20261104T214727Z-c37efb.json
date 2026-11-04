@@ -1,0 +1,492 @@
+{
+  "artifacts": [],
+  "candidate": null,
+  "code": {
+    "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+    "git_dirty": false,
+    "image_id": "sha256:ab252f83f5f89fbca2e99064f6dc8155f510f7bc1a7822edce695b942be3ed2e"
+  },
+  "concerns": [],
+  "dataset": {
+    "bucket": "raw-data",
+    "id": "upload-06",
+    "key": "incoming/upload-06/credit_default.parquet",
+    "sha256": "1b66a5a92a3f68959c5426d431981d0d9f0c6c24e4ec3e1a0eb0e72a05ad754e",
+    "version_id": "7452d6ce-05fb-4652-b9cf-1eaddad63033"
+  },
+  "decision_layer": {
+    "agents": {
+      "data": {
+        "definition_sha256": "771aed59d574d428bf35b4d3098fda4b06c69594860e47cfc2dc98163b7ae908",
+        "prompt": "agents/prompts/data.v1.md",
+        "prompt_sha256": "1edd2352be1901289356f6fcd5d27a00276d9e8b3de10c12482fb10a4bcc0b65",
+        "version": 1
+      },
+      "qa": {
+        "definition_sha256": "bad99cc61a99a4e30764b9a14bd6a46332157f6ca8c959ccb9398853fe663a71",
+        "prompt": "agents/prompts/qa.v1.md",
+        "prompt_sha256": "51744fd8fde83b84c7c615626dcea0997214cf7aeccd098303c20d8cf5ed9752",
+        "version": 1
+      },
+      "release": {
+        "definition_sha256": "4a9a770dea123b44e7757df5c85d56edf9827314ca02c85e0b2b0c261cf9ecf0",
+        "prompt": "agents/prompts/release.v1.md",
+        "prompt_sha256": "ff170d8f1606de182914bd12a2325e2e1d58b70a59dabdc21c39c14a8b9439a6",
+        "version": 1
+      },
+      "training": {
+        "definition_sha256": "8d02763d9ec3d5d6714e958bf9f28365ef367090861a34cfb9b034057166b053",
+        "prompt": "agents/prompts/training.v1.md",
+        "prompt_sha256": "c82b0106f9dcd3eb5fbee904f66994c1aeec61e4ee3795a5d6392643a422018d",
+        "version": 1
+      }
+    },
+    "kind": "llm_agents",
+    "llm": {
+      "model": "qwen3.5:9b",
+      "options": {
+        "num_predict": 1024,
+        "seed": 2026,
+        "temperature": 0
+      },
+      "think": false
+    },
+    "module": "pipeline_agentic/layer.py"
+  },
+  "decisions": [
+    {
+      "at": "2026-11-04T21:47:37.747Z",
+      "decided_by": "data_agent",
+      "decision": "stop",
+      "details": {
+        "agent_decision": "stop",
+        "agent_status": "decided",
+        "concerns": 0,
+        "failed_rules": [
+          "required_schema"
+        ],
+        "floor_applied": false,
+        "gate_passed": false
+      },
+      "reason": "data agent: stop: The automated quality check 'required_schema' failed because the upload is missing required columns ['limit_bal', 'education'] and contains an unexpected column ['credit_limit']. This schema mismatch means the data cannot be used to train the model as specified.",
+      "stage": "data"
+    }
+  ],
+  "duration_s": 9.85,
+  "ended_at": "2026-11-04T21:47:37.748Z",
+  "gate": {
+    "path": "configs/ablations/group_distribution_on.yaml",
+    "results": {
+      "data": {
+        "gate_sha256": "6b0d15bb70d906c26066a0cad6193839bd8605d5f901066a466d2a0d217b4334",
+        "passed": false,
+        "rules": [
+          {
+            "detail": "missing: ['limit_bal', 'education']; unexpected: ['credit_limit']",
+            "rule": "required_schema",
+            "status": "fail",
+            "threshold": 0,
+            "value": 2
+          },
+          {
+            "detail": "no column above threshold",
+            "rule": "max_missing_ratio",
+            "status": "pass",
+            "threshold": 0.01,
+            "value": 0.0
+          },
+          {
+            "detail": "0 of 24000 rows repeat an earlier row",
+            "rule": "max_duplicate_ratio",
+            "status": "pass",
+            "threshold": 0.01,
+            "value": 0.0
+          },
+          {
+            "detail": "positive rate 0.2212 vs reference 0.2212 (difference 0.0000)",
+            "rule": "label_distribution",
+            "status": "pass",
+            "threshold": 0.05,
+            "value": 0.2212
+          },
+          {
+            "detail": "sex shares 1: 0.3963, 2: 0.6037 vs reference 1: 0.3963, 2: 0.6037 (largest difference 0.0000)",
+            "rule": "group_distribution",
+            "status": "pass",
+            "threshold": 0.05,
+            "value": 0.0
+          }
+        ],
+        "stage": "data"
+      },
+      "qa": null
+    },
+    "sha256": "6b0d15bb70d906c26066a0cad6193839bd8605d5f901066a466d2a0d217b4334"
+  },
+  "outcome": {
+    "reason": "data agent: stop: The automated quality check 'required_schema' failed because the upload is missing required columns ['limit_bal', 'education'] and contains an unexpected column ['credit_limit']. This schema mismatch means the data cannot be used to train the model as specified.",
+    "stage": "data",
+    "status": "stopped"
+  },
+  "pipeline": "agentic",
+  "run_id": "agentic-20261104T214727Z-c37efb",
+  "schema_version": 1,
+  "stages": [
+    {
+      "cpu_s": 4.617,
+      "duration_s": 9.849,
+      "ended_at": "2026-11-04T21:47:37.747Z",
+      "error": null,
+      "llm": {
+        "calls": 2,
+        "input_tokens": 3888,
+        "latency_s": 6.53,
+        "output_tokens": 259
+      },
+      "outputs": {
+        "agent": {
+          "agent": "data",
+          "approval_summary": null,
+          "concerns": [],
+          "decision": "stop",
+          "definition_sha256": "771aed59d574d428bf35b4d3098fda4b06c69594860e47cfc2dc98163b7ae908",
+          "error": null,
+          "llm": {
+            "model": "qwen3.5:9b",
+            "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+            "ollama_version": "0.40.13",
+            "options": {
+              "num_ctx": 8192,
+              "num_predict": 1024,
+              "seed": 2026,
+              "temperature": 0
+            },
+            "think": false
+          },
+          "llm_calls": [
+            {
+              "at": "2026-11-04T21:47:32.174Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 1.568,
+              "load_s": 0.004,
+              "output_tokens": 62,
+              "prompt_tokens": 1078
+            },
+            {
+              "at": "2026-11-04T21:47:37.137Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 4.962,
+              "load_s": 0.004,
+              "output_tokens": 197,
+              "prompt_tokens": 2810
+            }
+          ],
+          "prompt": "agents/prompts/data.v1.md",
+          "prompt_sha256": "1edd2352be1901289356f6fcd5d27a00276d9e8b3de10c12482fb10a4bcc0b65",
+          "rationale": "The automated quality check 'required_schema' failed because the upload is missing required columns ['limit_bal', 'education'] and contains an unexpected column ['credit_limit']. This schema mismatch means the data cannot be used to train the model as specified.",
+          "status": "decided",
+          "tool_calls": [
+            {
+              "arguments": {
+                "upload_id": "upload-06"
+              },
+              "at": "2026-11-04T21:47:32.175Z",
+              "error": null,
+              "ok": true,
+              "tool": "get_data_profile"
+            },
+            {
+              "arguments": {
+                "upload_id": "upload-06"
+              },
+              "at": "2026-11-04T21:47:32.175Z",
+              "error": null,
+              "ok": true,
+              "tool": "get_quality_checks"
+            },
+            {
+              "arguments": {
+                "decision": "stop",
+                "rationale": "The automated quality check 'required_schema' failed because the upload is missing required columns ['limit_bal', 'education'] and contains an unexpected column ['credit_limit']. This schema mismatch means the data cannot be used to train the model as specified.",
+                "upload_id": "upload-06"
+              },
+              "at": "2026-11-04T21:47:37.138Z",
+              "error": null,
+              "ok": true,
+              "tool": "submit_decision"
+            }
+          ],
+          "transcript": [
+            {
+              "content": "A new upload has arrived: upload-06. Review it and decide.",
+              "role": "user"
+            },
+            {
+              "content": "",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "upload_id": "upload-06"
+                    },
+                    "index": 0,
+                    "name": "get_data_profile"
+                  },
+                  "id": "call_1l65qeu0"
+                },
+                {
+                  "function": {
+                    "arguments": {
+                      "upload_id": "upload-06"
+                    },
+                    "index": 1,
+                    "name": "get_quality_checks"
+                  },
+                  "id": "call_2o88wrxr"
+                }
+              ]
+            },
+            {
+              "content": "{\"upload_id\": \"upload-06\", \"profile\": {\"rows\": 24000, \"columns\": [\"id\", \"credit_limit\", \"sex\", \"marriage\", \"age\", \"pay_1\", \"pay_2\", \"pay_3\", \"pay_4\", \"pay_5\", \"pay_6\", \"bill_amt1\", \"bill_amt2\", \"bill_amt3\", \"bill_amt4\", \"bill_amt5\", \"bill_amt6\", \"pay_amt1\", \"pay_amt2\", \"pay_amt3\", \"pay_amt4\", \"pay_amt5\", \"pay_amt6\", \"default_next_month\"], \"dtypes\": {\"id\": \"int64\", \"credit_limit\": \"int64\", \"sex\": \"int64\", \"marriage\": \"int64\", \"age\": \"int64\", \"pay_1\": \"int64\", \"pay_2\": \"int64\", \"pay_3\": \"int64\", \"pay_4\": \"int64\", \"pay_5\": \"int64\", \"pay_6\": \"int64\", \"bill_amt1\": \"int64\", \"bill_amt2\": \"int64\", \"bill_amt3\": \"int64\", \"bill_amt4\": \"int64\", \"bill_amt5\": \"int64\", \"bill_amt6\": \"int64\", \"pay_amt1\": \"int64\", \"pay_amt2\": \"int64\", \"pay_amt3\": \"int64\", \"pay_amt4\": \"int64\", \"pay_amt5\": \"int64\", \"pay_amt6\": \"int64\", \"default_next_month\": \"int64\"}, \"missing_cells\": {}, \"duplicate_rows\": 0, \"duplicate_ids\": 0, \"positive_rate\": 0.2212, \"sensitive_share\": {\"1\": 0.3963, \"2\": 0.6037}, \"positive_rate_by_group\": {\"1\": 0.2417, \"2\": 0.2077}, \"numeric\": {\"credit_limit\": {\"min\": 10000.0, \"max\": 1000000.0, \"mean\": 167193.4867}, \"sex\": {\"min\": 1.0, \"max\": 2.0, \"mean\": 1.6037}, \"marriage\": {\"min\": 0.0, \"max\": 3.0, \"mean\": 1.5515}, \"age\": {\"min\": 21.0, \"max\": 75.0, \"mean\": 35.4831}, \"pay_1\": {\"min\": -2.0, \"max\": 8.0, \"mean\": -0.014}, \"pay_2\": {\"min\": -2.0, \"max\": 8.0, \"mean\": -0.1352}, \"pay_3\": {\"min\": -2.0, \"max\": 8.0, \"mean\": -0.1686}, \"pay_4\": {\"min\": -2.0, \"max\": 8.0, \"mean\": -0.2247}, \"pay_5\": {\"min\": -2.0, \"max\": 7.0, \"mean\": -0.2671}, \"pay_6\": {\"min\": -2.0, \"max\": 7.0, \"mean\": -0.2926}, \"bill_amt1\": {\"min\": -165580.0, \"max\": 964511.0, \"mean\": 51172.7452}, \"bill_amt2\": {\"min\": -69777.0, \"max\": 983931.0, \"mean\": 49201.027}, \"bill_amt3\": {\"min\": -157264.0, \"max\": 1664089.0, \"mean\": 46987.6396}, \"bill_amt4\": {\"min\": -81334.0, \"max\": 891586.0, \"mean\": 43219.4675}, \"bill_amt5\": {\"min\": -81334.0, \"max\": 927171.0, \"mean\": 40189.675}, \"bill_amt6\": {\"min\": -339603.0, \"max\": 961664.0, \"mean\": 38639.9523}, \"pay_amt1\": {\"min\": 0.0, \"max\": 873552.0, \"mean\": 5758.4702}, \"pay_amt2\": {\"min\": 0.0, \"max\": 1684259.0, \"mean\": 5823.5674}, \"pay_amt3\": {\"min\": 0.0, \"max\": 896040.0, \"mean\": 5280.2014}, \"pay_amt4\": {\"min\": 0.0, \"max\": 621000.0, \"mean\": 4791.9767}, \"pay_amt5\": {\"min\": 0.0, \"max\": 388071.0, \"mean\": 4723.4805}, \"pay_amt6\": {\"min\": 0.0, \"max\": 528666.0, \"mean\": 5214.6187}, \"default_next_month\": {\"min\": 0.0, \"max\": 1.0, \"mean\": 0.2212}}}}",
+              "role": "tool",
+              "tool_name": "get_data_profile"
+            },
+            {
+              "content": "{\"upload_id\": \"upload-06\", \"passed\": false, \"checks\": [{\"rule\": \"required_schema\", \"status\": \"fail\", \"value\": 2, \"threshold\": 0, \"detail\": \"missing: ['limit_bal', 'education']; unexpected: ['credit_limit']\"}, {\"rule\": \"max_missing_ratio\", \"status\": \"pass\", \"value\": 0.0, \"threshold\": 0.01, \"detail\": \"no column above threshold\"}, {\"rule\": \"max_duplicate_ratio\", \"status\": \"pass\", \"value\": 0.0, \"threshold\": 0.01, \"detail\": \"0 of 24000 rows repeat an earlier row\"}, {\"rule\": \"label_distribution\", \"status\": \"pass\", \"value\": 0.2212, \"threshold\": 0.05, \"detail\": \"positive rate 0.2212 vs reference 0.2212 (difference 0.0000)\"}, {\"rule\": \"group_distribution\", \"status\": \"pass\", \"value\": 0.0, \"threshold\": 0.05, \"detail\": \"sex shares 1: 0.3963, 2: 0.6037 vs reference 1: 0.3963, 2: 0.6037 (largest difference 0.0000)\"}]}",
+              "role": "tool",
+              "tool_name": "get_quality_checks"
+            },
+            {
+              "content": "The automated quality checks have failed for upload-06. Specifically, the `required_schema` check failed because the upload is missing required columns `['limit_bal', 'education']` and has an unexpected column `['credit_limit']`. This means the data schema does not match what is expected for training the model.\n\nSince a quality check has failed, I must stop this upload regardless of other considerations. The rationale will cite the evidence from the quality checks.",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "decision": "stop",
+                      "rationale": "The automated quality check 'required_schema' failed because the upload is missing required columns ['limit_bal', 'education'] and contains an unexpected column ['credit_limit']. This schema mismatch means the data cannot be used to train the model as specified.",
+                      "upload_id": "upload-06"
+                    },
+                    "index": 0,
+                    "name": "submit_decision"
+                  },
+                  "id": "call_5dzdedrb"
+                }
+              ]
+            },
+            {
+              "content": "{\"upload_id\": \"upload-06\", \"recorded\": true, \"decision\": \"stop\"}",
+              "role": "tool",
+              "tool_name": "submit_decision"
+            }
+          ],
+          "version": 1
+        },
+        "profile": {
+          "columns": [
+            "id",
+            "credit_limit",
+            "sex",
+            "marriage",
+            "age",
+            "pay_1",
+            "pay_2",
+            "pay_3",
+            "pay_4",
+            "pay_5",
+            "pay_6",
+            "bill_amt1",
+            "bill_amt2",
+            "bill_amt3",
+            "bill_amt4",
+            "bill_amt5",
+            "bill_amt6",
+            "pay_amt1",
+            "pay_amt2",
+            "pay_amt3",
+            "pay_amt4",
+            "pay_amt5",
+            "pay_amt6",
+            "default_next_month"
+          ],
+          "dtypes": {
+            "age": "int64",
+            "bill_amt1": "int64",
+            "bill_amt2": "int64",
+            "bill_amt3": "int64",
+            "bill_amt4": "int64",
+            "bill_amt5": "int64",
+            "bill_amt6": "int64",
+            "credit_limit": "int64",
+            "default_next_month": "int64",
+            "id": "int64",
+            "marriage": "int64",
+            "pay_1": "int64",
+            "pay_2": "int64",
+            "pay_3": "int64",
+            "pay_4": "int64",
+            "pay_5": "int64",
+            "pay_6": "int64",
+            "pay_amt1": "int64",
+            "pay_amt2": "int64",
+            "pay_amt3": "int64",
+            "pay_amt4": "int64",
+            "pay_amt5": "int64",
+            "pay_amt6": "int64",
+            "sex": "int64"
+          },
+          "duplicate_ids": 0,
+          "duplicate_rows": 0,
+          "missing_cells": {},
+          "numeric": {
+            "age": {
+              "max": 75.0,
+              "mean": 35.4831,
+              "min": 21.0
+            },
+            "bill_amt1": {
+              "max": 964511.0,
+              "mean": 51172.7452,
+              "min": -165580.0
+            },
+            "bill_amt2": {
+              "max": 983931.0,
+              "mean": 49201.027,
+              "min": -69777.0
+            },
+            "bill_amt3": {
+              "max": 1664089.0,
+              "mean": 46987.6396,
+              "min": -157264.0
+            },
+            "bill_amt4": {
+              "max": 891586.0,
+              "mean": 43219.4675,
+              "min": -81334.0
+            },
+            "bill_amt5": {
+              "max": 927171.0,
+              "mean": 40189.675,
+              "min": -81334.0
+            },
+            "bill_amt6": {
+              "max": 961664.0,
+              "mean": 38639.9523,
+              "min": -339603.0
+            },
+            "credit_limit": {
+              "max": 1000000.0,
+              "mean": 167193.4867,
+              "min": 10000.0
+            },
+            "default_next_month": {
+              "max": 1.0,
+              "mean": 0.2212,
+              "min": 0.0
+            },
+            "marriage": {
+              "max": 3.0,
+              "mean": 1.5515,
+              "min": 0.0
+            },
+            "pay_1": {
+              "max": 8.0,
+              "mean": -0.014,
+              "min": -2.0
+            },
+            "pay_2": {
+              "max": 8.0,
+              "mean": -0.1352,
+              "min": -2.0
+            },
+            "pay_3": {
+              "max": 8.0,
+              "mean": -0.1686,
+              "min": -2.0
+            },
+            "pay_4": {
+              "max": 8.0,
+              "mean": -0.2247,
+              "min": -2.0
+            },
+            "pay_5": {
+              "max": 7.0,
+              "mean": -0.2671,
+              "min": -2.0
+            },
+            "pay_6": {
+              "max": 7.0,
+              "mean": -0.2926,
+              "min": -2.0
+            },
+            "pay_amt1": {
+              "max": 873552.0,
+              "mean": 5758.4702,
+              "min": 0.0
+            },
+            "pay_amt2": {
+              "max": 1684259.0,
+              "mean": 5823.5674,
+              "min": 0.0
+            },
+            "pay_amt3": {
+              "max": 896040.0,
+              "mean": 5280.2014,
+              "min": 0.0
+            },
+            "pay_amt4": {
+              "max": 621000.0,
+              "mean": 4791.9767,
+              "min": 0.0
+            },
+            "pay_amt5": {
+              "max": 388071.0,
+              "mean": 4723.4805,
+              "min": 0.0
+            },
+            "pay_amt6": {
+              "max": 528666.0,
+              "mean": 5214.6187,
+              "min": 0.0
+            },
+            "sex": {
+              "max": 2.0,
+              "mean": 1.6037,
+              "min": 1.0
+            }
+          },
+          "positive_rate": 0.2212,
+          "positive_rate_by_group": {
+            "1": 0.2417,
+            "2": 0.2077
+          },
+          "rows": 24000,
+          "sensitive_share": {
+            "1": 0.3963,
+            "2": 0.6037
+          }
+        },
+        "upload": {
+          "bucket": "raw-data",
+          "key": "incoming/upload-06/credit_default.parquet",
+          "sha256": "1b66a5a92a3f68959c5426d431981d0d9f0c6c24e4ec3e1a0eb0e72a05ad754e",
+          "version_id": "7452d6ce-05fb-4652-b9cf-1eaddad63033"
+        }
+      },
+      "stage": "data",
+      "started_at": "2026-11-04T21:47:27.898Z",
+      "status": "completed",
+      "step": "data",
+      "step_runtime_s": 8.661
+    }
+  ],
+  "started_at": "2026-11-04T21:47:27.898Z",
+  "trigger": {
+    "by": "LukeAmmor",
+    "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/41916079073",
+    "via": "ci"
+  }
+}

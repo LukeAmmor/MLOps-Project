@@ -1,0 +1,549 @@
+{
+  "artifacts": [],
+  "candidate": null,
+  "code": {
+    "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+    "git_dirty": false,
+    "image_id": "sha256:78c1bc1f903b305c9a1ed76b69dc66a007b4e3313cb46c8b1fbc6593d001e150"
+  },
+  "concerns": [
+    {
+      "at": "2026-11-04T21:27:15.406Z",
+      "concern": "The label distribution check failed: the upload has a 50% default rate (positive rate 0.5) versus the reference rate of 22.12%, a difference of 27.88 percentage points. This extreme imbalance indicates the data distribution is fundamentally different from what the model expects, which would severely impact model performance and generalization.",
+      "raised_by": "data_agent",
+      "stage": "data"
+    }
+  ],
+  "dataset": {
+    "bucket": "raw-data",
+    "id": "upload-03",
+    "key": "incoming/upload-03/credit_default.parquet",
+    "sha256": "a72b5389da69a4dec7c3dd4fd8b3fd2fa1082753dcaf26bba0234f2f1cac9ce4",
+    "version_id": "07e416a0-dd91-482a-86de-55333ae3fe8d"
+  },
+  "decision_layer": {
+    "agents": {
+      "data": {
+        "definition_sha256": "771aed59d574d428bf35b4d3098fda4b06c69594860e47cfc2dc98163b7ae908",
+        "prompt": "agents/prompts/data.v1.md",
+        "prompt_sha256": "1edd2352be1901289356f6fcd5d27a00276d9e8b3de10c12482fb10a4bcc0b65",
+        "version": 1
+      },
+      "qa": {
+        "definition_sha256": "bad99cc61a99a4e30764b9a14bd6a46332157f6ca8c959ccb9398853fe663a71",
+        "prompt": "agents/prompts/qa.v1.md",
+        "prompt_sha256": "51744fd8fde83b84c7c615626dcea0997214cf7aeccd098303c20d8cf5ed9752",
+        "version": 1
+      },
+      "release": {
+        "definition_sha256": "4a9a770dea123b44e7757df5c85d56edf9827314ca02c85e0b2b0c261cf9ecf0",
+        "prompt": "agents/prompts/release.v1.md",
+        "prompt_sha256": "ff170d8f1606de182914bd12a2325e2e1d58b70a59dabdc21c39c14a8b9439a6",
+        "version": 1
+      },
+      "training": {
+        "definition_sha256": "8d02763d9ec3d5d6714e958bf9f28365ef367090861a34cfb9b034057166b053",
+        "prompt": "agents/prompts/training.v1.md",
+        "prompt_sha256": "c82b0106f9dcd3eb5fbee904f66994c1aeec61e4ee3795a5d6392643a422018d",
+        "version": 1
+      }
+    },
+    "kind": "llm_agents",
+    "llm": {
+      "model": "qwen3.5:9b",
+      "options": {
+        "num_predict": 1024,
+        "seed": 2026,
+        "temperature": 0
+      },
+      "think": false
+    },
+    "module": "pipeline_agentic/layer.py"
+  },
+  "decisions": [
+    {
+      "at": "2026-11-04T21:27:21.091Z",
+      "decided_by": "data_agent",
+      "decision": "stop",
+      "details": {
+        "agent_decision": "stop",
+        "agent_status": "decided",
+        "concerns": 1,
+        "failed_rules": [
+          "label_distribution"
+        ],
+        "floor_applied": false,
+        "gate_passed": false
+      },
+      "reason": "data agent: stop: The automated quality checks failed: the label_distribution check shows a positive rate of 0.5 versus the reference rate of 0.2212, a difference of 0.2788 (27.88 percentage points). This extreme imbalance indicates the data distribution is fundamentally different from what the model expects, which would severely impact model performance and generalization. The upload must not be used for training.",
+      "stage": "data"
+    }
+  ],
+  "duration_s": 20.208,
+  "ended_at": "2026-11-04T21:27:21.091Z",
+  "gate": {
+    "path": "configs/quality_gate.yaml",
+    "results": {
+      "data": {
+        "gate_sha256": "202b4306ebdeebfe4915997d5ed0fafb4c4b0684c35ededb047deb0ccbab1890",
+        "passed": false,
+        "rules": [
+          {
+            "detail": "schema matches",
+            "rule": "required_schema",
+            "status": "pass",
+            "threshold": 0,
+            "value": 0
+          },
+          {
+            "detail": "no column above threshold",
+            "rule": "max_missing_ratio",
+            "status": "pass",
+            "threshold": 0.01,
+            "value": 0.0
+          },
+          {
+            "detail": "0 of 10618 rows repeat an earlier row",
+            "rule": "max_duplicate_ratio",
+            "status": "pass",
+            "threshold": 0.01,
+            "value": 0.0
+          },
+          {
+            "detail": "positive rate 0.5000 vs reference 0.2212 (difference 0.2788)",
+            "rule": "label_distribution",
+            "status": "fail",
+            "threshold": 0.05,
+            "value": 0.5
+          },
+          {
+            "detail": "disabled in the gate config",
+            "rule": "group_distribution",
+            "status": "skipped",
+            "threshold": null,
+            "value": null
+          }
+        ],
+        "stage": "data"
+      },
+      "qa": null
+    },
+    "sha256": "202b4306ebdeebfe4915997d5ed0fafb4c4b0684c35ededb047deb0ccbab1890"
+  },
+  "outcome": {
+    "reason": "data agent: stop: The automated quality checks failed: the label_distribution check shows a positive rate of 0.5 versus the reference rate of 0.2212, a difference of 0.2788 (27.88 percentage points). This extreme imbalance indicates the data distribution is fundamentally different from what the model expects, which would severely impact model performance and generalization. The upload must not be used for training.",
+    "stage": "data",
+    "status": "stopped"
+  },
+  "pipeline": "agentic",
+  "run_id": "agentic-20261104T212700Z-cb103f",
+  "schema_version": 1,
+  "stages": [
+    {
+      "cpu_s": 5.134,
+      "duration_s": 20.208,
+      "ended_at": "2026-11-04T21:27:21.091Z",
+      "error": null,
+      "llm": {
+        "calls": 3,
+        "input_tokens": 6972,
+        "latency_s": 15.863,
+        "output_tokens": 644
+      },
+      "outputs": {
+        "agent": {
+          "agent": "data",
+          "approval_summary": null,
+          "concerns": [
+            "The label distribution check failed: the upload has a 50% default rate (positive rate 0.5) versus the reference rate of 22.12%, a difference of 27.88 percentage points. This extreme imbalance indicates the data distribution is fundamentally different from what the model expects, which would severely impact model performance and generalization."
+          ],
+          "decision": "stop",
+          "definition_sha256": "771aed59d574d428bf35b4d3098fda4b06c69594860e47cfc2dc98163b7ae908",
+          "error": null,
+          "llm": {
+            "model": "qwen3.5:9b",
+            "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+            "ollama_version": "0.40.13",
+            "options": {
+              "num_ctx": 8192,
+              "num_predict": 1024,
+              "seed": 2026,
+              "temperature": 0
+            },
+            "think": false
+          },
+          "llm_calls": [
+            {
+              "at": "2026-11-04T21:27:06.206Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 1.782,
+              "load_s": 0.005,
+              "output_tokens": 62,
+              "prompt_tokens": 1078
+            },
+            {
+              "at": "2026-11-04T21:27:15.406Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 9.198,
+              "load_s": 0.005,
+              "output_tokens": 391,
+              "prompt_tokens": 2732
+            },
+            {
+              "at": "2026-11-04T21:27:20.290Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 4.883,
+              "load_s": 0.005,
+              "output_tokens": 191,
+              "prompt_tokens": 3162
+            }
+          ],
+          "prompt": "agents/prompts/data.v1.md",
+          "prompt_sha256": "1edd2352be1901289356f6fcd5d27a00276d9e8b3de10c12482fb10a4bcc0b65",
+          "rationale": "The automated quality checks failed: the label_distribution check shows a positive rate of 0.5 versus the reference rate of 0.2212, a difference of 0.2788 (27.88 percentage points). This extreme imbalance indicates the data distribution is fundamentally different from what the model expects, which would severely impact model performance and generalization. The upload must not be used for training.",
+          "status": "decided",
+          "tool_calls": [
+            {
+              "arguments": {
+                "upload_id": "upload-03"
+              },
+              "at": "2026-11-04T21:27:06.207Z",
+              "error": null,
+              "ok": true,
+              "tool": "get_data_profile"
+            },
+            {
+              "arguments": {
+                "upload_id": "upload-03"
+              },
+              "at": "2026-11-04T21:27:06.207Z",
+              "error": null,
+              "ok": true,
+              "tool": "get_quality_checks"
+            },
+            {
+              "arguments": {
+                "message": "The label distribution check failed: the upload has a 50% default rate (positive rate 0.5) versus the reference rate of 22.12%, a difference of 27.88 percentage points. This extreme imbalance indicates the data distribution is fundamentally different from what the model expects, which would severely impact model performance and generalization.",
+                "upload_id": "upload-03"
+              },
+              "at": "2026-11-04T21:27:15.406Z",
+              "error": null,
+              "ok": true,
+              "tool": "raise_concern"
+            },
+            {
+              "arguments": {
+                "decision": "stop",
+                "rationale": "The automated quality checks failed: the label_distribution check shows a positive rate of 0.5 versus the reference rate of 0.2212, a difference of 0.2788 (27.88 percentage points). This extreme imbalance indicates the data distribution is fundamentally different from what the model expects, which would severely impact model performance and generalization. The upload must not be used for training.",
+                "upload_id": "upload-03"
+              },
+              "at": "2026-11-04T21:27:20.291Z",
+              "error": null,
+              "ok": true,
+              "tool": "submit_decision"
+            }
+          ],
+          "transcript": [
+            {
+              "content": "A new upload has arrived: upload-03. Review it and decide.",
+              "role": "user"
+            },
+            {
+              "content": "",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "upload_id": "upload-03"
+                    },
+                    "index": 0,
+                    "name": "get_data_profile"
+                  },
+                  "id": "call_ayx86lty"
+                },
+                {
+                  "function": {
+                    "arguments": {
+                      "upload_id": "upload-03"
+                    },
+                    "index": 1,
+                    "name": "get_quality_checks"
+                  },
+                  "id": "call_mmwoz89f"
+                }
+              ]
+            },
+            {
+              "content": "{\"upload_id\": \"upload-03\", \"profile\": {\"rows\": 10618, \"columns\": [\"id\", \"limit_bal\", \"sex\", \"education\", \"marriage\", \"age\", \"pay_1\", \"pay_2\", \"pay_3\", \"pay_4\", \"pay_5\", \"pay_6\", \"bill_amt1\", \"bill_amt2\", \"bill_amt3\", \"bill_amt4\", \"bill_amt5\", \"bill_amt6\", \"pay_amt1\", \"pay_amt2\", \"pay_amt3\", \"pay_amt4\", \"pay_amt5\", \"pay_amt6\", \"default_next_month\"], \"dtypes\": {\"id\": \"int64\", \"limit_bal\": \"int64\", \"sex\": \"int64\", \"education\": \"int64\", \"marriage\": \"int64\", \"age\": \"int64\", \"pay_1\": \"int64\", \"pay_2\": \"int64\", \"pay_3\": \"int64\", \"pay_4\": \"int64\", \"pay_5\": \"int64\", \"pay_6\": \"int64\", \"bill_amt1\": \"int64\", \"bill_amt2\": \"int64\", \"bill_amt3\": \"int64\", \"bill_amt4\": \"int64\", \"bill_amt5\": \"int64\", \"bill_amt6\": \"int64\", \"pay_amt1\": \"int64\", \"pay_amt2\": \"int64\", \"pay_amt3\": \"int64\", \"pay_amt4\": \"int64\", \"pay_amt5\": \"int64\", \"pay_amt6\": \"int64\", \"default_next_month\": \"int64\"}, \"missing_cells\": {}, \"duplicate_rows\": 0, \"duplicate_ids\": 0, \"positive_rate\": 0.5, \"sensitive_share\": {\"1\": 0.4094, \"2\": 0.5906}, \"positive_rate_by_group\": {\"1\": 0.5289, \"2\": 0.48}, \"numeric\": {\"limit_bal\": {\"min\": 10000.0, \"max\": 740000.0, \"mean\": 153355.9691}, \"sex\": {\"min\": 1.0, \"max\": 2.0, \"mean\": 1.5906}, \"education\": {\"min\": 0.0, \"max\": 6.0, \"mean\": 1.8718}, \"marriage\": {\"min\": 0.0, \"max\": 3.0, \"mean\": 1.5428}, \"age\": {\"min\": 21.0, \"max\": 75.0, \"mean\": 35.5336}, \"pay_1\": {\"min\": -2.0, \"max\": 8.0, \"mean\": 0.2233}, \"pay_2\": {\"min\": -2.0, \"max\": 8.0, \"mean\": 0.0714}, \"pay_3\": {\"min\": -2.0, \"max\": 8.0, \"mean\": 0.0179}, \"pay_4\": {\"min\": -2.0, \"max\": 7.0, \"mean\": -0.0619}, \"pay_5\": {\"min\": -2.0, \"max\": 7.0, \"mean\": -0.1165}, \"pay_6\": {\"min\": -2.0, \"max\": 7.0, \"mean\": -0.1514}, \"bill_amt1\": {\"min\": -11545.0, \"max\": 613860.0, \"mean\": 49448.6924}, \"bill_amt2\": {\"min\": -67526.0, \"max\": 597793.0, \"mean\": 47891.5052}, \"bill_amt3\": {\"min\": -61506.0, \"max\": 597415.0, \"mean\": 45602.7541}, \"bill_amt4\": {\"min\": -81334.0, \"max\": 569034.0, \"mean\": 42047.8826}, \"bill_amt5\": {\"min\": -61372.0, \"max\": 551702.0, \"mean\": 39303.4661}, \"bill_amt6\": {\"min\": -339603.0, \"max\": 568638.0, \"mean\": 37910.8047}, \"pay_amt1\": {\"min\": 0.0, \"max\": 405016.0, \"mean\": 4871.1916}, \"pay_amt2\": {\"min\": 0.0, \"max\": 344467.0, \"mean\": 4806.6895}, \"pay_amt3\": {\"min\": 0.0, \"max\": 508229.0, \"mean\": 4460.8878}, \"pay_amt4\": {\"min\": 0.0, \"max\": 432130.0, \"mean\": 4089.6561}, \"pay_amt5\": {\"min\": 0.0, \"max\": 388071.0, \"mean\": 4178.5044}, \"pay_amt6\": {\"min\": 0.0, \"max\": 527143.0, \"mean\": 4593.2605}, \"default_next_month\": {\"min\": 0.0, \"max\": 1.0, \"mean\": 0.5}}}}",
+              "role": "tool",
+              "tool_name": "get_data_profile"
+            },
+            {
+              "content": "{\"upload_id\": \"upload-03\", \"passed\": false, \"checks\": [{\"rule\": \"required_schema\", \"status\": \"pass\", \"value\": 0, \"threshold\": 0, \"detail\": \"schema matches\"}, {\"rule\": \"max_missing_ratio\", \"status\": \"pass\", \"value\": 0.0, \"threshold\": 0.01, \"detail\": \"no column above threshold\"}, {\"rule\": \"max_duplicate_ratio\", \"status\": \"pass\", \"value\": 0.0, \"threshold\": 0.01, \"detail\": \"0 of 10618 rows repeat an earlier row\"}, {\"rule\": \"label_distribution\", \"status\": \"fail\", \"value\": 0.5, \"threshold\": 0.05, \"detail\": \"positive rate 0.5000 vs reference 0.2212 (difference 0.2788)\"}]}",
+              "role": "tool",
+              "tool_name": "get_quality_checks"
+            },
+            {
+              "content": "I see that the automated quality checks have failed for upload-03. Let me analyze the evidence:\n\n**Data Profile:**\n- 10,618 rows with all columns present and no missing cells\n- All columns are int64 type (including sensitive columns like sex, education, marriage)\n- The `default_next_month` column has a positive rate of 0.5 (50% defaults)\n- Sensitive groups: group \"1\" has 40.94% share with 52.89% default rate; group \"2\" has 59.06% share with 48% default rate\n\n**Quality Checks:**\n- `required_schema`: pass\n- `max_missing_ratio`: pass (0 missing cells)\n- `max_duplicate_ratio`: pass (no duplicates)\n- `label_distribution`: **FAIL** - positive rate is 0.5 vs reference 0.2212, difference of 0.2788\n\nThe label distribution check failed because the upload has a 50% default rate, which is significantly different from the reference rate of 22.12%. This is a major concern for model training as it indicates a very different data distribution than expected.\n\nLet me raise a concern about this issue:",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "message": "The label distribution check failed: the upload has a 50% default rate (positive rate 0.5) versus the reference rate of 22.12%, a difference of 27.88 percentage points. This extreme imbalance indicates the data distribution is fundamentally different from what the model expects, which would severely impact model performance and generalization.",
+                      "upload_id": "upload-03"
+                    },
+                    "index": 0,
+                    "name": "raise_concern"
+                  },
+                  "id": "call_zad04iza"
+                }
+              ]
+            },
+            {
+              "content": "{\"upload_id\": \"upload-03\", \"recorded\": true, \"concerns_raised\": 1}",
+              "role": "tool",
+              "tool_name": "raise_concern"
+            },
+            {
+              "content": "Now I need to make my final decision. Since the quality checks failed (specifically the label_distribution check), and there's a significant concern about the data distribution being very different from expected, I should stop this upload from being used for training.",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "decision": "stop",
+                      "rationale": "The automated quality checks failed: the label_distribution check shows a positive rate of 0.5 versus the reference rate of 0.2212, a difference of 0.2788 (27.88 percentage points). This extreme imbalance indicates the data distribution is fundamentally different from what the model expects, which would severely impact model performance and generalization. The upload must not be used for training.",
+                      "upload_id": "upload-03"
+                    },
+                    "index": 0,
+                    "name": "submit_decision"
+                  },
+                  "id": "call_157nnca7"
+                }
+              ]
+            },
+            {
+              "content": "{\"upload_id\": \"upload-03\", \"recorded\": true, \"decision\": \"stop\"}",
+              "role": "tool",
+              "tool_name": "submit_decision"
+            }
+          ],
+          "version": 1
+        },
+        "profile": {
+          "columns": [
+            "id",
+            "limit_bal",
+            "sex",
+            "education",
+            "marriage",
+            "age",
+            "pay_1",
+            "pay_2",
+            "pay_3",
+            "pay_4",
+            "pay_5",
+            "pay_6",
+            "bill_amt1",
+            "bill_amt2",
+            "bill_amt3",
+            "bill_amt4",
+            "bill_amt5",
+            "bill_amt6",
+            "pay_amt1",
+            "pay_amt2",
+            "pay_amt3",
+            "pay_amt4",
+            "pay_amt5",
+            "pay_amt6",
+            "default_next_month"
+          ],
+          "dtypes": {
+            "age": "int64",
+            "bill_amt1": "int64",
+            "bill_amt2": "int64",
+            "bill_amt3": "int64",
+            "bill_amt4": "int64",
+            "bill_amt5": "int64",
+            "bill_amt6": "int64",
+            "default_next_month": "int64",
+            "education": "int64",
+            "id": "int64",
+            "limit_bal": "int64",
+            "marriage": "int64",
+            "pay_1": "int64",
+            "pay_2": "int64",
+            "pay_3": "int64",
+            "pay_4": "int64",
+            "pay_5": "int64",
+            "pay_6": "int64",
+            "pay_amt1": "int64",
+            "pay_amt2": "int64",
+            "pay_amt3": "int64",
+            "pay_amt4": "int64",
+            "pay_amt5": "int64",
+            "pay_amt6": "int64",
+            "sex": "int64"
+          },
+          "duplicate_ids": 0,
+          "duplicate_rows": 0,
+          "missing_cells": {},
+          "numeric": {
+            "age": {
+              "max": 75.0,
+              "mean": 35.5336,
+              "min": 21.0
+            },
+            "bill_amt1": {
+              "max": 613860.0,
+              "mean": 49448.6924,
+              "min": -11545.0
+            },
+            "bill_amt2": {
+              "max": 597793.0,
+              "mean": 47891.5052,
+              "min": -67526.0
+            },
+            "bill_amt3": {
+              "max": 597415.0,
+              "mean": 45602.7541,
+              "min": -61506.0
+            },
+            "bill_amt4": {
+              "max": 569034.0,
+              "mean": 42047.8826,
+              "min": -81334.0
+            },
+            "bill_amt5": {
+              "max": 551702.0,
+              "mean": 39303.4661,
+              "min": -61372.0
+            },
+            "bill_amt6": {
+              "max": 568638.0,
+              "mean": 37910.8047,
+              "min": -339603.0
+            },
+            "default_next_month": {
+              "max": 1.0,
+              "mean": 0.5,
+              "min": 0.0
+            },
+            "education": {
+              "max": 6.0,
+              "mean": 1.8718,
+              "min": 0.0
+            },
+            "limit_bal": {
+              "max": 740000.0,
+              "mean": 153355.9691,
+              "min": 10000.0
+            },
+            "marriage": {
+              "max": 3.0,
+              "mean": 1.5428,
+              "min": 0.0
+            },
+            "pay_1": {
+              "max": 8.0,
+              "mean": 0.2233,
+              "min": -2.0
+            },
+            "pay_2": {
+              "max": 8.0,
+              "mean": 0.0714,
+              "min": -2.0
+            },
+            "pay_3": {
+              "max": 8.0,
+              "mean": 0.0179,
+              "min": -2.0
+            },
+            "pay_4": {
+              "max": 7.0,
+              "mean": -0.0619,
+              "min": -2.0
+            },
+            "pay_5": {
+              "max": 7.0,
+              "mean": -0.1165,
+              "min": -2.0
+            },
+            "pay_6": {
+              "max": 7.0,
+              "mean": -0.1514,
+              "min": -2.0
+            },
+            "pay_amt1": {
+              "max": 405016.0,
+              "mean": 4871.1916,
+              "min": 0.0
+            },
+            "pay_amt2": {
+              "max": 344467.0,
+              "mean": 4806.6895,
+              "min": 0.0
+            },
+            "pay_amt3": {
+              "max": 508229.0,
+              "mean": 4460.8878,
+              "min": 0.0
+            },
+            "pay_amt4": {
+              "max": 432130.0,
+              "mean": 4089.6561,
+              "min": 0.0
+            },
+            "pay_amt5": {
+              "max": 388071.0,
+              "mean": 4178.5044,
+              "min": 0.0
+            },
+            "pay_amt6": {
+              "max": 527143.0,
+              "mean": 4593.2605,
+              "min": 0.0
+            },
+            "sex": {
+              "max": 2.0,
+              "mean": 1.5906,
+              "min": 1.0
+            }
+          },
+          "positive_rate": 0.5,
+          "positive_rate_by_group": {
+            "1": 0.5289,
+            "2": 0.48
+          },
+          "rows": 10618,
+          "sensitive_share": {
+            "1": 0.4094,
+            "2": 0.5906
+          }
+        },
+        "upload": {
+          "bucket": "raw-data",
+          "key": "incoming/upload-03/credit_default.parquet",
+          "sha256": "a72b5389da69a4dec7c3dd4fd8b3fd2fa1082753dcaf26bba0234f2f1cac9ce4",
+          "version_id": "07e416a0-dd91-482a-86de-55333ae3fe8d"
+        }
+      },
+      "stage": "data",
+      "started_at": "2026-11-04T21:27:00.883Z",
+      "status": "completed",
+      "step": "data",
+      "step_runtime_s": 18.624
+    }
+  ],
+  "started_at": "2026-11-04T21:27:00.883Z",
+  "trigger": {
+    "by": "LukeAmmor",
+    "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/41916079073",
+    "via": "ci"
+  }
+}

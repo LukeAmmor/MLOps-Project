@@ -1,0 +1,615 @@
+{
+  "after": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261104T220300Z-569dde",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 26
+    },
+    "stable": {
+      "deployment": "credit-api",
+      "deployment_id": "deploy-20261104T220229Z-524418",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:43bd020bee0f481310dd8fbd8be6bfd3f7eb6d5ee7cc351ef988eecf5af832d3",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 3,
+      "replicas": 3,
+      "revision": 13
+    }
+  },
+  "before": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261104T220229Z-524418",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:43bd020bee0f481310dd8fbd8be6bfd3f7eb6d5ee7cc351ef988eecf5af832d3",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 25
+    },
+    "stable": {
+      "deployment": "credit-api",
+      "deployment_id": "deploy-20261104T220229Z-524418",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:43bd020bee0f481310dd8fbd8be6bfd3f7eb6d5ee7cc351ef988eecf5af832d3",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 3,
+      "replicas": 3,
+      "revision": 13
+    }
+  },
+  "checks": [
+    {
+      "at": "2026-11-04T22:03:14.535Z",
+      "check": "ready",
+      "details": {
+        "pods": [
+          "credit-api-canary-db8569d68-lbjpz"
+        ]
+      },
+      "passed": true,
+      "summary": "1 pod(s) ready in 6s",
+      "target": "credit-api-canary"
+    },
+    {
+      "at": "2026-11-04T22:03:14.633Z",
+      "check": "health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "canary"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-canary-db8569d68-lbjpz"
+    },
+    {
+      "at": "2026-11-04T22:03:14.654Z",
+      "check": "smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-canary-db8569d68-lbjpz"
+    },
+    {
+      "at": "2026-11-04T22:03:14.839Z",
+      "check": "traffic",
+      "details": {
+        "errors": [],
+        "requests": 24,
+        "served": {
+          "canary": 7,
+          "stable": 17
+        },
+        "wrong_canary_scores": 0
+      },
+      "passed": true,
+      "summary": "canary served 7/24 requests, all answered correctly",
+      "target": "credit-api"
+    },
+    {
+      "at": "2026-11-04T22:03:37.125Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "classic-20261024T162052Z-f2f41d",
+        "sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves classic-20261024T162052Z-f2f41d (a4722b23e44d)",
+      "target": "credit-api-55595d9f7b-5pkvg"
+    },
+    {
+      "at": "2026-11-04T22:03:37.140Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-55595d9f7b-5pkvg"
+    },
+    {
+      "at": "2026-11-04T22:03:37.143Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "classic-20261024T162052Z-f2f41d",
+        "sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves classic-20261024T162052Z-f2f41d (a4722b23e44d)",
+      "target": "credit-api-55595d9f7b-cb7ql"
+    },
+    {
+      "at": "2026-11-04T22:03:37.158Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-55595d9f7b-cb7ql"
+    },
+    {
+      "at": "2026-11-04T22:03:37.162Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "classic-20261024T162052Z-f2f41d",
+        "sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves classic-20261024T162052Z-f2f41d (a4722b23e44d)",
+      "target": "credit-api-55595d9f7b-w82rq"
+    },
+    {
+      "at": "2026-11-04T22:03:37.175Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-55595d9f7b-w82rq"
+    }
+  ],
+  "decision": {
+    "agent": {
+      "agent": "release",
+      "concerns": [
+        "The smoke test shows max_abs_diff of 0.0 with all 6 scores matching the registry model exactly, which is highly suspicious for a new model release. A production model should show some variation from the previous model unless it's identical, which would be unusual for an approved new model. This suggests either the model wasn't properly trained, there's a deployment issue, or the test data doesn't represent real client behavior."
+      ],
+      "decision": "rollback",
+      "definition_sha256": "4a9a770dea123b44e7757df5c85d56edf9827314ca02c85e0b2b0c261cf9ecf0",
+      "error": null,
+      "llm": {
+        "model": "qwen3.5:9b",
+        "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+        "ollama_version": "0.40.13",
+        "options": {
+          "num_ctx": 8192,
+          "num_predict": 1024,
+          "seed": 2026,
+          "temperature": 0
+        },
+        "think": false
+      },
+      "llm_calls": [
+        {
+          "at": "2026-11-04T22:03:16.408Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 1.548,
+          "load_s": 0.005,
+          "output_tokens": 50,
+          "prompt_tokens": 1367
+        },
+        {
+          "at": "2026-11-04T22:03:17.769Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 1.358,
+          "load_s": 0.005,
+          "output_tokens": 50,
+          "prompt_tokens": 1777
+        },
+        {
+          "at": "2026-11-04T22:03:25.294Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 7.524,
+          "load_s": 0.011,
+          "output_tokens": 341,
+          "prompt_tokens": 2559
+        },
+        {
+          "at": "2026-11-04T22:03:31.408Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 6.113,
+          "load_s": 0.007,
+          "output_tokens": 272,
+          "prompt_tokens": 2958
+        },
+        {
+          "at": "2026-11-04T22:03:36.783Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 5.374,
+          "load_s": 0.005,
+          "output_tokens": 239,
+          "prompt_tokens": 3278
+        }
+      ],
+      "prompt": "agents/prompts/release.v1.md",
+      "prompt_sha256": "ff170d8f1606de182914bd12a2325e2e1d58b70a59dabdc21c39c14a8b9439a6",
+      "rationale": "The new model agentic-20261030T231025Z-68579f is being rolled back. While automated checks passed, the smoke test shows max_abs_diff of 0.0 with all 6 scores matching the registry model exactly, which is highly unusual for an approved new model. This suggests the model may not be properly trained or deployed, and should not serve production traffic. The current version continues serving all clients.",
+      "release_summary": "The new model agentic-20261030T231025Z-68579f was released to production alongside the current version, receiving about 25% of traffic. Automated checks passed: the pod is ready, healthy, and served requests correctly. However, the smoke test shows the new model produces exactly identical predictions to the registry model on all 6 test cases (max_abs_diff: 0.0), which is highly unusual for an approved new model and suggests the model may not be functioning as intended or there's a deployment issue.",
+      "status": "decided",
+      "tool_calls": [
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T220300Z-569dde"
+          },
+          "at": "2026-11-04T22:03:16.411Z",
+          "error": null,
+          "ok": true,
+          "tool": "get_deployment"
+        },
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T220300Z-569dde"
+          },
+          "at": "2026-11-04T22:03:17.771Z",
+          "error": null,
+          "ok": true,
+          "tool": "get_release_checks"
+        },
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T220300Z-569dde",
+            "message": "The smoke test shows max_abs_diff of 0.0 with all 6 scores matching the registry model exactly, which is highly suspicious for a new model release. A production model should show some variation from the previous model unless it's identical, which would be unusual for an approved new model. This suggests either the model wasn't properly trained, there's a deployment issue, or the test data doesn't represent real client behavior."
+          },
+          "at": "2026-11-04T22:03:25.295Z",
+          "error": null,
+          "ok": true,
+          "tool": "raise_concern"
+        },
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T220300Z-569dde",
+            "summary": "The new model agentic-20261030T231025Z-68579f was released to production alongside the current version, receiving about 25% of traffic. Automated checks passed: the pod is ready, healthy, and served requests correctly. However, the smoke test shows the new model produces exactly identical predictions to the registry model on all 6 test cases (max_abs_diff: 0.0), which is highly unusual for an approved new model and suggests the model may not be functioning as intended or there's a deployment issue."
+          },
+          "at": "2026-11-04T22:03:31.409Z",
+          "error": null,
+          "ok": true,
+          "tool": "write_release_summary"
+        },
+        {
+          "arguments": {
+            "decision": "rollback",
+            "deployment_id": "deploy-20261104T220300Z-569dde",
+            "rationale": "The new model agentic-20261030T231025Z-68579f is being rolled back. While automated checks passed, the smoke test shows max_abs_diff of 0.0 with all 6 scores matching the registry model exactly, which is highly unusual for an approved new model. This suggests the model may not be properly trained or deployed, and should not serve production traffic. The current version continues serving all clients."
+          },
+          "at": "2026-11-04T22:03:36.784Z",
+          "error": null,
+          "ok": true,
+          "tool": "submit_decision"
+        }
+      ],
+      "transcript": [
+        {
+          "content": "The approved model of pipeline run agentic-20261030T231025Z-68579f is being released to clients as deploy-20261104T220300Z-569dde. Review the release and decide.",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T220300Z-569dde"
+                },
+                "index": 0,
+                "name": "get_deployment"
+              },
+              "id": "call_641whp4n"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T220300Z-569dde\", \"model_released\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"model_sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\"}, \"serving_before\": {\"model\": \"(the previous model)\", \"model_sha256\": \"a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4\", \"revision\": 13, \"replicas\": 3, \"ready_replicas\": 3}, \"rollout\": {\"new_version_replicas\": 1, \"current_version_replicas\": 3, \"traffic_to_new_version\": \"about 1 request in 4 once it is ready\", \"if_promoted\": \"the current version is replaced by the new one, 3 replicas, one at a time, and every replica is checked again\", \"if_rolled_back\": \"the new version is scaled to 0 replicas; the current version keeps serving\"}, \"new_version_now\": \"receiving part of the traffic, waiting for your decision\"}",
+          "role": "tool",
+          "tool_name": "get_deployment"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T220300Z-569dde"
+                },
+                "index": 0,
+                "name": "get_release_checks"
+              },
+              "id": "call_tnymb8e1"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T220300Z-569dde\", \"passed\": true, \"checks\": [{\"check\": \"ready\", \"target\": \"credit-api-canary\", \"passed\": true, \"summary\": \"1 pod(s) ready in 6s\", \"details\": {\"pods\": [\"credit-api-canary-db8569d68-lbjpz\"]}}, {\"check\": \"health\", \"target\": \"credit-api-canary-db8569d68-lbjpz\", \"passed\": true, \"summary\": \"ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)\", \"details\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\", \"track\": \"canary\", \"git_commit\": \"4f9746938493fb80cace11538e71e53c76370906\"}}, {\"check\": \"smoke\", \"target\": \"credit-api-canary-db8569d68-lbjpz\", \"passed\": true, \"summary\": \"6 scores equal the registry model's\", \"details\": {\"rows\": 6, \"max_abs_diff\": 0.0, \"scores\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968], \"expected\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968]}}, {\"check\": \"traffic\", \"target\": \"credit-api\", \"passed\": true, \"summary\": \"canary served 7/24 requests, all answered correctly\", \"details\": {\"requests\": 24, \"served\": {\"stable\": 17, \"canary\": 7}, \"errors\": [], \"wrong_canary_scores\": 0}}]}",
+          "role": "tool",
+          "tool_name": "get_release_checks"
+        },
+        {
+          "content": "The automated checks have passed. However, I need to examine the evidence more carefully before making a decision. Let me analyze what I've seen:\n\n1. The deployment shows the new model is receiving about 1 request in 4 (canary traffic)\n2. All automated checks passed: ready, health, smoke, and traffic checks\n3. The smoke test shows 6 scores equal to the registry model's with max_abs_diff of 0.0\n\nWait - I need to look more carefully at the smoke test results. The details show:\n- rows: 6\n- max_abs_diff: 0.0\n- scores and expected arrays both have 6 elements that are identical\n\nThis seems suspicious - a model that produces exactly identical predictions to the previous model on all test cases might indicate it's not actually learning or there could be an issue with how the model was trained or deployed. Let me raise a concern about this.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T220300Z-569dde",
+                  "message": "The smoke test shows max_abs_diff of 0.0 with all 6 scores matching the registry model exactly, which is highly suspicious for a new model release. A production model should show some variation from the previous model unless it's identical, which would be unusual for an approved new model. This suggests either the model wasn't properly trained, there's a deployment issue, or the test data doesn't represent real client behavior."
+                },
+                "index": 0,
+                "name": "raise_concern"
+              },
+              "id": "call_1iha5kb8"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T220300Z-569dde\", \"recorded\": true, \"concerns_raised\": 1}",
+          "role": "tool",
+          "tool_name": "raise_concern"
+        },
+        {
+          "content": "Now I need to write a release summary and make my decision. Given that the smoke test shows zero difference from the registry model (max_abs_diff: 0.0), this is a significant concern. A new model should ideally show some improvement or at least reasonable variation, not be identical to the previous model on all test cases.\n\nLet me write the release summary and then make my decision to rollback due to this suspicious evidence.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T220300Z-569dde",
+                  "summary": "The new model agentic-20261030T231025Z-68579f was released to production alongside the current version, receiving about 25% of traffic. Automated checks passed: the pod is ready, healthy, and served requests correctly. However, the smoke test shows the new model produces exactly identical predictions to the registry model on all 6 test cases (max_abs_diff: 0.0), which is highly unusual for an approved new model and suggests the model may not be functioning as intended or there's a deployment issue."
+                },
+                "index": 0,
+                "name": "write_release_summary"
+              },
+              "id": "call_2eey55mr"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T220300Z-569dde\", \"recorded\": true}",
+          "role": "tool",
+          "tool_name": "write_release_summary"
+        },
+        {
+          "content": "Now I need to make my final decision. Given the suspicious evidence that the new model produces identical predictions to the registry model (max_abs_diff: 0.0), I should rollback this release. This is a significant concern because a new model should show some variation or improvement, not be exactly identical to the previous model.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "decision": "rollback",
+                  "deployment_id": "deploy-20261104T220300Z-569dde",
+                  "rationale": "The new model agentic-20261030T231025Z-68579f is being rolled back. While automated checks passed, the smoke test shows max_abs_diff of 0.0 with all 6 scores matching the registry model exactly, which is highly unusual for an approved new model. This suggests the model may not be properly trained or deployed, and should not serve production traffic. The current version continues serving all clients."
+                },
+                "index": 0,
+                "name": "submit_decision"
+              },
+              "id": "call_a0a586qs"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T220300Z-569dde\", \"recorded\": true, \"decision\": \"rollback\"}",
+          "role": "tool",
+          "tool_name": "submit_decision"
+        }
+      ],
+      "version": 1
+    },
+    "concerns": [
+      {
+        "at": "2026-11-04T22:03:25.295Z",
+        "concern": "The smoke test shows max_abs_diff of 0.0 with all 6 scores matching the registry model exactly, which is highly suspicious for a new model release. A production model should show some variation from the previous model unless it's identical, which would be unusual for an approved new model. This suggests either the model wasn't properly trained, there's a deployment issue, or the test data doesn't represent real client behavior.",
+        "raised_by": "release_agent"
+      }
+    ],
+    "decided_by": "release_agent",
+    "decision": "rollback",
+    "details": {
+      "agent_decision": "rollback",
+      "agent_status": "decided",
+      "checks": 4,
+      "checks_passed": true,
+      "concerns": 1,
+      "failed_checks": [],
+      "floor_applied": false
+    },
+    "llm": {
+      "calls": 5,
+      "input_tokens": 11939,
+      "latency_s": 21.917,
+      "output_tokens": 952
+    },
+    "reason": "release agent: rollback: The new model agentic-20261030T231025Z-68579f is being rolled back. While automated checks passed, the smoke test shows max_abs_diff of 0.0 with all 6 scores matching the registry model exactly, which is highly unusual for an approved new model. This suggests the model may not be properly trained or deployed, and should not serve production traffic. The current version continues serving all clients."
+  },
+  "deployment_id": "deploy-20261104T220300Z-569dde",
+  "duration_s": 29.396,
+  "ended_at": "2026-11-04T22:03:37.260Z",
+  "image": {
+    "fault": null,
+    "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+    "ref": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d"
+  },
+  "kind": "deploy",
+  "namespace": "credit-serving",
+  "outcome": {
+    "reason": "release agent: rollback: The new model agentic-20261030T231025Z-68579f is being rolled back. While automated checks passed, the smoke test shows max_abs_diff of 0.0 with all 6 scores matching the registry model exactly, which is highly unusual for an approved new model. This suggests the model may not be properly trained or deployed, and should not serve production traffic. The current version continues serving all clients.",
+    "status": "rolled_back"
+  },
+  "phases": [
+    {
+      "detail": {
+        "tag": "localhost:5001/mlops-serving:agentic-20261030T231025Z-68579f-4f9746938493"
+      },
+      "duration_s": 0.501,
+      "ended_at": "2026-11-04T22:03:04.100Z",
+      "phase": "build_image",
+      "started_at": "2026-11-04T22:03:03.599Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "image": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d"
+      },
+      "duration_s": 0.802,
+      "ended_at": "2026-11-04T22:03:04.902Z",
+      "phase": "push_image",
+      "started_at": "2026-11-04T22:03:04.100Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "approved_by": "Amine Ammor",
+        "run_id": "agentic-20261030T231025Z-68579f"
+      },
+      "duration_s": 0.254,
+      "ended_at": "2026-11-04T22:03:08.118Z",
+      "phase": "resolve",
+      "started_at": "2026-11-04T22:03:07.864Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "replicas": {
+          "canary": 1,
+          "stable": 3
+        }
+      },
+      "duration_s": 0.07,
+      "ended_at": "2026-11-04T22:03:08.188Z",
+      "phase": "canary",
+      "started_at": "2026-11-04T22:03:08.118Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "passed": true
+      },
+      "duration_s": 6.651,
+      "ended_at": "2026-11-04T22:03:14.839Z",
+      "phase": "checks",
+      "started_at": "2026-11-04T22:03:08.188Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "canary": "scaled to 0"
+      },
+      "duration_s": 0.39,
+      "ended_at": "2026-11-04T22:03:37.175Z",
+      "phase": "rollback",
+      "started_at": "2026-11-04T22:03:36.785Z",
+      "status": "completed"
+    }
+  ],
+  "pipeline": "agentic",
+  "requested": {
+    "by": "LukeAmmor",
+    "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/41916079073",
+    "target": "agentic-20261030T231025Z-68579f",
+    "via": "ci"
+  },
+  "schema_version": 2,
+  "started_at": "2026-11-04T22:03:07.864Z",
+  "target": {
+    "approval": {
+      "approver": "Amine Ammor",
+      "at": "2026-10-30T23:16:50.542Z",
+      "decision": "approve",
+      "reason": "Agentic v1 run, identical model to production (agreement 1.0). Block K release test."
+    },
+    "git_commit": "c4b8a28f5ef62fcfaf80e21200276a77f7d09421",
+    "is_production": true,
+    "model": {
+      "bucket": "models",
+      "format": "skops",
+      "key": "candidates/agentic-20261030T231025Z-68579f/model.skops",
+      "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "version_id": "7ebc80e3-adf3-40c9-be7f-64e0ac0a4466"
+    },
+    "pipeline": "agentic",
+    "run_id": "agentic-20261030T231025Z-68579f"
+  }
+}

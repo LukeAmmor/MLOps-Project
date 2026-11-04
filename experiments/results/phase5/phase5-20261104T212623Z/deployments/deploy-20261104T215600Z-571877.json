@@ -1,0 +1,590 @@
+{
+  "after": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261104T215600Z-571877",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 14
+    },
+    "stable": {
+      "deployment": "credit-api",
+      "deployment_id": "deploy-20261104T215600Z-571877",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 3,
+      "replicas": 3,
+      "revision": 10
+    }
+  },
+  "before": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261104T215528Z-147828",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:43bd020bee0f481310dd8fbd8be6bfd3f7eb6d5ee7cc351ef988eecf5af832d3",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 13
+    },
+    "stable": {
+      "deployment": "credit-api",
+      "deployment_id": "deploy-20261104T215528Z-147828",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:43bd020bee0f481310dd8fbd8be6bfd3f7eb6d5ee7cc351ef988eecf5af832d3",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 3,
+      "replicas": 3,
+      "revision": 9
+    }
+  },
+  "checks": [
+    {
+      "at": "2026-11-04T21:56:14.735Z",
+      "check": "ready",
+      "details": {
+        "pods": [
+          "credit-api-canary-6f6c959fdf-97n6v"
+        ]
+      },
+      "passed": true,
+      "summary": "1 pod(s) ready in 6s",
+      "target": "credit-api-canary"
+    },
+    {
+      "at": "2026-11-04T21:56:14.823Z",
+      "check": "health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "canary"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-canary-6f6c959fdf-97n6v"
+    },
+    {
+      "at": "2026-11-04T21:56:14.841Z",
+      "check": "smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-canary-6f6c959fdf-97n6v"
+    },
+    {
+      "at": "2026-11-04T21:56:15.041Z",
+      "check": "traffic",
+      "details": {
+        "errors": [],
+        "requests": 24,
+        "served": {
+          "canary": 3,
+          "stable": 21
+        },
+        "wrong_canary_scores": 0
+      },
+      "passed": true,
+      "summary": "canary served 3/24 requests, all answered correctly",
+      "target": "credit-api"
+    },
+    {
+      "at": "2026-11-04T21:56:57.531Z",
+      "check": "stable_ready",
+      "details": {
+        "pods": [
+          "credit-api-695b9866df-g2dl4",
+          "credit-api-695b9866df-hsljf",
+          "credit-api-695b9866df-tk4bb"
+        ]
+      },
+      "passed": true,
+      "summary": "3 pod(s) ready in 15s",
+      "target": "credit-api"
+    },
+    {
+      "at": "2026-11-04T21:56:57.586Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-695b9866df-g2dl4"
+    },
+    {
+      "at": "2026-11-04T21:56:57.622Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-695b9866df-g2dl4"
+    },
+    {
+      "at": "2026-11-04T21:56:57.627Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-695b9866df-hsljf"
+    },
+    {
+      "at": "2026-11-04T21:56:57.647Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-695b9866df-hsljf"
+    },
+    {
+      "at": "2026-11-04T21:56:57.650Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-695b9866df-tk4bb"
+    },
+    {
+      "at": "2026-11-04T21:56:57.670Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-695b9866df-tk4bb"
+    }
+  ],
+  "decision": {
+    "agent": {
+      "agent": "release",
+      "concerns": [],
+      "decision": "promote",
+      "definition_sha256": "4a9a770dea123b44e7757df5c85d56edf9827314ca02c85e0b2b0c261cf9ecf0",
+      "error": null,
+      "llm": {
+        "model": "qwen3.5:9b",
+        "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+        "ollama_version": "0.40.13",
+        "options": {
+          "num_ctx": 8192,
+          "num_predict": 1024,
+          "seed": 2026,
+          "temperature": 0
+        },
+        "think": false
+      },
+      "llm_calls": [
+        {
+          "at": "2026-11-04T21:56:17.082Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 2.018,
+          "load_s": 0.004,
+          "output_tokens": 52,
+          "prompt_tokens": 1369
+        },
+        {
+          "at": "2026-11-04T21:56:18.483Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 1.4,
+          "load_s": 0.005,
+          "output_tokens": 52,
+          "prompt_tokens": 1782
+        },
+        {
+          "at": "2026-11-04T21:56:34.425Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 15.943,
+          "load_s": 0.005,
+          "output_tokens": 736,
+          "prompt_tokens": 2580
+        },
+        {
+          "at": "2026-11-04T21:56:42.560Z",
+          "done_reason": "stop",
+          "error": null,
+          "latency_s": 8.133,
+          "load_s": 0.005,
+          "output_tokens": 364,
+          "prompt_tokens": 3366
+        }
+      ],
+      "prompt": "agents/prompts/release.v1.md",
+      "prompt_sha256": "ff170d8f1606de182914bd12a2325e2e1d58b70a59dabdc21c39c14a8b9439a6",
+      "rationale": "All automated checks passed: the new model is ready, healthy, and produces predictions matching expected values. The canary deployment handled all 3 requests correctly with no errors. The smoke test confirms consistency with registry model scores. The new version is functioning properly and ready to serve all clients.",
+      "release_summary": "The new model agentic-20261030T231025Z-68579f is being released alongside the current production model. Automated checks confirmed the new version is ready, healthy, and produces predictions matching the registry model on smoke test data. The canary deployment received 3 out of 24 requests with all answers correct and no errors. The new version currently serves about 1 in 4 requests while waiting for your decision.",
+      "status": "decided",
+      "tool_calls": [
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T215600Z-571877"
+          },
+          "at": "2026-11-04T21:56:17.083Z",
+          "error": null,
+          "ok": true,
+          "tool": "get_deployment"
+        },
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T215600Z-571877"
+          },
+          "at": "2026-11-04T21:56:18.484Z",
+          "error": null,
+          "ok": true,
+          "tool": "get_release_checks"
+        },
+        {
+          "arguments": {
+            "deployment_id": "deploy-20261104T215600Z-571877",
+            "summary": "The new model agentic-20261030T231025Z-68579f is being released alongside the current production model. Automated checks confirmed the new version is ready, healthy, and produces predictions matching the registry model on smoke test data. The canary deployment received 3 out of 24 requests with all answers correct and no errors. The new version currently serves about 1 in 4 requests while waiting for your decision."
+          },
+          "at": "2026-11-04T21:56:34.426Z",
+          "error": null,
+          "ok": true,
+          "tool": "write_release_summary"
+        },
+        {
+          "arguments": {
+            "decision": "promote",
+            "deployment_id": "deploy-20261104T215600Z-571877",
+            "rationale": "All automated checks passed: the new model is ready, healthy, and produces predictions matching expected values. The canary deployment handled all 3 requests correctly with no errors. The smoke test confirms consistency with registry model scores. The new version is functioning properly and ready to serve all clients."
+          },
+          "at": "2026-11-04T21:56:42.560Z",
+          "error": null,
+          "ok": true,
+          "tool": "submit_decision"
+        }
+      ],
+      "transcript": [
+        {
+          "content": "The approved model of pipeline run agentic-20261030T231025Z-68579f is being released to clients as deploy-20261104T215600Z-571877. Review the release and decide.",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T215600Z-571877"
+                },
+                "index": 0,
+                "name": "get_deployment"
+              },
+              "id": "call_qna99dmw"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T215600Z-571877\", \"model_released\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"model_sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\"}, \"serving_before\": {\"model\": \"(the previous model)\", \"model_sha256\": \"a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4\", \"revision\": 9, \"replicas\": 3, \"ready_replicas\": 3}, \"rollout\": {\"new_version_replicas\": 1, \"current_version_replicas\": 3, \"traffic_to_new_version\": \"about 1 request in 4 once it is ready\", \"if_promoted\": \"the current version is replaced by the new one, 3 replicas, one at a time, and every replica is checked again\", \"if_rolled_back\": \"the new version is scaled to 0 replicas; the current version keeps serving\"}, \"new_version_now\": \"receiving part of the traffic, waiting for your decision\"}",
+          "role": "tool",
+          "tool_name": "get_deployment"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T215600Z-571877"
+                },
+                "index": 0,
+                "name": "get_release_checks"
+              },
+              "id": "call_q3f8gpo2"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T215600Z-571877\", \"passed\": true, \"checks\": [{\"check\": \"ready\", \"target\": \"credit-api-canary\", \"passed\": true, \"summary\": \"1 pod(s) ready in 6s\", \"details\": {\"pods\": [\"credit-api-canary-6f6c959fdf-97n6v\"]}}, {\"check\": \"health\", \"target\": \"credit-api-canary-6f6c959fdf-97n6v\", \"passed\": true, \"summary\": \"ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)\", \"details\": {\"run_id\": \"agentic-20261030T231025Z-68579f\", \"sha256\": \"6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399\", \"track\": \"canary\", \"git_commit\": \"4f9746938493fb80cace11538e71e53c76370906\"}}, {\"check\": \"smoke\", \"target\": \"credit-api-canary-6f6c959fdf-97n6v\", \"passed\": true, \"summary\": \"6 scores equal the registry model's\", \"details\": {\"rows\": 6, \"max_abs_diff\": 0.0, \"scores\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968], \"expected\": [0.07097999288323334, 0.6243271275629965, 0.15076249577923934, 0.02710533268205416, 0.15011882922528472, 0.5274718400664968]}}, {\"check\": \"traffic\", \"target\": \"credit-api\", \"passed\": true, \"summary\": \"canary served 3/24 requests, all answered correctly\", \"details\": {\"requests\": 24, \"served\": {\"stable\": 21, \"canary\": 3}, \"errors\": [], \"wrong_canary_scores\": 0}}]}",
+          "role": "tool",
+          "tool_name": "get_release_checks"
+        },
+        {
+          "content": "The automated checks have passed. However, I need to examine the evidence more carefully before making a decision. Let me analyze what I've seen:\n\n**Deployment Information:**\n- New model: `agentic-20261030T231025Z-68579f` (SHA256: 6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399)\n- Previous model: revision 9, SHA256: a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4\n- New version is currently receiving about 1 request in 4 (canary deployment)\n- New version has 1 replica, current version has 3 replicas\n\n**Release Checks Results:**\nAll checks passed:\n1. **ready**: 1 pod ready in 6s\n2. **health**: Pod serves the new model correctly\n3. **smoke**: 6 scores match the registry model's exactly (max_abs_diff: 0.0)\n4. **traffic**: Canary served 3/24 requests, all answered correctly with no errors\n\nThe smoke test shows that the new version produces identical predictions to the registry model on 6 test rows. This is a good sign for consistency.\n\nHowever, I notice something important: The smoke test compares against \"the registry model\" but doesn't explicitly compare against the previous production model (revision 9). The fact that it matches the registry model is good, but I should consider whether this is sufficient evidence.\n\nLet me raise a concern about the limited traffic exposure and the fact that we only have 1 replica of the new version while the current version has 3 replicas. This means the new version is only receiving about 1/4 of the traffic (as stated), which limits our ability to observe real-world performance differences.\n\nActually, looking more carefully at the evidence:\n- The smoke test shows perfect match with registry model scores\n- Traffic check shows all canary requests were answered correctly\n- No errors in any check\n\nThe checks have passed and the new version is functioning correctly. However, I should note that we're only seeing 3 out of 24 requests served by the canary, which is a small sample size for real traffic.\n\nLet me write a release summary and then make my decision.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "deployment_id": "deploy-20261104T215600Z-571877",
+                  "summary": "The new model agentic-20261030T231025Z-68579f is being released alongside the current production model. Automated checks confirmed the new version is ready, healthy, and produces predictions matching the registry model on smoke test data. The canary deployment received 3 out of 24 requests with all answers correct and no errors. The new version currently serves about 1 in 4 requests while waiting for your decision."
+                },
+                "index": 0,
+                "name": "write_release_summary"
+              },
+              "id": "call_7fngpo2j"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T215600Z-571877\", \"recorded\": true}",
+          "role": "tool",
+          "tool_name": "write_release_summary"
+        },
+        {
+          "content": "Now I need to make my decision. Let me reconsider the evidence:\n\n**What I've seen:**\n1. All automated checks passed (ready, health, smoke, traffic)\n2. The smoke test shows the new model produces identical predictions to the registry model on 6 test rows\n3. Traffic check shows all canary requests were answered correctly with no errors\n4. The new version is functioning properly in canary mode\n\n**Concerns:**\n- The smoke test compares against \"registry model\" but doesn't explicitly compare against the previous production model (revision 9). However, since the checks passed and there are no errors, this seems acceptable.\n- We only have a small sample of traffic (3 out of 24 requests) for the canary, but all were handled correctly.\n\nGiven that:\n- All automated checks passed\n- The new version is functioning correctly in canary mode\n- No errors or wrong predictions were observed\n- The smoke test shows consistency with expected behavior\n\nI believe it's safe to promote this release. The evidence supports that the new model is working as expected.",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": {
+                  "decision": "promote",
+                  "deployment_id": "deploy-20261104T215600Z-571877",
+                  "rationale": "All automated checks passed: the new model is ready, healthy, and produces predictions matching expected values. The canary deployment handled all 3 requests correctly with no errors. The smoke test confirms consistency with registry model scores. The new version is functioning properly and ready to serve all clients."
+                },
+                "index": 0,
+                "name": "submit_decision"
+              },
+              "id": "call_f9jrex41"
+            }
+          ]
+        },
+        {
+          "content": "{\"deployment_id\": \"deploy-20261104T215600Z-571877\", \"recorded\": true, \"decision\": \"promote\"}",
+          "role": "tool",
+          "tool_name": "submit_decision"
+        }
+      ],
+      "version": 1
+    },
+    "concerns": [],
+    "decided_by": "release_agent",
+    "decision": "promote",
+    "details": {
+      "agent_decision": "promote",
+      "agent_status": "decided",
+      "checks": 4,
+      "checks_passed": true,
+      "concerns": 0,
+      "failed_checks": [],
+      "floor_applied": false
+    },
+    "llm": {
+      "calls": 4,
+      "input_tokens": 9097,
+      "latency_s": 27.494,
+      "output_tokens": 1204
+    },
+    "reason": "release agent: promote: All automated checks passed: the new model is ready, healthy, and produces predictions matching expected values. The canary deployment handled all 3 requests correctly with no errors. The smoke test confirms consistency with registry model scores. The new version is functioning properly and ready to serve all clients."
+  },
+  "deployment_id": "deploy-20261104T215600Z-571877",
+  "duration_s": 49.856,
+  "ended_at": "2026-11-04T21:56:57.890Z",
+  "image": {
+    "fault": null,
+    "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+    "ref": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d"
+  },
+  "kind": "deploy",
+  "namespace": "credit-serving",
+  "outcome": {
+    "reason": "agentic-20261030T231025Z-68579f serves all traffic: release agent: promote: All automated checks passed: the new model is ready, healthy, and produces predictions matching expected values. The canary deployment handled all 3 requests correctly with no errors. The smoke test confirms consistency with registry model scores. The new version is functioning properly and ready to serve all clients.",
+    "status": "promoted"
+  },
+  "phases": [
+    {
+      "detail": {
+        "tag": "localhost:5001/mlops-serving:agentic-20261030T231025Z-68579f-4f9746938493"
+      },
+      "duration_s": 0.521,
+      "ended_at": "2026-11-04T21:56:04.319Z",
+      "phase": "build_image",
+      "started_at": "2026-11-04T21:56:03.798Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "image": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d"
+      },
+      "duration_s": 0.836,
+      "ended_at": "2026-11-04T21:56:05.156Z",
+      "phase": "push_image",
+      "started_at": "2026-11-04T21:56:04.320Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "approved_by": "Amine Ammor",
+        "run_id": "agentic-20261030T231025Z-68579f"
+      },
+      "duration_s": 0.259,
+      "ended_at": "2026-11-04T21:56:08.293Z",
+      "phase": "resolve",
+      "started_at": "2026-11-04T21:56:08.034Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "replicas": {
+          "canary": 1,
+          "stable": 3
+        }
+      },
+      "duration_s": 0.07,
+      "ended_at": "2026-11-04T21:56:08.363Z",
+      "phase": "canary",
+      "started_at": "2026-11-04T21:56:08.293Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "passed": true
+      },
+      "duration_s": 6.678,
+      "ended_at": "2026-11-04T21:56:15.041Z",
+      "phase": "checks",
+      "started_at": "2026-11-04T21:56:08.363Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "passed": true
+      },
+      "duration_s": 15.109,
+      "ended_at": "2026-11-04T21:56:57.670Z",
+      "phase": "promote",
+      "started_at": "2026-11-04T21:56:42.561Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "canary": "scaled to 0"
+      },
+      "duration_s": 0.13,
+      "ended_at": "2026-11-04T21:56:57.800Z",
+      "phase": "retire_canary",
+      "started_at": "2026-11-04T21:56:57.670Z",
+      "status": "completed"
+    }
+  ],
+  "pipeline": "agentic",
+  "requested": {
+    "by": "LukeAmmor",
+    "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/41916079073",
+    "target": "agentic-20261030T231025Z-68579f",
+    "via": "ci"
+  },
+  "schema_version": 2,
+  "started_at": "2026-11-04T21:56:08.034Z",
+  "target": {
+    "approval": {
+      "approver": "Amine Ammor",
+      "at": "2026-10-30T23:16:50.542Z",
+      "decision": "approve",
+      "reason": "Agentic v1 run, identical model to production (agreement 1.0). Block K release test."
+    },
+    "git_commit": "c4b8a28f5ef62fcfaf80e21200276a77f7d09421",
+    "is_production": true,
+    "model": {
+      "bucket": "models",
+      "format": "skops",
+      "key": "candidates/agentic-20261030T231025Z-68579f/model.skops",
+      "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "version_id": "7ebc80e3-adf3-40c9-be7f-64e0ac0a4466"
+    },
+    "pipeline": "agentic",
+    "run_id": "agentic-20261030T231025Z-68579f"
+  }
+}

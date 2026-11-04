@@ -1,0 +1,324 @@
+{
+  "after": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261104T220711Z-dd62a6",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:96149800eb1f6d75df6302ff50ef52c94aba7887a76af19fc540e7e8f30f211a",
+      "model_run_id": "classic-20261024T162052Z-f2f41d",
+      "model_sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 32
+    },
+    "stable": {
+      "deployment": "credit-api",
+      "deployment_id": "deploy-20261104T220551Z-93d7db",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 3,
+      "replicas": 3,
+      "revision": 14
+    }
+  },
+  "before": {
+    "canary": {
+      "deployment": "credit-api-canary",
+      "deployment_id": "deploy-20261104T220551Z-93d7db",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 0,
+      "replicas": 0,
+      "revision": 31
+    },
+    "stable": {
+      "deployment": "credit-api",
+      "deployment_id": "deploy-20261104T220551Z-93d7db",
+      "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+      "image": "localhost:5001/mlops-serving@sha256:cefdd6dfb867a885ce734e33069d50f146925277f9d7907d068e063f035ab53d",
+      "model_run_id": "agentic-20261030T231025Z-68579f",
+      "model_sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+      "ready_replicas": 3,
+      "replicas": 3,
+      "revision": 14
+    }
+  },
+  "checks": [
+    {
+      "at": "2026-11-04T22:07:33.109Z",
+      "check": "ready",
+      "details": {
+        "pods": [
+          {
+            "image": "localhost:5001/mlops-serving@sha256:96149800eb1f6d75df6302ff50ef52c94aba7887a76af19fc540e7e8f30f211a",
+            "last_error": "ERROR:    Error loading ASGI app. Attribute \"application\" not found in module \"serving.app\".",
+            "pod": "credit-api-canary-699fcbb5fd-ffq27",
+            "ready": false,
+            "restarts": 1,
+            "terminating": false,
+            "waiting": "CrashLoopBackOff"
+          }
+        ]
+      },
+      "passed": false,
+      "summary": "pod credit-api-canary-699fcbb5fd-ffq27 CrashLoopBackOff (1 restarts): ERROR:    Error loading ASGI app. Attribute \"application\" not found in module \"serving.app\".",
+      "target": "credit-api-canary"
+    },
+    {
+      "at": "2026-11-04T22:07:33.474Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-868f5c758b-bqbdv"
+    },
+    {
+      "at": "2026-11-04T22:07:33.484Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-868f5c758b-bqbdv"
+    },
+    {
+      "at": "2026-11-04T22:07:33.488Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-868f5c758b-dzsdf"
+    },
+    {
+      "at": "2026-11-04T22:07:33.497Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-868f5c758b-dzsdf"
+    },
+    {
+      "at": "2026-11-04T22:07:33.501Z",
+      "check": "stable_health",
+      "details": {
+        "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+        "run_id": "agentic-20261030T231025Z-68579f",
+        "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+        "track": "stable"
+      },
+      "passed": true,
+      "summary": "ready, serves agentic-20261030T231025Z-68579f (6485b06be9af)",
+      "target": "credit-api-868f5c758b-h5zfq"
+    },
+    {
+      "at": "2026-11-04T22:07:33.509Z",
+      "check": "stable_smoke",
+      "details": {
+        "expected": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ],
+        "max_abs_diff": 0.0,
+        "rows": 6,
+        "scores": [
+          0.07097999288323334,
+          0.6243271275629965,
+          0.15076249577923934,
+          0.02710533268205416,
+          0.15011882922528472,
+          0.5274718400664968
+        ]
+      },
+      "passed": true,
+      "summary": "6 scores equal the registry model's",
+      "target": "credit-api-868f5c758b-h5zfq"
+    }
+  ],
+  "decision": {
+    "decided_by": "fixed_rules",
+    "decision": "rollback",
+    "details": {
+      "checks": 1,
+      "failed_checks": [
+        "ready"
+      ]
+    },
+    "reason": "canary failed: ready on credit-api-canary (pod credit-api-canary-699fcbb5fd-ffq27 CrashLoopBackOff (1 restarts): ERROR:    Error loading ASGI app. Attribute \"application\" not found in module \"serving.app\".)"
+  },
+  "deployment_id": "deploy-20261104T220711Z-dd62a6",
+  "duration_s": 11.56,
+  "ended_at": "2026-11-04T22:07:33.603Z",
+  "image": {
+    "fault": "crash",
+    "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+    "ref": "localhost:5001/mlops-serving@sha256:96149800eb1f6d75df6302ff50ef52c94aba7887a76af19fc540e7e8f30f211a"
+  },
+  "kind": "deploy",
+  "namespace": "credit-serving",
+  "outcome": {
+    "reason": "canary failed: ready on credit-api-canary (pod credit-api-canary-699fcbb5fd-ffq27 CrashLoopBackOff (1 restarts): ERROR:    Error loading ASGI app. Attribute \"application\" not found in module \"serving.app\".)",
+    "status": "rolled_back"
+  },
+  "phases": [
+    {
+      "detail": {
+        "tag": "localhost:5001/mlops-serving:classic-20261024T162052Z-f2f41d-4f9746938493"
+      },
+      "duration_s": 0.576,
+      "ended_at": "2026-11-04T22:07:16.538Z",
+      "phase": "build_image",
+      "started_at": "2026-11-04T22:07:15.962Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "image": "localhost:5001/mlops-serving@sha256:43bd020bee0f481310dd8fbd8be6bfd3f7eb6d5ee7cc351ef988eecf5af832d3"
+      },
+      "duration_s": 0.875,
+      "ended_at": "2026-11-04T22:07:17.413Z",
+      "phase": "push_image",
+      "started_at": "2026-11-04T22:07:16.538Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "base": "localhost:5001/mlops-serving@sha256:43bd020bee0f481310dd8fbd8be6bfd3f7eb6d5ee7cc351ef988eecf5af832d3",
+        "fault": "crash",
+        "image": "localhost:5001/mlops-serving@sha256:96149800eb1f6d75df6302ff50ef52c94aba7887a76af19fc540e7e8f30f211a"
+      },
+      "duration_s": 1.892,
+      "ended_at": "2026-11-04T22:07:19.305Z",
+      "phase": "build_broken_image",
+      "started_at": "2026-11-04T22:07:17.413Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "approved_by": "Amine Ammor",
+        "run_id": "classic-20261024T162052Z-f2f41d"
+      },
+      "duration_s": 0.337,
+      "ended_at": "2026-11-04T22:07:22.380Z",
+      "phase": "resolve",
+      "started_at": "2026-11-04T22:07:22.043Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "replicas": {
+          "canary": 1,
+          "stable": 3
+        }
+      },
+      "duration_s": 0.079,
+      "ended_at": "2026-11-04T22:07:22.459Z",
+      "phase": "canary",
+      "started_at": "2026-11-04T22:07:22.380Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "passed": false
+      },
+      "duration_s": 10.65,
+      "ended_at": "2026-11-04T22:07:33.109Z",
+      "phase": "checks",
+      "started_at": "2026-11-04T22:07:22.459Z",
+      "status": "completed"
+    },
+    {
+      "detail": {
+        "canary": "scaled to 0"
+      },
+      "duration_s": 0.4,
+      "ended_at": "2026-11-04T22:07:33.509Z",
+      "phase": "rollback",
+      "started_at": "2026-11-04T22:07:33.109Z",
+      "status": "completed"
+    }
+  ],
+  "pipeline": "classic",
+  "requested": {
+    "by": "LukeAmmor",
+    "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/41916079073",
+    "target": "classic-20261024T162052Z-f2f41d",
+    "via": "ci"
+  },
+  "schema_version": 2,
+  "started_at": "2026-11-04T22:07:22.043Z",
+  "target": {
+    "approval": {
+      "approver": "Amine Ammor",
+      "at": "2026-10-24T17:12:37.158Z",
+      "decision": "approve",
+      "reason": "First production baseline. Passes all enabled gate criteria on the holdout: ROC AUC 0.783, equalized-odds gap 0.029, no target drift, robustness drop 0.005.",
+      "recorded_approver": "Elmine Sidi Mohamed"
+    },
+    "git_commit": "315da856cca596bfc80270ed0987d7a71e39f082",
+    "is_production": false,
+    "model": {
+      "bucket": "models",
+      "format": "skops",
+      "key": "candidates/classic-20261024T162052Z-f2f41d/model.skops",
+      "sha256": "a4722b23e44d21a4ea5dec6c3785179212b74a592f215422bd883cfc9ae61ff4",
+      "version_id": "b5aeb8bc-ac1b-467d-8a2a-459d92cb9ee7"
+    },
+    "pipeline": "classic",
+    "run_id": "classic-20261024T162052Z-f2f41d"
+  }
+}

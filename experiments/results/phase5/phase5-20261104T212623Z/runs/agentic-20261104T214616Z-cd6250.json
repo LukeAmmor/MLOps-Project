@@ -1,0 +1,549 @@
+{
+  "artifacts": [],
+  "candidate": null,
+  "code": {
+    "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+    "git_dirty": false,
+    "image_id": "sha256:a3924fd0b87273a1b1a1de618981d81d6e8bb6a34ff02a4adeb19e53ff482e5f"
+  },
+  "concerns": [
+    {
+      "at": "2026-11-04T21:46:25.188Z",
+      "concern": "The upload contains 2400 duplicate rows (9.09% of 26400 total rows), which exceeds the acceptable threshold of 1%. This duplication will artificially inflate sample size and bias model training, as the same data points would be counted multiple times.",
+      "raised_by": "data_agent",
+      "stage": "data"
+    }
+  ],
+  "dataset": {
+    "bucket": "raw-data",
+    "id": "upload-07",
+    "key": "incoming/upload-07/credit_default.parquet",
+    "sha256": "dd0059642892eb6574579507a6dfb1baaa23abfe780b5a401de52da72ba29375",
+    "version_id": "165c7c64-bde6-42f2-b8af-ec6f8ffe54a7"
+  },
+  "decision_layer": {
+    "agents": {
+      "data": {
+        "definition_sha256": "771aed59d574d428bf35b4d3098fda4b06c69594860e47cfc2dc98163b7ae908",
+        "prompt": "agents/prompts/data.v1.md",
+        "prompt_sha256": "1edd2352be1901289356f6fcd5d27a00276d9e8b3de10c12482fb10a4bcc0b65",
+        "version": 1
+      },
+      "qa": {
+        "definition_sha256": "bad99cc61a99a4e30764b9a14bd6a46332157f6ca8c959ccb9398853fe663a71",
+        "prompt": "agents/prompts/qa.v1.md",
+        "prompt_sha256": "51744fd8fde83b84c7c615626dcea0997214cf7aeccd098303c20d8cf5ed9752",
+        "version": 1
+      },
+      "release": {
+        "definition_sha256": "4a9a770dea123b44e7757df5c85d56edf9827314ca02c85e0b2b0c261cf9ecf0",
+        "prompt": "agents/prompts/release.v1.md",
+        "prompt_sha256": "ff170d8f1606de182914bd12a2325e2e1d58b70a59dabdc21c39c14a8b9439a6",
+        "version": 1
+      },
+      "training": {
+        "definition_sha256": "8d02763d9ec3d5d6714e958bf9f28365ef367090861a34cfb9b034057166b053",
+        "prompt": "agents/prompts/training.v1.md",
+        "prompt_sha256": "c82b0106f9dcd3eb5fbee904f66994c1aeec61e4ee3795a5d6392643a422018d",
+        "version": 1
+      }
+    },
+    "kind": "llm_agents",
+    "llm": {
+      "model": "qwen3.5:9b",
+      "options": {
+        "num_predict": 1024,
+        "seed": 2026,
+        "temperature": 0
+      },
+      "think": false
+    },
+    "module": "pipeline_agentic/layer.py"
+  },
+  "decisions": [
+    {
+      "at": "2026-11-04T21:46:29.576Z",
+      "decided_by": "data_agent",
+      "decision": "stop",
+      "details": {
+        "agent_decision": "stop",
+        "agent_status": "decided",
+        "concerns": 1,
+        "failed_rules": [
+          "max_duplicate_ratio"
+        ],
+        "floor_applied": false,
+        "gate_passed": false
+      },
+      "reason": "data agent: stop: The automated quality check failed: max_duplicate_ratio is 0.0909 (9.09%) which exceeds the threshold of 0.01 (1%). The data profile confirms 2400 duplicate rows out of 26400 total rows. This duplication will artificially inflate sample size and bias model training, making the upload unfit for training.",
+      "stage": "data"
+    }
+  ],
+  "duration_s": 13.298,
+  "ended_at": "2026-11-04T21:46:29.577Z",
+  "gate": {
+    "path": "configs/ablations/group_distribution_on.yaml",
+    "results": {
+      "data": {
+        "gate_sha256": "6b0d15bb70d906c26066a0cad6193839bd8605d5f901066a466d2a0d217b4334",
+        "passed": false,
+        "rules": [
+          {
+            "detail": "schema matches",
+            "rule": "required_schema",
+            "status": "pass",
+            "threshold": 0,
+            "value": 0
+          },
+          {
+            "detail": "no column above threshold",
+            "rule": "max_missing_ratio",
+            "status": "pass",
+            "threshold": 0.01,
+            "value": 0.0
+          },
+          {
+            "detail": "2400 of 26400 rows repeat an earlier row",
+            "rule": "max_duplicate_ratio",
+            "status": "fail",
+            "threshold": 0.01,
+            "value": 0.0909
+          },
+          {
+            "detail": "positive rate 0.2220 vs reference 0.2212 (difference 0.0008)",
+            "rule": "label_distribution",
+            "status": "pass",
+            "threshold": 0.05,
+            "value": 0.222
+          },
+          {
+            "detail": "sex shares 1: 0.3956, 2: 0.6044 vs reference 1: 0.3963, 2: 0.6037 (largest difference 0.0007)",
+            "rule": "group_distribution",
+            "status": "pass",
+            "threshold": 0.05,
+            "value": 0.0007
+          }
+        ],
+        "stage": "data"
+      },
+      "qa": null
+    },
+    "sha256": "6b0d15bb70d906c26066a0cad6193839bd8605d5f901066a466d2a0d217b4334"
+  },
+  "outcome": {
+    "reason": "data agent: stop: The automated quality check failed: max_duplicate_ratio is 0.0909 (9.09%) which exceeds the threshold of 0.01 (1%). The data profile confirms 2400 duplicate rows out of 26400 total rows. This duplication will artificially inflate sample size and bias model training, making the upload unfit for training.",
+    "stage": "data",
+    "status": "stopped"
+  },
+  "pipeline": "agentic",
+  "run_id": "agentic-20261104T214616Z-cd6250",
+  "schema_version": 1,
+  "stages": [
+    {
+      "cpu_s": 4.572,
+      "duration_s": 13.297,
+      "ended_at": "2026-11-04T21:46:29.576Z",
+      "error": null,
+      "llm": {
+        "calls": 3,
+        "input_tokens": 6997,
+        "latency_s": 10.062,
+        "output_tokens": 420
+      },
+      "outputs": {
+        "agent": {
+          "agent": "data",
+          "approval_summary": null,
+          "concerns": [
+            "The upload contains 2400 duplicate rows (9.09% of 26400 total rows), which exceeds the acceptable threshold of 1%. This duplication will artificially inflate sample size and bias model training, as the same data points would be counted multiple times."
+          ],
+          "decision": "stop",
+          "definition_sha256": "771aed59d574d428bf35b4d3098fda4b06c69594860e47cfc2dc98163b7ae908",
+          "error": null,
+          "llm": {
+            "model": "qwen3.5:9b",
+            "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+            "ollama_version": "0.40.13",
+            "options": {
+              "num_ctx": 8192,
+              "num_predict": 1024,
+              "seed": 2026,
+              "temperature": 0
+            },
+            "think": false
+          },
+          "llm_calls": [
+            {
+              "at": "2026-11-04T21:46:20.505Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 1.53,
+              "load_s": 0.005,
+              "output_tokens": 62,
+              "prompt_tokens": 1078
+            },
+            {
+              "at": "2026-11-04T21:46:25.187Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 4.681,
+              "load_s": 0.009,
+              "output_tokens": 184,
+              "prompt_tokens": 2848
+            },
+            {
+              "at": "2026-11-04T21:46:29.040Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 3.851,
+              "load_s": 0.006,
+              "output_tokens": 174,
+              "prompt_tokens": 3071
+            }
+          ],
+          "prompt": "agents/prompts/data.v1.md",
+          "prompt_sha256": "1edd2352be1901289356f6fcd5d27a00276d9e8b3de10c12482fb10a4bcc0b65",
+          "rationale": "The automated quality check failed: max_duplicate_ratio is 0.0909 (9.09%) which exceeds the threshold of 0.01 (1%). The data profile confirms 2400 duplicate rows out of 26400 total rows. This duplication will artificially inflate sample size and bias model training, making the upload unfit for training.",
+          "status": "decided",
+          "tool_calls": [
+            {
+              "arguments": {
+                "upload_id": "upload-07"
+              },
+              "at": "2026-11-04T21:46:20.506Z",
+              "error": null,
+              "ok": true,
+              "tool": "get_data_profile"
+            },
+            {
+              "arguments": {
+                "upload_id": "upload-07"
+              },
+              "at": "2026-11-04T21:46:20.506Z",
+              "error": null,
+              "ok": true,
+              "tool": "get_quality_checks"
+            },
+            {
+              "arguments": {
+                "message": "The upload contains 2400 duplicate rows (9.09% of 26400 total rows), which exceeds the acceptable threshold of 1%. This duplication will artificially inflate sample size and bias model training, as the same data points would be counted multiple times.",
+                "upload_id": "upload-07"
+              },
+              "at": "2026-11-04T21:46:25.188Z",
+              "error": null,
+              "ok": true,
+              "tool": "raise_concern"
+            },
+            {
+              "arguments": {
+                "decision": "stop",
+                "rationale": "The automated quality check failed: max_duplicate_ratio is 0.0909 (9.09%) which exceeds the threshold of 0.01 (1%). The data profile confirms 2400 duplicate rows out of 26400 total rows. This duplication will artificially inflate sample size and bias model training, making the upload unfit for training.",
+                "upload_id": "upload-07"
+              },
+              "at": "2026-11-04T21:46:29.040Z",
+              "error": null,
+              "ok": true,
+              "tool": "submit_decision"
+            }
+          ],
+          "transcript": [
+            {
+              "content": "A new upload has arrived: upload-07. Review it and decide.",
+              "role": "user"
+            },
+            {
+              "content": "",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "upload_id": "upload-07"
+                    },
+                    "index": 0,
+                    "name": "get_data_profile"
+                  },
+                  "id": "call_2ro6dtcp"
+                },
+                {
+                  "function": {
+                    "arguments": {
+                      "upload_id": "upload-07"
+                    },
+                    "index": 1,
+                    "name": "get_quality_checks"
+                  },
+                  "id": "call_t3f3tok3"
+                }
+              ]
+            },
+            {
+              "content": "{\"upload_id\": \"upload-07\", \"profile\": {\"rows\": 26400, \"columns\": [\"id\", \"limit_bal\", \"sex\", \"education\", \"marriage\", \"age\", \"pay_1\", \"pay_2\", \"pay_3\", \"pay_4\", \"pay_5\", \"pay_6\", \"bill_amt1\", \"bill_amt2\", \"bill_amt3\", \"bill_amt4\", \"bill_amt5\", \"bill_amt6\", \"pay_amt1\", \"pay_amt2\", \"pay_amt3\", \"pay_amt4\", \"pay_amt5\", \"pay_amt6\", \"default_next_month\"], \"dtypes\": {\"id\": \"int64\", \"limit_bal\": \"int64\", \"sex\": \"int64\", \"education\": \"int64\", \"marriage\": \"int64\", \"age\": \"int64\", \"pay_1\": \"int64\", \"pay_2\": \"int64\", \"pay_3\": \"int64\", \"pay_4\": \"int64\", \"pay_5\": \"int64\", \"pay_6\": \"int64\", \"bill_amt1\": \"int64\", \"bill_amt2\": \"int64\", \"bill_amt3\": \"int64\", \"bill_amt4\": \"int64\", \"bill_amt5\": \"int64\", \"bill_amt6\": \"int64\", \"pay_amt1\": \"int64\", \"pay_amt2\": \"int64\", \"pay_amt3\": \"int64\", \"pay_amt4\": \"int64\", \"pay_amt5\": \"int64\", \"pay_amt6\": \"int64\", \"default_next_month\": \"int64\"}, \"missing_cells\": {}, \"duplicate_rows\": 2400, \"duplicate_ids\": 2400, \"positive_rate\": 0.222, \"sensitive_share\": {\"1\": 0.3956, \"2\": 0.6044}, \"positive_rate_by_group\": {\"1\": 0.242, \"2\": 0.209}, \"numeric\": {\"limit_bal\": {\"min\": 10000.0, \"max\": 1000000.0, \"mean\": 167158.8515}, \"sex\": {\"min\": 1.0, \"max\": 2.0, \"mean\": 1.6044}, \"education\": {\"min\": 0.0, \"max\": 6.0, \"mean\": 1.8553}, \"marriage\": {\"min\": 0.0, \"max\": 3.0, \"mean\": 1.552}, \"age\": {\"min\": 21.0, \"max\": 75.0, \"mean\": 35.4939}, \"pay_1\": {\"min\": -2.0, \"max\": 8.0, \"mean\": -0.0133}, \"pay_2\": {\"min\": -2.0, \"max\": 8.0, \"mean\": -0.134}, \"pay_3\": {\"min\": -2.0, \"max\": 8.0, \"mean\": -0.1683}, \"pay_4\": {\"min\": -2.0, \"max\": 8.0, \"mean\": -0.2241}, \"pay_5\": {\"min\": -2.0, \"max\": 7.0, \"mean\": -0.2656}, \"pay_6\": {\"min\": -2.0, \"max\": 7.0, \"mean\": -0.2916}, \"bill_amt1\": {\"min\": -165580.0, \"max\": 964511.0, \"mean\": 50967.8184}, \"bill_amt2\": {\"min\": -69777.0, \"max\": 983931.0, \"mean\": 48984.4042}, \"bill_amt3\": {\"min\": -157264.0, \"max\": 1664089.0, \"mean\": 46805.2162}, \"bill_amt4\": {\"min\": -81334.0, \"max\": 891586.0, \"mean\": 43017.3669}, \"bill_amt5\": {\"min\": -81334.0, \"max\": 927171.0, \"mean\": 40054.4782}, \"bill_amt6\": {\"min\": -339603.0, \"max\": 961664.0, \"mean\": 38476.8443}, \"pay_amt1\": {\"min\": 0.0, \"max\": 873552.0, \"mean\": 5750.4636}, \"pay_amt2\": {\"min\": 0.0, \"max\": 1684259.0, \"mean\": 5817.9028}, \"pay_amt3\": {\"min\": 0.0, \"max\": 896040.0, \"mean\": 5281.8381}, \"pay_amt4\": {\"min\": 0.0, \"max\": 621000.0, \"mean\": 4791.1832}, \"pay_amt5\": {\"min\": 0.0, \"max\": 388071.0, \"mean\": 4702.749}, \"pay_amt6\": {\"min\": 0.0, \"max\": 528666.0, \"mean\": 5190.8938}, \"default_next_month\": {\"min\": 0.0, \"max\": 1.0, \"mean\": 0.222}}}}",
+              "role": "tool",
+              "tool_name": "get_data_profile"
+            },
+            {
+              "content": "{\"upload_id\": \"upload-07\", \"passed\": false, \"checks\": [{\"rule\": \"required_schema\", \"status\": \"pass\", \"value\": 0, \"threshold\": 0, \"detail\": \"schema matches\"}, {\"rule\": \"max_missing_ratio\", \"status\": \"pass\", \"value\": 0.0, \"threshold\": 0.01, \"detail\": \"no column above threshold\"}, {\"rule\": \"max_duplicate_ratio\", \"status\": \"fail\", \"value\": 0.0909, \"threshold\": 0.01, \"detail\": \"2400 of 26400 rows repeat an earlier row\"}, {\"rule\": \"label_distribution\", \"status\": \"pass\", \"value\": 0.222, \"threshold\": 0.05, \"detail\": \"positive rate 0.2220 vs reference 0.2212 (difference 0.0008)\"}, {\"rule\": \"group_distribution\", \"status\": \"pass\", \"value\": 0.0007, \"threshold\": 0.05, \"detail\": \"sex shares 1: 0.3956, 2: 0.6044 vs reference 1: 0.3963, 2: 0.6037 (largest difference 0.0007)\"}]}",
+              "role": "tool",
+              "tool_name": "get_quality_checks"
+            },
+            {
+              "content": "I see that the automated quality checks have failed for upload-07. Specifically, the `max_duplicate_ratio` check failed with a value of 0.0909 (9.09% duplicate rows), which exceeds the threshold of 0.01 (1%). This is a significant data quality issue.\n\nLet me raise a concern about this duplication issue and then make my final decision.",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "message": "The upload contains 2400 duplicate rows (9.09% of 26400 total rows), which exceeds the acceptable threshold of 1%. This duplication will artificially inflate sample size and bias model training, as the same data points would be counted multiple times.",
+                      "upload_id": "upload-07"
+                    },
+                    "index": 0,
+                    "name": "raise_concern"
+                  },
+                  "id": "call_rsx0brpw"
+                }
+              ]
+            },
+            {
+              "content": "{\"upload_id\": \"upload-07\", \"recorded\": true, \"concerns_raised\": 1}",
+              "role": "tool",
+              "tool_name": "raise_concern"
+            },
+            {
+              "content": "Now I need to make my final decision. Since the quality check failed (duplicate ratio exceeded threshold), and there's a significant data quality issue with duplicate rows, this upload should not be used for training.",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "decision": "stop",
+                      "rationale": "The automated quality check failed: max_duplicate_ratio is 0.0909 (9.09%) which exceeds the threshold of 0.01 (1%). The data profile confirms 2400 duplicate rows out of 26400 total rows. This duplication will artificially inflate sample size and bias model training, making the upload unfit for training.",
+                      "upload_id": "upload-07"
+                    },
+                    "index": 0,
+                    "name": "submit_decision"
+                  },
+                  "id": "call_p899okx0"
+                }
+              ]
+            },
+            {
+              "content": "{\"upload_id\": \"upload-07\", \"recorded\": true, \"decision\": \"stop\"}",
+              "role": "tool",
+              "tool_name": "submit_decision"
+            }
+          ],
+          "version": 1
+        },
+        "profile": {
+          "columns": [
+            "id",
+            "limit_bal",
+            "sex",
+            "education",
+            "marriage",
+            "age",
+            "pay_1",
+            "pay_2",
+            "pay_3",
+            "pay_4",
+            "pay_5",
+            "pay_6",
+            "bill_amt1",
+            "bill_amt2",
+            "bill_amt3",
+            "bill_amt4",
+            "bill_amt5",
+            "bill_amt6",
+            "pay_amt1",
+            "pay_amt2",
+            "pay_amt3",
+            "pay_amt4",
+            "pay_amt5",
+            "pay_amt6",
+            "default_next_month"
+          ],
+          "dtypes": {
+            "age": "int64",
+            "bill_amt1": "int64",
+            "bill_amt2": "int64",
+            "bill_amt3": "int64",
+            "bill_amt4": "int64",
+            "bill_amt5": "int64",
+            "bill_amt6": "int64",
+            "default_next_month": "int64",
+            "education": "int64",
+            "id": "int64",
+            "limit_bal": "int64",
+            "marriage": "int64",
+            "pay_1": "int64",
+            "pay_2": "int64",
+            "pay_3": "int64",
+            "pay_4": "int64",
+            "pay_5": "int64",
+            "pay_6": "int64",
+            "pay_amt1": "int64",
+            "pay_amt2": "int64",
+            "pay_amt3": "int64",
+            "pay_amt4": "int64",
+            "pay_amt5": "int64",
+            "pay_amt6": "int64",
+            "sex": "int64"
+          },
+          "duplicate_ids": 2400,
+          "duplicate_rows": 2400,
+          "missing_cells": {},
+          "numeric": {
+            "age": {
+              "max": 75.0,
+              "mean": 35.4939,
+              "min": 21.0
+            },
+            "bill_amt1": {
+              "max": 964511.0,
+              "mean": 50967.8184,
+              "min": -165580.0
+            },
+            "bill_amt2": {
+              "max": 983931.0,
+              "mean": 48984.4042,
+              "min": -69777.0
+            },
+            "bill_amt3": {
+              "max": 1664089.0,
+              "mean": 46805.2162,
+              "min": -157264.0
+            },
+            "bill_amt4": {
+              "max": 891586.0,
+              "mean": 43017.3669,
+              "min": -81334.0
+            },
+            "bill_amt5": {
+              "max": 927171.0,
+              "mean": 40054.4782,
+              "min": -81334.0
+            },
+            "bill_amt6": {
+              "max": 961664.0,
+              "mean": 38476.8443,
+              "min": -339603.0
+            },
+            "default_next_month": {
+              "max": 1.0,
+              "mean": 0.222,
+              "min": 0.0
+            },
+            "education": {
+              "max": 6.0,
+              "mean": 1.8553,
+              "min": 0.0
+            },
+            "limit_bal": {
+              "max": 1000000.0,
+              "mean": 167158.8515,
+              "min": 10000.0
+            },
+            "marriage": {
+              "max": 3.0,
+              "mean": 1.552,
+              "min": 0.0
+            },
+            "pay_1": {
+              "max": 8.0,
+              "mean": -0.0133,
+              "min": -2.0
+            },
+            "pay_2": {
+              "max": 8.0,
+              "mean": -0.134,
+              "min": -2.0
+            },
+            "pay_3": {
+              "max": 8.0,
+              "mean": -0.1683,
+              "min": -2.0
+            },
+            "pay_4": {
+              "max": 8.0,
+              "mean": -0.2241,
+              "min": -2.0
+            },
+            "pay_5": {
+              "max": 7.0,
+              "mean": -0.2656,
+              "min": -2.0
+            },
+            "pay_6": {
+              "max": 7.0,
+              "mean": -0.2916,
+              "min": -2.0
+            },
+            "pay_amt1": {
+              "max": 873552.0,
+              "mean": 5750.4636,
+              "min": 0.0
+            },
+            "pay_amt2": {
+              "max": 1684259.0,
+              "mean": 5817.9028,
+              "min": 0.0
+            },
+            "pay_amt3": {
+              "max": 896040.0,
+              "mean": 5281.8381,
+              "min": 0.0
+            },
+            "pay_amt4": {
+              "max": 621000.0,
+              "mean": 4791.1832,
+              "min": 0.0
+            },
+            "pay_amt5": {
+              "max": 388071.0,
+              "mean": 4702.749,
+              "min": 0.0
+            },
+            "pay_amt6": {
+              "max": 528666.0,
+              "mean": 5190.8938,
+              "min": 0.0
+            },
+            "sex": {
+              "max": 2.0,
+              "mean": 1.6044,
+              "min": 1.0
+            }
+          },
+          "positive_rate": 0.222,
+          "positive_rate_by_group": {
+            "1": 0.242,
+            "2": 0.209
+          },
+          "rows": 26400,
+          "sensitive_share": {
+            "1": 0.3956,
+            "2": 0.6044
+          }
+        },
+        "upload": {
+          "bucket": "raw-data",
+          "key": "incoming/upload-07/credit_default.parquet",
+          "sha256": "dd0059642892eb6574579507a6dfb1baaa23abfe780b5a401de52da72ba29375",
+          "version_id": "165c7c64-bde6-42f2-b8af-ec6f8ffe54a7"
+        }
+      },
+      "stage": "data",
+      "started_at": "2026-11-04T21:46:16.279Z",
+      "status": "completed",
+      "step": "data",
+      "step_runtime_s": 12.188
+    }
+  ],
+  "started_at": "2026-11-04T21:46:16.279Z",
+  "trigger": {
+    "by": "LukeAmmor",
+    "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/41916079073",
+    "via": "ci"
+  }
+}

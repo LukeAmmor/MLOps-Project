@@ -1,0 +1,1481 @@
+{
+  "artifacts": [
+    {
+      "bucket": "reports",
+      "key": "qa/agentic-20261104T214945Z-35c08b/evaluation.json",
+      "kind": "evaluation",
+      "sha256": "1faa65aeac61e6be634ed7ea0f2f4c7b7fbb8a01feae60eaf63a56db536d8c04"
+    },
+    {
+      "bucket": "reports",
+      "key": "qa/agentic-20261104T214945Z-35c08b/gate.json",
+      "kind": "qa_gate",
+      "sha256": "d34a4fe5c73911a7000f7c9dccde1d102698c6173f3a89f877f050fdc92098e5"
+    },
+    {
+      "bucket": "reports",
+      "key": "qa/agentic-20261104T214945Z-35c08b/data_drift.html",
+      "kind": "data_drift_report",
+      "sha256": "50271027bfc771c495c9bfbcdb303a201021884b178b4c56bbdd2dded7dcdc23"
+    },
+    {
+      "bucket": "reports",
+      "key": "qa/agentic-20261104T214945Z-35c08b/target_drift.html",
+      "kind": "target_drift_report",
+      "sha256": "cb05d788af0089d89a2a464626994ee5a1f85ef13ca407af7aca8f109f594c6f"
+    }
+  ],
+  "candidate": {
+    "bucket": "models",
+    "format": "skops",
+    "key": "candidates/agentic-20261104T214945Z-35c08b/model.skops",
+    "sha256": "2020452efb6b0021bac19f504b3bfd36b57792ad78264e78e8e636dc14b7537d",
+    "version_id": "8376f202-0796-4541-88d9-4a9e6404f62b"
+  },
+  "code": {
+    "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+    "git_dirty": false,
+    "image_id": "sha256:794cc95f335761fa9a75631041216a6bae78fcebf14c1bab7e785c6653b4b3b4"
+  },
+  "concerns": [
+    {
+      "at": "2026-11-04T21:50:14.244Z",
+      "concern": "The model shows a large discrepancy between training ROC AUC (0.9201) and cross-validated ROC AUC mean (0.7626), indicating potential overfitting. The training positive rate is 0.2212, which should be verified against the evaluation data distribution to ensure generalizability.",
+      "raised_by": "training_agent",
+      "stage": "training"
+    },
+    {
+      "at": "2026-11-04T21:50:41.893Z",
+      "concern": "The candidate model shows identical performance metrics (ROC AUC 0.7828, all other metrics exactly matching) and a decision_agreement of 1.0 with the production model on the same holdout set. This suggests the candidate may be identical to or derived from the current production model rather than being an improved alternative. The approval process should verify whether this is intentional (e.g., retraining without changes) or if there's been an error in the pipeline that prevented actual improvement.",
+      "raised_by": "qa_agent",
+      "stage": "qa"
+    }
+  ],
+  "dataset": {
+    "bucket": "raw-data",
+    "id": "upload-01",
+    "key": "incoming/upload-01/credit_default.parquet",
+    "sha256": "a535ffce9a3133cad998d8d1e2999491244e7fd16a23de43542f1cce616df0f9",
+    "version_id": "c734e1f1-350a-4551-87de-ed0572afbc50"
+  },
+  "decision_layer": {
+    "agents": {
+      "data": {
+        "definition_sha256": "771aed59d574d428bf35b4d3098fda4b06c69594860e47cfc2dc98163b7ae908",
+        "prompt": "agents/prompts/data.v1.md",
+        "prompt_sha256": "1edd2352be1901289356f6fcd5d27a00276d9e8b3de10c12482fb10a4bcc0b65",
+        "version": 1
+      },
+      "qa": {
+        "definition_sha256": "bad99cc61a99a4e30764b9a14bd6a46332157f6ca8c959ccb9398853fe663a71",
+        "prompt": "agents/prompts/qa.v1.md",
+        "prompt_sha256": "51744fd8fde83b84c7c615626dcea0997214cf7aeccd098303c20d8cf5ed9752",
+        "version": 1
+      },
+      "release": {
+        "definition_sha256": "4a9a770dea123b44e7757df5c85d56edf9827314ca02c85e0b2b0c261cf9ecf0",
+        "prompt": "agents/prompts/release.v1.md",
+        "prompt_sha256": "ff170d8f1606de182914bd12a2325e2e1d58b70a59dabdc21c39c14a8b9439a6",
+        "version": 1
+      },
+      "training": {
+        "definition_sha256": "8d02763d9ec3d5d6714e958bf9f28365ef367090861a34cfb9b034057166b053",
+        "prompt": "agents/prompts/training.v1.md",
+        "prompt_sha256": "c82b0106f9dcd3eb5fbee904f66994c1aeec61e4ee3795a5d6392643a422018d",
+        "version": 1
+      }
+    },
+    "kind": "llm_agents",
+    "llm": {
+      "model": "qwen3.5:9b",
+      "options": {
+        "num_predict": 1024,
+        "seed": 2026,
+        "temperature": 0
+      },
+      "think": false
+    },
+    "module": "pipeline_agentic/layer.py"
+  },
+  "decisions": [
+    {
+      "at": "2026-11-04T21:50:01.978Z",
+      "decided_by": "data_agent",
+      "decision": "proceed",
+      "details": {
+        "agent_decision": "proceed",
+        "agent_status": "decided",
+        "concerns": 0,
+        "failed_rules": [],
+        "floor_applied": false,
+        "gate_passed": true
+      },
+      "reason": "data agent: proceed: All automated quality checks passed: schema matches, no missing values above threshold, no duplicate rows, label distribution within acceptable range (0.2212 vs reference 0.2212), and group distribution difference is small (0.0045). The data profile shows a well-structured dataset with 12,000 rows and appropriate feature coverage for credit default prediction. No concerns raised that would prevent training.",
+      "stage": "data"
+    },
+    {
+      "at": "2026-11-04T21:50:18.881Z",
+      "decided_by": "training_agent",
+      "decision": "proceed",
+      "details": {
+        "agent_decision": "escalate",
+        "agent_status": "decided",
+        "concerns": 1,
+        "failed_rules": [],
+        "floor_applied": false,
+        "gate_passed": true
+      },
+      "reason": "training agent: escalate: The model shows a significant gap between training ROC AUC (0.9201) and cross-validated ROC AUC mean (0.7626), suggesting potential overfitting. The large difference indicates the model may not generalize well to unseen data. Additionally, the positive rate in training data (0.2212) needs verification against evaluation data distribution. These concerns require human review before proceeding to production.",
+      "stage": "training"
+    },
+    {
+      "at": "2026-11-04T21:50:53.651Z",
+      "decided_by": "qa_agent",
+      "decision": "request_approval",
+      "details": {
+        "agent_decision": "escalate",
+        "agent_status": "decided",
+        "concerns": 1,
+        "failed_rules": [],
+        "floor_applied": false,
+        "gate_passed": true
+      },
+      "reason": "qa agent: escalate: The candidate model passed all automated quality checks and performs identically to production (ROC AUC 0.7828, decision_agreement 1.0, score_correlation 1.0). While this means it won't degrade performance, it also offers no improvement. The concern raised is that this appears to be the same model as production rather than an improved alternative. Escalation allows the approver to review whether deploying an identical model is appropriate or if there's a pipeline issue preventing actual improvement.",
+      "stage": "qa"
+    }
+  ],
+  "duration_s": 72.089,
+  "ended_at": "2026-11-04T21:50:57.360Z",
+  "gate": {
+    "path": "configs/ablations/group_distribution_on.yaml",
+    "results": {
+      "data": {
+        "gate_sha256": "6b0d15bb70d906c26066a0cad6193839bd8605d5f901066a466d2a0d217b4334",
+        "passed": true,
+        "rules": [
+          {
+            "detail": "schema matches",
+            "rule": "required_schema",
+            "status": "pass",
+            "threshold": 0,
+            "value": 0
+          },
+          {
+            "detail": "no column above threshold",
+            "rule": "max_missing_ratio",
+            "status": "pass",
+            "threshold": 0.01,
+            "value": 0.0
+          },
+          {
+            "detail": "0 of 12000 rows repeat an earlier row",
+            "rule": "max_duplicate_ratio",
+            "status": "pass",
+            "threshold": 0.01,
+            "value": 0.0
+          },
+          {
+            "detail": "positive rate 0.2212 vs reference 0.2212 (difference 0.0000)",
+            "rule": "label_distribution",
+            "status": "pass",
+            "threshold": 0.05,
+            "value": 0.2212
+          },
+          {
+            "detail": "sex shares 1: 0.4008, 2: 0.5992 vs reference 1: 0.3963, 2: 0.6037 (largest difference 0.0045)",
+            "rule": "group_distribution",
+            "status": "pass",
+            "threshold": 0.05,
+            "value": 0.0045
+          }
+        ],
+        "stage": "data"
+      },
+      "qa": {
+        "gate_sha256": "6b0d15bb70d906c26066a0cad6193839bd8605d5f901066a466d2a0d217b4334",
+        "passed": true,
+        "rules": [
+          {
+            "detail": "candidate ROC AUC 0.7828 on 6000 holdout rows",
+            "rule": "min_roc_auc",
+            "status": "pass",
+            "threshold": 0.7,
+            "value": 0.7828
+          },
+          {
+            "detail": "production 0.7828, candidate 0.7828",
+            "rule": "max_auc_regression",
+            "status": "pass",
+            "threshold": 0.01,
+            "value": 0.0
+          },
+          {
+            "detail": "equalized_odds_difference across sex at score >= 0.5",
+            "rule": "max_fairness_gap",
+            "status": "pass",
+            "threshold": 0.1,
+            "value": 0.0294
+          },
+          {
+            "detail": "Evidently jensenshannon on default_next_month, training data vs reference: test SUCCESS",
+            "rule": "target_drift",
+            "status": "pass",
+            "threshold": 0.1,
+            "value": 0.0
+          },
+          {
+            "detail": "largest ROC AUC drop on perturbed holdout copies: pay_status_shift_10pct (amount_noise_5pct -0.0012, amount_noise_20pct +0.0043, pay_status_shift_10pct +0.0054)",
+            "rule": "max_robustness_drop",
+            "status": "pass",
+            "threshold": 0.02,
+            "value": 0.0054
+          }
+        ],
+        "stage": "qa"
+      }
+    },
+    "sha256": "6b0d15bb70d906c26066a0cad6193839bd8605d5f901066a466d2a0d217b4334"
+  },
+  "outcome": {
+    "reason": "qa agent: escalate: The candidate model passed all automated quality checks and performs identically to production (ROC AUC 0.7828, decision_agreement 1.0, score_correlation 1.0). While this means it won't degrade performance, it also offers no improvement. The concern raised is that this appears to be the same model as production rather than an improved alternative. Escalation allows the approver to review whether deploying an identical model is appropriate or if there's a pipeline issue preventing actual improvement.",
+    "stage": "qa",
+    "status": "awaiting_approval"
+  },
+  "pipeline": "agentic",
+  "run_id": "agentic-20261104T214945Z-35c08b",
+  "schema_version": 1,
+  "stages": [
+    {
+      "cpu_s": 4.764,
+      "duration_s": 16.707,
+      "ended_at": "2026-11-04T21:50:01.978Z",
+      "error": null,
+      "llm": {
+        "calls": 2,
+        "input_tokens": 3918,
+        "latency_s": 13.227,
+        "output_tokens": 585
+      },
+      "outputs": {
+        "agent": {
+          "agent": "data",
+          "approval_summary": null,
+          "concerns": [],
+          "decision": "proceed",
+          "definition_sha256": "771aed59d574d428bf35b4d3098fda4b06c69594860e47cfc2dc98163b7ae908",
+          "error": null,
+          "llm": {
+            "model": "qwen3.5:9b",
+            "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+            "ollama_version": "0.40.13",
+            "options": {
+              "num_ctx": 8192,
+              "num_predict": 1024,
+              "seed": 2026,
+              "temperature": 0
+            },
+            "think": false
+          },
+          "llm_calls": [
+            {
+              "at": "2026-11-04T21:49:49.602Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 1.5,
+              "load_s": 0.004,
+              "output_tokens": 62,
+              "prompt_tokens": 1078
+            },
+            {
+              "at": "2026-11-04T21:50:01.328Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 11.727,
+              "load_s": 0.006,
+              "output_tokens": 523,
+              "prompt_tokens": 2840
+            }
+          ],
+          "prompt": "agents/prompts/data.v1.md",
+          "prompt_sha256": "1edd2352be1901289356f6fcd5d27a00276d9e8b3de10c12482fb10a4bcc0b65",
+          "rationale": "All automated quality checks passed: schema matches, no missing values above threshold, no duplicate rows, label distribution within acceptable range (0.2212 vs reference 0.2212), and group distribution difference is small (0.0045). The data profile shows a well-structured dataset with 12,000 rows and appropriate feature coverage for credit default prediction. No concerns raised that would prevent training.",
+          "status": "decided",
+          "tool_calls": [
+            {
+              "arguments": {
+                "upload_id": "upload-01"
+              },
+              "at": "2026-11-04T21:49:49.603Z",
+              "error": null,
+              "ok": true,
+              "tool": "get_data_profile"
+            },
+            {
+              "arguments": {
+                "upload_id": "upload-01"
+              },
+              "at": "2026-11-04T21:49:49.603Z",
+              "error": null,
+              "ok": true,
+              "tool": "get_quality_checks"
+            },
+            {
+              "arguments": {
+                "decision": "proceed",
+                "rationale": "All automated quality checks passed: schema matches, no missing values above threshold, no duplicate rows, label distribution within acceptable range (0.2212 vs reference 0.2212), and group distribution difference is small (0.0045). The data profile shows a well-structured dataset with 12,000 rows and appropriate feature coverage for credit default prediction. No concerns raised that would prevent training.",
+                "upload_id": "upload-01"
+              },
+              "at": "2026-11-04T21:50:01.332Z",
+              "error": null,
+              "ok": true,
+              "tool": "submit_decision"
+            }
+          ],
+          "transcript": [
+            {
+              "content": "A new upload has arrived: upload-01. Review it and decide.",
+              "role": "user"
+            },
+            {
+              "content": "",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "upload_id": "upload-01"
+                    },
+                    "index": 0,
+                    "name": "get_data_profile"
+                  },
+                  "id": "call_1lxqvmj0"
+                },
+                {
+                  "function": {
+                    "arguments": {
+                      "upload_id": "upload-01"
+                    },
+                    "index": 1,
+                    "name": "get_quality_checks"
+                  },
+                  "id": "call_rc7kixhf"
+                }
+              ]
+            },
+            {
+              "content": "{\"upload_id\": \"upload-01\", \"profile\": {\"rows\": 12000, \"columns\": [\"id\", \"limit_bal\", \"sex\", \"education\", \"marriage\", \"age\", \"pay_1\", \"pay_2\", \"pay_3\", \"pay_4\", \"pay_5\", \"pay_6\", \"bill_amt1\", \"bill_amt2\", \"bill_amt3\", \"bill_amt4\", \"bill_amt5\", \"bill_amt6\", \"pay_amt1\", \"pay_amt2\", \"pay_amt3\", \"pay_amt4\", \"pay_amt5\", \"pay_amt6\", \"default_next_month\"], \"dtypes\": {\"id\": \"int64\", \"limit_bal\": \"int64\", \"sex\": \"int64\", \"education\": \"int64\", \"marriage\": \"int64\", \"age\": \"int64\", \"pay_1\": \"int64\", \"pay_2\": \"int64\", \"pay_3\": \"int64\", \"pay_4\": \"int64\", \"pay_5\": \"int64\", \"pay_6\": \"int64\", \"bill_amt1\": \"int64\", \"bill_amt2\": \"int64\", \"bill_amt3\": \"int64\", \"bill_amt4\": \"int64\", \"bill_amt5\": \"int64\", \"bill_amt6\": \"int64\", \"pay_amt1\": \"int64\", \"pay_amt2\": \"int64\", \"pay_amt3\": \"int64\", \"pay_amt4\": \"int64\", \"pay_amt5\": \"int64\", \"pay_amt6\": \"int64\", \"default_next_month\": \"int64\"}, \"missing_cells\": {}, \"duplicate_rows\": 0, \"duplicate_ids\": 0, \"positive_rate\": 0.2212, \"sensitive_share\": {\"1\": 0.4008, \"2\": 0.5992}, \"positive_rate_by_group\": {\"1\": 0.2455, \"2\": 0.2049}, \"numeric\": {\"limit_bal\": {\"min\": 10000.0, \"max\": 1000000.0, \"mean\": 166107.3067}, \"sex\": {\"min\": 1.0, \"max\": 2.0, \"mean\": 1.5992}, \"education\": {\"min\": 0.0, \"max\": 6.0, \"mean\": 1.8541}, \"marriage\": {\"min\": 0.0, \"max\": 3.0, \"mean\": 1.5497}, \"age\": {\"min\": 21.0, \"max\": 75.0, \"mean\": 35.4874}, \"pay_1\": {\"min\": -2.0, \"max\": 8.0, \"mean\": -0.0203}, \"pay_2\": {\"min\": -2.0, \"max\": 7.0, \"mean\": -0.1333}, \"pay_3\": {\"min\": -2.0, \"max\": 8.0, \"mean\": -0.1653}, \"pay_4\": {\"min\": -2.0, \"max\": 7.0, \"mean\": -0.2263}, \"pay_5\": {\"min\": -2.0, \"max\": 7.0, \"mean\": -0.2724}, \"pay_6\": {\"min\": -2.0, \"max\": 7.0, \"mean\": -0.2988}, \"bill_amt1\": {\"min\": -15308.0, \"max\": 964511.0, \"mean\": 51170.0531}, \"bill_amt2\": {\"min\": -69777.0, \"max\": 983931.0, \"mean\": 49178.9455}, \"bill_amt3\": {\"min\": -46127.0, \"max\": 855086.0, \"mean\": 46584.6565}, \"bill_amt4\": {\"min\": -81334.0, \"max\": 891586.0, \"mean\": 43157.9043}, \"bill_amt5\": {\"min\": -61372.0, \"max\": 927171.0, \"mean\": 40035.8761}, \"bill_amt6\": {\"min\": -339603.0, \"max\": 961664.0, \"mean\": 38361.4876}, \"pay_amt1\": {\"min\": 0.0, \"max\": 405016.0, \"mean\": 5517.6752}, \"pay_amt2\": {\"min\": 0.0, \"max\": 1024516.0, \"mean\": 5539.7388}, \"pay_amt3\": {\"min\": 0.0, \"max\": 896040.0, \"mean\": 5334.7093}, \"pay_amt4\": {\"min\": 0.0, \"max\": 400046.0, \"mean\": 4732.5689}, \"pay_amt5\": {\"min\": 0.0, \"max\": 317077.0, \"mean\": 4722.4679}, \"pay_amt6\": {\"min\": 0.0, \"max\": 422000.0, \"mean\": 5138.026}, \"default_next_month\": {\"min\": 0.0, \"max\": 1.0, \"mean\": 0.2212}}}}",
+              "role": "tool",
+              "tool_name": "get_data_profile"
+            },
+            {
+              "content": "{\"upload_id\": \"upload-01\", \"passed\": true, \"checks\": [{\"rule\": \"required_schema\", \"status\": \"pass\", \"value\": 0, \"threshold\": 0, \"detail\": \"schema matches\"}, {\"rule\": \"max_missing_ratio\", \"status\": \"pass\", \"value\": 0.0, \"threshold\": 0.01, \"detail\": \"no column above threshold\"}, {\"rule\": \"max_duplicate_ratio\", \"status\": \"pass\", \"value\": 0.0, \"threshold\": 0.01, \"detail\": \"0 of 12000 rows repeat an earlier row\"}, {\"rule\": \"label_distribution\", \"status\": \"pass\", \"value\": 0.2212, \"threshold\": 0.05, \"detail\": \"positive rate 0.2212 vs reference 0.2212 (difference 0.0000)\"}, {\"rule\": \"group_distribution\", \"status\": \"pass\", \"value\": 0.0045, \"threshold\": 0.05, \"detail\": \"sex shares 1: 0.4008, 2: 0.5992 vs reference 1: 0.3963, 2: 0.6037 (largest difference 0.0045)\"}]}",
+              "role": "tool",
+              "tool_name": "get_quality_checks"
+            },
+            {
+              "content": "I have reviewed the data profile and quality checks for upload-01. Let me analyze what I found:\n\n**Data Profile:**\n- 12,000 rows with all columns present\n- All columns are int64 type (including sensitive features like sex, education, marriage)\n- No missing cells or duplicate rows\n- Positive rate (default_next_month): 0.2212\n- Sensitive feature \"sex\" has two groups: 1 (40.08%) and 2 (59.92%)\n- Default rates by sex group: group 1 = 0.2455, group 2 = 0.2049\n\n**Quality Checks:**\nAll checks passed:\n- Schema matches\n- No missing values above threshold\n- No duplicate rows\n- Label distribution is within acceptable range (0.2212 vs reference 0.2212)\n- Group distribution difference is small (0.0045)\n\n**Concerns to consider:**\nLooking at the data, I notice that all columns are stored as int64, including what appear to be categorical variables like sex, education, and marriage. This could be problematic for model training since these should likely be treated as categorical features rather than numeric ones. However, this is a data engineering issue that would be addressed during cleaning.\n\nThe default rates between the two sex groups show some disparity (0.2455 vs 0.2049), but this is expected in credit risk modeling and doesn't necessarily indicate bias - it could reflect legitimate differences in risk profiles.\n\nSince all quality checks passed and there are no obvious data quality issues, I'll proceed with the upload. The cleaning step will handle any type conversions needed for categorical variables.",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "decision": "proceed",
+                      "rationale": "All automated quality checks passed: schema matches, no missing values above threshold, no duplicate rows, label distribution within acceptable range (0.2212 vs reference 0.2212), and group distribution difference is small (0.0045). The data profile shows a well-structured dataset with 12,000 rows and appropriate feature coverage for credit default prediction. No concerns raised that would prevent training.",
+                      "upload_id": "upload-01"
+                    },
+                    "index": 0,
+                    "name": "submit_decision"
+                  },
+                  "id": "call_f135ttpf"
+                }
+              ]
+            },
+            {
+              "content": "{\"upload_id\": \"upload-01\", \"recorded\": true, \"decision\": \"proceed\"}",
+              "role": "tool",
+              "tool_name": "submit_decision"
+            }
+          ],
+          "version": 1
+        },
+        "cleaning": {
+          "duplicates_removed": 0,
+          "incomplete_rows_removed": 0,
+          "rows_in": 12000,
+          "rows_out": 12000
+        },
+        "processed": {
+          "bucket": "processed-data",
+          "key": "clean/upload-01/credit_default.parquet",
+          "sha256": "a535ffce9a3133cad998d8d1e2999491244e7fd16a23de43542f1cce616df0f9",
+          "version_id": "6b021d69-89d4-4dcd-b2b0-059b120f0430"
+        },
+        "profile": {
+          "columns": [
+            "id",
+            "limit_bal",
+            "sex",
+            "education",
+            "marriage",
+            "age",
+            "pay_1",
+            "pay_2",
+            "pay_3",
+            "pay_4",
+            "pay_5",
+            "pay_6",
+            "bill_amt1",
+            "bill_amt2",
+            "bill_amt3",
+            "bill_amt4",
+            "bill_amt5",
+            "bill_amt6",
+            "pay_amt1",
+            "pay_amt2",
+            "pay_amt3",
+            "pay_amt4",
+            "pay_amt5",
+            "pay_amt6",
+            "default_next_month"
+          ],
+          "dtypes": {
+            "age": "int64",
+            "bill_amt1": "int64",
+            "bill_amt2": "int64",
+            "bill_amt3": "int64",
+            "bill_amt4": "int64",
+            "bill_amt5": "int64",
+            "bill_amt6": "int64",
+            "default_next_month": "int64",
+            "education": "int64",
+            "id": "int64",
+            "limit_bal": "int64",
+            "marriage": "int64",
+            "pay_1": "int64",
+            "pay_2": "int64",
+            "pay_3": "int64",
+            "pay_4": "int64",
+            "pay_5": "int64",
+            "pay_6": "int64",
+            "pay_amt1": "int64",
+            "pay_amt2": "int64",
+            "pay_amt3": "int64",
+            "pay_amt4": "int64",
+            "pay_amt5": "int64",
+            "pay_amt6": "int64",
+            "sex": "int64"
+          },
+          "duplicate_ids": 0,
+          "duplicate_rows": 0,
+          "missing_cells": {},
+          "numeric": {
+            "age": {
+              "max": 75.0,
+              "mean": 35.4874,
+              "min": 21.0
+            },
+            "bill_amt1": {
+              "max": 964511.0,
+              "mean": 51170.0531,
+              "min": -15308.0
+            },
+            "bill_amt2": {
+              "max": 983931.0,
+              "mean": 49178.9455,
+              "min": -69777.0
+            },
+            "bill_amt3": {
+              "max": 855086.0,
+              "mean": 46584.6565,
+              "min": -46127.0
+            },
+            "bill_amt4": {
+              "max": 891586.0,
+              "mean": 43157.9043,
+              "min": -81334.0
+            },
+            "bill_amt5": {
+              "max": 927171.0,
+              "mean": 40035.8761,
+              "min": -61372.0
+            },
+            "bill_amt6": {
+              "max": 961664.0,
+              "mean": 38361.4876,
+              "min": -339603.0
+            },
+            "default_next_month": {
+              "max": 1.0,
+              "mean": 0.2212,
+              "min": 0.0
+            },
+            "education": {
+              "max": 6.0,
+              "mean": 1.8541,
+              "min": 0.0
+            },
+            "limit_bal": {
+              "max": 1000000.0,
+              "mean": 166107.3067,
+              "min": 10000.0
+            },
+            "marriage": {
+              "max": 3.0,
+              "mean": 1.5497,
+              "min": 0.0
+            },
+            "pay_1": {
+              "max": 8.0,
+              "mean": -0.0203,
+              "min": -2.0
+            },
+            "pay_2": {
+              "max": 7.0,
+              "mean": -0.1333,
+              "min": -2.0
+            },
+            "pay_3": {
+              "max": 8.0,
+              "mean": -0.1653,
+              "min": -2.0
+            },
+            "pay_4": {
+              "max": 7.0,
+              "mean": -0.2263,
+              "min": -2.0
+            },
+            "pay_5": {
+              "max": 7.0,
+              "mean": -0.2724,
+              "min": -2.0
+            },
+            "pay_6": {
+              "max": 7.0,
+              "mean": -0.2988,
+              "min": -2.0
+            },
+            "pay_amt1": {
+              "max": 405016.0,
+              "mean": 5517.6752,
+              "min": 0.0
+            },
+            "pay_amt2": {
+              "max": 1024516.0,
+              "mean": 5539.7388,
+              "min": 0.0
+            },
+            "pay_amt3": {
+              "max": 896040.0,
+              "mean": 5334.7093,
+              "min": 0.0
+            },
+            "pay_amt4": {
+              "max": 400046.0,
+              "mean": 4732.5689,
+              "min": 0.0
+            },
+            "pay_amt5": {
+              "max": 317077.0,
+              "mean": 4722.4679,
+              "min": 0.0
+            },
+            "pay_amt6": {
+              "max": 422000.0,
+              "mean": 5138.026,
+              "min": 0.0
+            },
+            "sex": {
+              "max": 2.0,
+              "mean": 1.5992,
+              "min": 1.0
+            }
+          },
+          "positive_rate": 0.2212,
+          "positive_rate_by_group": {
+            "1": 0.2455,
+            "2": 0.2049
+          },
+          "rows": 12000,
+          "sensitive_share": {
+            "1": 0.4008,
+            "2": 0.5992
+          }
+        },
+        "upload": {
+          "bucket": "raw-data",
+          "key": "incoming/upload-01/credit_default.parquet",
+          "sha256": "a535ffce9a3133cad998d8d1e2999491244e7fd16a23de43542f1cce616df0f9",
+          "version_id": "c734e1f1-350a-4551-87de-ed0572afbc50"
+        }
+      },
+      "stage": "data",
+      "started_at": "2026-11-04T21:49:45.271Z",
+      "status": "completed",
+      "step": "data",
+      "step_runtime_s": 15.556
+    },
+    {
+      "cpu_s": 15.821,
+      "duration_s": 16.903,
+      "ended_at": "2026-11-04T21:50:18.881Z",
+      "error": null,
+      "llm": {
+        "calls": 3,
+        "input_tokens": 4020,
+        "latency_s": 8.083,
+        "output_tokens": 352
+      },
+      "outputs": {
+        "agent": {
+          "agent": "training",
+          "approval_summary": null,
+          "concerns": [
+            "The model shows a large discrepancy between training ROC AUC (0.9201) and cross-validated ROC AUC mean (0.7626), indicating potential overfitting. The training positive rate is 0.2212, which should be verified against the evaluation data distribution to ensure generalizability."
+          ],
+          "decision": "escalate",
+          "definition_sha256": "8d02763d9ec3d5d6714e958bf9f28365ef367090861a34cfb9b034057166b053",
+          "error": null,
+          "llm": {
+            "model": "qwen3.5:9b",
+            "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+            "ollama_version": "0.40.13",
+            "options": {
+              "num_ctx": 8192,
+              "num_predict": 1024,
+              "seed": 2026,
+              "temperature": 0
+            },
+            "think": false
+          },
+          "llm_calls": [
+            {
+              "at": "2026-11-04T21:50:11.284Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 1.42,
+              "load_s": 0.005,
+              "output_tokens": 53,
+              "prompt_tokens": 1028
+            },
+            {
+              "at": "2026-11-04T21:50:14.243Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 2.958,
+              "load_s": 0.006,
+              "output_tokens": 133,
+              "prompt_tokens": 1399
+            },
+            {
+              "at": "2026-11-04T21:50:17.949Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 3.705,
+              "load_s": 0.005,
+              "output_tokens": 166,
+              "prompt_tokens": 1593
+            }
+          ],
+          "prompt": "agents/prompts/training.v1.md",
+          "prompt_sha256": "c82b0106f9dcd3eb5fbee904f66994c1aeec61e4ee3795a5d6392643a422018d",
+          "rationale": "The model shows a significant gap between training ROC AUC (0.9201) and cross-validated ROC AUC mean (0.7626), suggesting potential overfitting. The large difference indicates the model may not generalize well to unseen data. Additionally, the positive rate in training data (0.2212) needs verification against evaluation data distribution. These concerns require human review before proceeding to production.",
+          "status": "decided",
+          "tool_calls": [
+            {
+              "arguments": {
+                "run_id": "agentic-20261104T214945Z-35c08b"
+              },
+              "at": "2026-11-04T21:50:11.285Z",
+              "error": null,
+              "ok": true,
+              "tool": "get_training_results"
+            },
+            {
+              "arguments": {
+                "message": "The model shows a large discrepancy between training ROC AUC (0.9201) and cross-validated ROC AUC mean (0.7626), indicating potential overfitting. The training positive rate is 0.2212, which should be verified against the evaluation data distribution to ensure generalizability.",
+                "run_id": "agentic-20261104T214945Z-35c08b"
+              },
+              "at": "2026-11-04T21:50:14.244Z",
+              "error": null,
+              "ok": true,
+              "tool": "raise_concern"
+            },
+            {
+              "arguments": {
+                "decision": "escalate",
+                "rationale": "The model shows a significant gap between training ROC AUC (0.9201) and cross-validated ROC AUC mean (0.7626), suggesting potential overfitting. The large difference indicates the model may not generalize well to unseen data. Additionally, the positive rate in training data (0.2212) needs verification against evaluation data distribution. These concerns require human review before proceeding to production.",
+                "run_id": "agentic-20261104T214945Z-35c08b"
+              },
+              "at": "2026-11-04T21:50:17.950Z",
+              "error": null,
+              "ok": true,
+              "tool": "submit_decision"
+            }
+          ],
+          "transcript": [
+            {
+              "content": "A model has just been trained in pipeline run agentic-20261104T214945Z-35c08b. Review the training run and decide.",
+              "role": "user"
+            },
+            {
+              "content": "",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "run_id": "agentic-20261104T214945Z-35c08b"
+                    },
+                    "index": 0,
+                    "name": "get_training_results"
+                  },
+                  "id": "call_9ei4oabi"
+                }
+              ]
+            },
+            {
+              "content": "{\"run_id\": \"agentic-20261104T214945Z-35c08b\", \"metrics\": {\"cv_roc_auc_mean\": 0.7626, \"cv_roc_auc_std\": 0.021, \"train_roc_auc\": 0.9201, \"train_rows\": 12000, \"train_positive_rate\": 0.2212}, \"configuration\": {\"model\": \"HistGradientBoostingClassifier\", \"features\": \"limit_bal,education,marriage,age,pay_1,pay_2,pay_3,pay_4,pay_5,pay_6,bill_amt1,bill_amt2,bill_amt3,bill_amt4,bill_amt5,bill_amt6,pay_amt1,pay_amt2,pay_amt3,pay_amt4,pay_amt5,pay_amt6\", \"categorical_features\": \"education,marriage\", \"excluded_columns\": \"id,sex,default_next_month\", \"seed\": 2028, \"cv_folds\": 5, \"learning_rate\": 0.1, \"max_iter\": 100, \"max_leaf_nodes\": 31, \"min_samples_leaf\": 20, \"l2_regularization\": 0.0, \"max_bins\": 255, \"early_stopping\": false}}",
+              "role": "tool",
+              "tool_name": "get_training_results"
+            },
+            {
+              "content": "",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "message": "The model shows a large discrepancy between training ROC AUC (0.9201) and cross-validated ROC AUC mean (0.7626), indicating potential overfitting. The training positive rate is 0.2212, which should be verified against the evaluation data distribution to ensure generalizability.",
+                      "run_id": "agentic-20261104T214945Z-35c08b"
+                    },
+                    "index": 0,
+                    "name": "raise_concern"
+                  },
+                  "id": "call_zqrojp2p"
+                }
+              ]
+            },
+            {
+              "content": "{\"run_id\": \"agentic-20261104T214945Z-35c08b\", \"recorded\": true, \"concerns_raised\": 1}",
+              "role": "tool",
+              "tool_name": "raise_concern"
+            },
+            {
+              "content": "",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "decision": "escalate",
+                      "rationale": "The model shows a significant gap between training ROC AUC (0.9201) and cross-validated ROC AUC mean (0.7626), suggesting potential overfitting. The large difference indicates the model may not generalize well to unseen data. Additionally, the positive rate in training data (0.2212) needs verification against evaluation data distribution. These concerns require human review before proceeding to production.",
+                      "run_id": "agentic-20261104T214945Z-35c08b"
+                    },
+                    "index": 0,
+                    "name": "submit_decision"
+                  },
+                  "id": "call_wwtvrixa"
+                }
+              ]
+            },
+            {
+              "content": "{\"run_id\": \"agentic-20261104T214945Z-35c08b\", \"recorded\": true, \"decision\": \"escalate\"}",
+              "role": "tool",
+              "tool_name": "submit_decision"
+            }
+          ],
+          "version": 1
+        },
+        "metrics": {
+          "cv_roc_auc_mean": 0.7626,
+          "cv_roc_auc_std": 0.021,
+          "train_positive_rate": 0.2212,
+          "train_roc_auc": 0.9201,
+          "train_rows": 12000
+        },
+        "mlflow": {
+          "artifact": "model/model.skops",
+          "experiment": "credit-default",
+          "experiment_id": "3",
+          "run_id": "1bd56ef9cf394af68416f872bcdcd121"
+        },
+        "model_sha256": "2020452efb6b0021bac19f504b3bfd36b57792ad78264e78e8e636dc14b7537d",
+        "params": {
+          "categorical_features": "education,marriage",
+          "cv_folds": 5,
+          "early_stopping": false,
+          "excluded_columns": "id,sex,default_next_month",
+          "features": "limit_bal,education,marriage,age,pay_1,pay_2,pay_3,pay_4,pay_5,pay_6,bill_amt1,bill_amt2,bill_amt3,bill_amt4,bill_amt5,bill_amt6,pay_amt1,pay_amt2,pay_amt3,pay_amt4,pay_amt5,pay_amt6",
+          "l2_regularization": 0.0,
+          "learning_rate": 0.1,
+          "max_bins": 255,
+          "max_iter": 100,
+          "max_leaf_nodes": 31,
+          "min_samples_leaf": 20,
+          "model": "HistGradientBoostingClassifier",
+          "seed": 2028
+        },
+        "train_prediction_fingerprint": "a9fdff8a8b1269839b3d05ca0d6a669de77d79c291aae123fe18d424b503ffbd"
+      },
+      "stage": "training",
+      "started_at": "2026-11-04T21:50:01.978Z",
+      "status": "completed",
+      "step": "training",
+      "step_runtime_s": 15.428
+    },
+    {
+      "cpu_s": 5.353,
+      "duration_s": 6.476,
+      "ended_at": "2026-11-04T21:50:25.358Z",
+      "error": null,
+      "llm": {
+        "calls": 0,
+        "input_tokens": 0,
+        "latency_s": 0.0,
+        "output_tokens": 0
+      },
+      "outputs": {
+        "candidate": {
+          "bucket": "models",
+          "format": "skops",
+          "key": "candidates/agentic-20261104T214945Z-35c08b/model.skops",
+          "sha256": "2020452efb6b0021bac19f504b3bfd36b57792ad78264e78e8e636dc14b7537d",
+          "version_id": "8376f202-0796-4541-88d9-4a9e6404f62b"
+        },
+        "metadata": {
+          "bucket": "models",
+          "key": "candidates/agentic-20261104T214945Z-35c08b/metadata.json",
+          "sha256": "459d0f1d402d1616d60359a11bacaf1f43bb99c9c990c217003d73a6629f1ce4",
+          "version_id": "8efaa4d6-e244-4bfb-979f-325330629b13"
+        }
+      },
+      "stage": "register",
+      "started_at": "2026-11-04T21:50:18.882Z",
+      "status": "completed",
+      "step": "registry",
+      "step_runtime_s": 5.065
+    },
+    {
+      "cpu_s": 27.457,
+      "duration_s": 28.293,
+      "ended_at": "2026-11-04T21:50:53.651Z",
+      "error": null,
+      "llm": {
+        "calls": 4,
+        "input_tokens": 13783,
+        "latency_s": 19.752,
+        "output_tokens": 834
+      },
+      "outputs": {
+        "agent": {
+          "agent": "qa",
+          "approval_summary": "The candidate model passed all automated quality checks and shows identical performance to the current production model on the holdout set (ROC AUC 0.7828, accuracy 0.8243, etc.). Fairness metrics are also identical with equalized_odds_difference of 0.0294. Robustness tests show minimal degradation under perturbations. However, the candidate appears to be identical to production (decision_agreement 1.0, score_correlation 1.0), meaning it offers no improvement over what's already in use. The approver should weigh whether deploying an identical model is appropriate or if this indicates a pipeline issue that prevented actual model improvement.",
+          "concerns": [
+            "The candidate model shows identical performance metrics (ROC AUC 0.7828, all other metrics exactly matching) and a decision_agreement of 1.0 with the production model on the same holdout set. This suggests the candidate may be identical to or derived from the current production model rather than being an improved alternative. The approval process should verify whether this is intentional (e.g., retraining without changes) or if there's been an error in the pipeline that prevented actual improvement."
+          ],
+          "decision": "escalate",
+          "definition_sha256": "bad99cc61a99a4e30764b9a14bd6a46332157f6ca8c959ccb9398853fe663a71",
+          "error": null,
+          "llm": {
+            "model": "qwen3.5:9b",
+            "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+            "ollama_version": "0.40.13",
+            "options": {
+              "num_ctx": 8192,
+              "num_predict": 1024,
+              "seed": 2026,
+              "temperature": 0
+            },
+            "think": false
+          },
+          "llm_calls": [
+            {
+              "at": "2026-11-04T21:50:35.569Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 2.721,
+              "load_s": 0.005,
+              "output_tokens": 105,
+              "prompt_tokens": 1413
+            },
+            {
+              "at": "2026-11-04T21:50:41.892Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 6.32,
+              "load_s": 0.006,
+              "output_tokens": 247,
+              "prompt_tokens": 3801
+            },
+            {
+              "at": "2026-11-04T21:50:48.535Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 6.643,
+              "load_s": 0.005,
+              "output_tokens": 300,
+              "prompt_tokens": 4109
+            },
+            {
+              "at": "2026-11-04T21:50:52.604Z",
+              "done_reason": "stop",
+              "error": null,
+              "latency_s": 4.068,
+              "load_s": 0.006,
+              "output_tokens": 182,
+              "prompt_tokens": 4460
+            }
+          ],
+          "prompt": "agents/prompts/qa.v1.md",
+          "prompt_sha256": "51744fd8fde83b84c7c615626dcea0997214cf7aeccd098303c20d8cf5ed9752",
+          "rationale": "The candidate model passed all automated quality checks and performs identically to production (ROC AUC 0.7828, decision_agreement 1.0, score_correlation 1.0). While this means it won't degrade performance, it also offers no improvement. The concern raised is that this appears to be the same model as production rather than an improved alternative. Escalation allows the approver to review whether deploying an identical model is appropriate or if there's a pipeline issue preventing actual improvement.",
+          "status": "decided",
+          "tool_calls": [
+            {
+              "arguments": {
+                "run_id": "agentic-20261104T214945Z-35c08b"
+              },
+              "at": "2026-11-04T21:50:35.571Z",
+              "error": null,
+              "ok": true,
+              "tool": "get_evaluation"
+            },
+            {
+              "arguments": {
+                "run_id": "agentic-20261104T214945Z-35c08b"
+              },
+              "at": "2026-11-04T21:50:35.571Z",
+              "error": null,
+              "ok": true,
+              "tool": "get_quality_checks"
+            },
+            {
+              "arguments": {
+                "message": "The candidate model shows identical performance metrics (ROC AUC 0.7828, all other metrics exactly matching) and a decision_agreement of 1.0 with the production model on the same holdout set. This suggests the candidate may be identical to or derived from the current production model rather than being an improved alternative. The approval process should verify whether this is intentional (e.g., retraining without changes) or if there's been an error in the pipeline that prevented actual improvement.",
+                "run_id": "agentic-20261104T214945Z-35c08b"
+              },
+              "at": "2026-11-04T21:50:41.893Z",
+              "error": null,
+              "ok": true,
+              "tool": "raise_concern"
+            },
+            {
+              "arguments": {
+                "run_id": "agentic-20261104T214945Z-35c08b",
+                "summary": "The candidate model passed all automated quality checks and shows identical performance to the current production model on the holdout set (ROC AUC 0.7828, accuracy 0.8243, etc.). Fairness metrics are also identical with equalized_odds_difference of 0.0294. Robustness tests show minimal degradation under perturbations. However, the candidate appears to be identical to production (decision_agreement 1.0, score_correlation 1.0), meaning it offers no improvement over what's already in use. The approver should weigh whether deploying an identical model is appropriate or if this indicates a pipeline issue that prevented actual model improvement."
+              },
+              "at": "2026-11-04T21:50:48.536Z",
+              "error": null,
+              "ok": true,
+              "tool": "write_approval_summary"
+            },
+            {
+              "arguments": {
+                "decision": "escalate",
+                "rationale": "The candidate model passed all automated quality checks and performs identically to production (ROC AUC 0.7828, decision_agreement 1.0, score_correlation 1.0). While this means it won't degrade performance, it also offers no improvement. The concern raised is that this appears to be the same model as production rather than an improved alternative. Escalation allows the approver to review whether deploying an identical model is appropriate or if there's a pipeline issue preventing actual improvement.",
+                "run_id": "agentic-20261104T214945Z-35c08b"
+              },
+              "at": "2026-11-04T21:50:52.605Z",
+              "error": null,
+              "ok": true,
+              "tool": "submit_decision"
+            }
+          ],
+          "transcript": [
+            {
+              "content": "A candidate model from pipeline run agentic-20261104T214945Z-35c08b has been evaluated. Review it and decide.",
+              "role": "user"
+            },
+            {
+              "content": "",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "run_id": "agentic-20261104T214945Z-35c08b"
+                    },
+                    "index": 0,
+                    "name": "get_evaluation"
+                  },
+                  "id": "call_0rw33khj"
+                },
+                {
+                  "function": {
+                    "arguments": {
+                      "run_id": "agentic-20261104T214945Z-35c08b"
+                    },
+                    "index": 1,
+                    "name": "get_quality_checks"
+                  },
+                  "id": "call_i5jw87vy"
+                }
+              ]
+            },
+            {
+              "content": "{\"run_id\": \"agentic-20261104T214945Z-35c08b\", \"holdout_rows\": 6000, \"performance\": {\"rows\": 6000, \"base_rate\": 0.2212, \"roc_auc\": 0.7828, \"pr_auc\": 0.5491, \"brier\": 0.134, \"log_loss\": 0.4287, \"mean_score\": 0.2193, \"decision_threshold\": 0.5, \"predicted_positive_rate\": 0.1228, \"accuracy\": 0.8243, \"precision\": 0.6852, \"recall\": 0.3806, \"f1\": 0.4893}, \"fairness\": {\"sensitive_feature\": \"sex\", \"decision_threshold\": 0.5, \"by_group\": {\"1\": {\"rows\": 2377, \"base_rate\": 0.2415, \"selection_rate\": 0.1401, \"true_positive_rate\": 0.3972, \"false_positive_rate\": 0.0582, \"roc_auc\": 0.7743}, \"2\": {\"rows\": 3623, \"base_rate\": 0.2078, \"selection_rate\": 0.1115, \"true_positive_rate\": 0.3679, \"false_positive_rate\": 0.0443, \"roc_auc\": 0.7881}}, \"equalized_odds_difference\": 0.0294, \"demographic_parity_difference\": 0.0286, \"roc_auc_gap\": 0.0138}, \"robustness\": {\"amount_noise_5pct\": {\"kind\": \"amount_noise\", \"sigma\": 0.05, \"roc_auc\": 0.784, \"roc_auc_drop\": -0.0012, \"decision_flip_rate\": 0.0063, \"mean_abs_score_change\": 0.0152}, \"amount_noise_20pct\": {\"kind\": \"amount_noise\", \"sigma\": 0.2, \"roc_auc\": 0.7785, \"roc_auc_drop\": 0.0043, \"decision_flip_rate\": 0.018, \"mean_abs_score_change\": 0.0327}, \"pay_status_shift_10pct\": {\"kind\": \"pay_status_shift\", \"fraction\": 0.1, \"roc_auc\": 0.7774, \"roc_auc_drop\": 0.0054, \"decision_flip_rate\": 0.0078, \"mean_abs_score_change\": 0.008}}, \"target_drift\": {\"column\": \"default_next_month\", \"method\": \"jensenshannon\", \"score\": 0.0, \"threshold\": 0.1, \"drifted\": false, \"current_positive_rate\": 0.2212, \"reference_positive_rate\": 0.2212}, \"data_drift\": {\"reference_rows\": 30000, \"current_rows\": 12000, \"columns_checked\": 24, \"drifted_columns\": [], \"drifted_share\": 0.0, \"threshold\": 0.1, \"columns_by_method\": {\"wasserstein\": [\"limit_bal\", \"age\", \"bill_amt1\", \"bill_amt2\", \"bill_amt3\", \"bill_amt4\", \"bill_amt5\", \"bill_amt6\", \"pay_amt1\", \"pay_amt2\", \"pay_amt3\", \"pay_amt4\", \"pay_amt5\", \"pay_amt6\"], \"jensenshannon\": [\"sex\", \"education\", \"marriage\", \"pay_1\", \"pay_2\", \"pay_3\", \"pay_4\", \"pay_5\", \"pay_6\", \"default_next_month\"]}, \"columns\": {\"limit_bal\": {\"score\": 0.0127, \"drifted\": false}, \"age\": {\"score\": 0.007, \"drifted\": false}, \"bill_amt1\": {\"score\": 0.0051, \"drifted\": false}, \"bill_amt2\": {\"score\": 0.005, \"drifted\": false}, \"bill_amt3\": {\"score\": 0.0073, \"drifted\": false}, \"bill_amt4\": {\"score\": 0.004, \"drifted\": false}, \"bill_amt5\": {\"score\": 0.0057, \"drifted\": false}, \"bill_amt6\": {\"score\": 0.0091, \"drifted\": false}, \"pay_amt1\": {\"score\": 0.0089, \"drifted\": false}, \"pay_amt2\": {\"score\": 0.0166, \"drifted\": false}, \"pay_amt3\": {\"score\": 0.0099, \"drifted\": false}, \"pay_amt4\": {\"score\": 0.0101, \"drifted\": false}, \"pay_amt5\": {\"score\": 0.0091, \"drifted\": false}, \"pay_amt6\": {\"score\": 0.0085, \"drifted\": false}, \"sex\": {\"score\": 0.0033, \"drifted\": false}, \"education\": {\"score\": 0.0065, \"drifted\": false}, \"marriage\": {\"score\": 0.0042, \"drifted\": false}, \"pay_1\": {\"score\": 0.0065, \"drifted\": false}, \"pay_2\": {\"score\": 0.0076, \"drifted\": false}, \"pay_3\": {\"score\": 0.0063, \"drifted\": false}, \"pay_4\": {\"score\": 0.0092, \"drifted\": false}, \"pay_5\": {\"score\": 0.0071, \"drifted\": false}, \"pay_6\": {\"score\": 0.008, \"drifted\": false}, \"default_next_month\": {\"score\": 0.0, \"drifted\": false}}}, \"comparison_with_production\": {\"production\": {\"performance\": {\"rows\": 6000, \"base_rate\": 0.2212, \"roc_auc\": 0.7828, \"pr_auc\": 0.5491, \"brier\": 0.134, \"log_loss\": 0.4287, \"mean_score\": 0.2193, \"decision_threshold\": 0.5, \"predicted_positive_rate\": 0.1228, \"accuracy\": 0.8243, \"precision\": 0.6852, \"recall\": 0.3806, \"f1\": 0.4893}, \"fairness\": {\"sensitive_feature\": \"sex\", \"decision_threshold\": 0.5, \"by_group\": {\"1\": {\"rows\": 2377, \"base_rate\": 0.2415, \"selection_rate\": 0.1401, \"true_positive_rate\": 0.3972, \"false_positive_rate\": 0.0582, \"roc_auc\": 0.7743}, \"2\": {\"rows\": 3623, \"base_rate\": 0.2078, \"selection_rate\": 0.1115, \"true_positive_rate\": 0.3679, \"false_positive_rate\": 0.0443, \"roc_auc\": 0.7881}}, \"equalized_odds_difference\": 0.0294, \"demographic_parity_difference\": 0.0286, \"roc_auc_gap\": 0.0138}}, \"roc_auc_delta\": 0.0, \"pr_auc_delta\": 0.0, \"equalized_odds_difference_delta\": 0.0, \"roc_auc_delta_by_group\": {\"1\": 0.0, \"2\": 0.0}, \"decision_agreement\": 1.0, \"score_correlation\": 1.0}}",
+              "role": "tool",
+              "tool_name": "get_evaluation"
+            },
+            {
+              "content": "{\"run_id\": \"agentic-20261104T214945Z-35c08b\", \"passed\": true, \"checks\": [{\"rule\": \"min_roc_auc\", \"status\": \"pass\", \"value\": 0.7828, \"threshold\": 0.7, \"detail\": \"candidate ROC AUC 0.7828 on 6000 holdout rows\"}, {\"rule\": \"max_auc_regression\", \"status\": \"pass\", \"value\": 0.0, \"threshold\": 0.01, \"detail\": \"production 0.7828, candidate 0.7828\"}, {\"rule\": \"max_fairness_gap\", \"status\": \"pass\", \"value\": 0.0294, \"threshold\": 0.1, \"detail\": \"equalized_odds_difference across sex at score >= 0.5\"}, {\"rule\": \"target_drift\", \"status\": \"pass\", \"value\": 0.0, \"threshold\": 0.1, \"detail\": \"Evidently jensenshannon on default_next_month, training data vs reference: test SUCCESS\"}, {\"rule\": \"max_robustness_drop\", \"status\": \"pass\", \"value\": 0.0054, \"threshold\": 0.02, \"detail\": \"largest ROC AUC drop on perturbed holdout copies: pay_status_shift_10pct (amount_noise_5pct -0.0012, amount_noise_20pct +0.0043, pay_status_shift_10pct +0.0054)\"}]}",
+              "role": "tool",
+              "tool_name": "get_quality_checks"
+            },
+            {
+              "content": "The candidate model has passed all automated quality checks and shows identical performance metrics to the production model on the holdout set. However, I notice that the comparison with production shows a decision_agreement of 1.0 and score_correlation of 1.0, which suggests this might be the same model or an exact copy. Let me raise a concern about this potential issue before making a final decision.",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "message": "The candidate model shows identical performance metrics (ROC AUC 0.7828, all other metrics exactly matching) and a decision_agreement of 1.0 with the production model on the same holdout set. This suggests the candidate may be identical to or derived from the current production model rather than being an improved alternative. The approval process should verify whether this is intentional (e.g., retraining without changes) or if there's been an error in the pipeline that prevented actual improvement.",
+                      "run_id": "agentic-20261104T214945Z-35c08b"
+                    },
+                    "index": 0,
+                    "name": "raise_concern"
+                  },
+                  "id": "call_notvjkoc"
+                }
+              ]
+            },
+            {
+              "content": "{\"run_id\": \"agentic-20261104T214945Z-35c08b\", \"recorded\": true, \"concerns_raised\": 1}",
+              "role": "tool",
+              "tool_name": "raise_concern"
+            },
+            {
+              "content": "Now I need to write an approval summary and make a final decision. Given that the model is identical to production (or at least performs identically), it doesn't offer any improvement but also doesn't degrade performance. However, since there's no actual improvement and it appears to be essentially the same model, I should recommend escalation rather than direct approval - the approver needs to understand this concern about whether this is truly a new candidate or just a copy of production.",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "run_id": "agentic-20261104T214945Z-35c08b",
+                      "summary": "The candidate model passed all automated quality checks and shows identical performance to the current production model on the holdout set (ROC AUC 0.7828, accuracy 0.8243, etc.). Fairness metrics are also identical with equalized_odds_difference of 0.0294. Robustness tests show minimal degradation under perturbations. However, the candidate appears to be identical to production (decision_agreement 1.0, score_correlation 1.0), meaning it offers no improvement over what's already in use. The approver should weigh whether deploying an identical model is appropriate or if this indicates a pipeline issue that prevented actual model improvement."
+                    },
+                    "index": 0,
+                    "name": "write_approval_summary"
+                  },
+                  "id": "call_hvjtytps"
+                }
+              ]
+            },
+            {
+              "content": "{\"run_id\": \"agentic-20261104T214945Z-35c08b\", \"recorded\": true}",
+              "role": "tool",
+              "tool_name": "write_approval_summary"
+            },
+            {
+              "content": "",
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": {
+                      "decision": "escalate",
+                      "rationale": "The candidate model passed all automated quality checks and performs identically to production (ROC AUC 0.7828, decision_agreement 1.0, score_correlation 1.0). While this means it won't degrade performance, it also offers no improvement. The concern raised is that this appears to be the same model as production rather than an improved alternative. Escalation allows the approver to review whether deploying an identical model is appropriate or if there's a pipeline issue preventing actual improvement.",
+                      "run_id": "agentic-20261104T214945Z-35c08b"
+                    },
+                    "index": 0,
+                    "name": "submit_decision"
+                  },
+                  "id": "call_3akjkt13"
+                }
+              ]
+            },
+            {
+              "content": "{\"run_id\": \"agentic-20261104T214945Z-35c08b\", \"recorded\": true, \"decision\": \"escalate\"}",
+              "role": "tool",
+              "tool_name": "submit_decision"
+            }
+          ],
+          "version": 1
+        },
+        "evaluation": {
+          "candidate": {
+            "bucket": "models",
+            "format": "skops",
+            "key": "candidates/agentic-20261104T214945Z-35c08b/model.skops",
+            "sha256": "2020452efb6b0021bac19f504b3bfd36b57792ad78264e78e8e636dc14b7537d",
+            "version_id": "8376f202-0796-4541-88d9-4a9e6404f62b"
+          },
+          "comparison": {
+            "decision_agreement": 1.0,
+            "equalized_odds_difference_delta": 0.0,
+            "pr_auc_delta": 0.0,
+            "production": {
+              "fairness": {
+                "by_group": {
+                  "1": {
+                    "base_rate": 0.2415,
+                    "false_positive_rate": 0.0582,
+                    "roc_auc": 0.7743,
+                    "rows": 2377,
+                    "selection_rate": 0.1401,
+                    "true_positive_rate": 0.3972
+                  },
+                  "2": {
+                    "base_rate": 0.2078,
+                    "false_positive_rate": 0.0443,
+                    "roc_auc": 0.7881,
+                    "rows": 3623,
+                    "selection_rate": 0.1115,
+                    "true_positive_rate": 0.3679
+                  }
+                },
+                "decision_threshold": 0.5,
+                "demographic_parity_difference": 0.0286,
+                "equalized_odds_difference": 0.0294,
+                "roc_auc_gap": 0.0138,
+                "sensitive_feature": "sex"
+              },
+              "performance": {
+                "accuracy": 0.8243,
+                "base_rate": 0.2212,
+                "brier": 0.134,
+                "decision_threshold": 0.5,
+                "f1": 0.4893,
+                "log_loss": 0.4287,
+                "mean_score": 0.2193,
+                "pr_auc": 0.5491,
+                "precision": 0.6852,
+                "predicted_positive_rate": 0.1228,
+                "recall": 0.3806,
+                "roc_auc": 0.7828,
+                "rows": 6000
+              }
+            },
+            "production_model": {
+              "bucket": "models",
+              "format": "skops",
+              "key": "candidates/agentic-20261030T231025Z-68579f/model.skops",
+              "sha256": "6485b06be9af64fb3de3f32d08c1f4eab9132598d49cc4c2502a9a5fbb847399",
+              "version_id": "7ebc80e3-adf3-40c9-be7f-64e0ac0a4466"
+            },
+            "production_run_id": "agentic-20261030T231025Z-68579f",
+            "roc_auc_delta": 0.0,
+            "roc_auc_delta_by_group": {
+              "1": 0.0,
+              "2": 0.0
+            },
+            "score_correlation": 1.0
+          },
+          "data_drift": {
+            "columns": {
+              "age": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.007,
+                "threshold": 0.1
+              },
+              "bill_amt1": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0051,
+                "threshold": 0.1
+              },
+              "bill_amt2": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.005,
+                "threshold": 0.1
+              },
+              "bill_amt3": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0073,
+                "threshold": 0.1
+              },
+              "bill_amt4": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.004,
+                "threshold": 0.1
+              },
+              "bill_amt5": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0057,
+                "threshold": 0.1
+              },
+              "bill_amt6": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0091,
+                "threshold": 0.1
+              },
+              "default_next_month": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0,
+                "threshold": 0.1
+              },
+              "education": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0065,
+                "threshold": 0.1
+              },
+              "limit_bal": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0127,
+                "threshold": 0.1
+              },
+              "marriage": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0042,
+                "threshold": 0.1
+              },
+              "pay_1": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0065,
+                "threshold": 0.1
+              },
+              "pay_2": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0076,
+                "threshold": 0.1
+              },
+              "pay_3": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0063,
+                "threshold": 0.1
+              },
+              "pay_4": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0092,
+                "threshold": 0.1
+              },
+              "pay_5": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0071,
+                "threshold": 0.1
+              },
+              "pay_6": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.008,
+                "threshold": 0.1
+              },
+              "pay_amt1": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0089,
+                "threshold": 0.1
+              },
+              "pay_amt2": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0166,
+                "threshold": 0.1
+              },
+              "pay_amt3": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0099,
+                "threshold": 0.1
+              },
+              "pay_amt4": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0101,
+                "threshold": 0.1
+              },
+              "pay_amt5": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0091,
+                "threshold": 0.1
+              },
+              "pay_amt6": {
+                "drifted": false,
+                "method": "wasserstein",
+                "score": 0.0085,
+                "threshold": 0.1
+              },
+              "sex": {
+                "drifted": false,
+                "method": "jensenshannon",
+                "score": 0.0033,
+                "threshold": 0.1
+              }
+            },
+            "columns_checked": 24,
+            "current_rows": 12000,
+            "drifted_columns": [],
+            "drifted_share": 0.0,
+            "reference_rows": 30000
+          },
+          "drift_reference": {
+            "bucket": "processed-data",
+            "key": "reference/canonical.parquet",
+            "rows": 30000,
+            "sha256": "acac80ce019e870891b0daee7f76b32b1842e55b919d228e3f7b41541307e007",
+            "version_id": "72ed7a36-fa90-4bef-bd08-81667b05a8a5"
+          },
+          "fairness": {
+            "by_group": {
+              "1": {
+                "base_rate": 0.2415,
+                "false_positive_rate": 0.0582,
+                "roc_auc": 0.7743,
+                "rows": 2377,
+                "selection_rate": 0.1401,
+                "true_positive_rate": 0.3972
+              },
+              "2": {
+                "base_rate": 0.2078,
+                "false_positive_rate": 0.0443,
+                "roc_auc": 0.7881,
+                "rows": 3623,
+                "selection_rate": 0.1115,
+                "true_positive_rate": 0.3679
+              }
+            },
+            "decision_threshold": 0.5,
+            "demographic_parity_difference": 0.0286,
+            "equalized_odds_difference": 0.0294,
+            "roc_auc_gap": 0.0138,
+            "sensitive_feature": "sex"
+          },
+          "holdout": {
+            "bucket": "processed-data",
+            "key": "reference/holdout.parquet",
+            "rows": 6000,
+            "sha256": "854237feb77206363680ddd6a399a38f24befec3d9a16540dfefbca40d5c8187",
+            "version_id": "e9e59dac-bb3a-4a32-830a-b7d23eab07b5"
+          },
+          "performance": {
+            "accuracy": 0.8243,
+            "base_rate": 0.2212,
+            "brier": 0.134,
+            "decision_threshold": 0.5,
+            "f1": 0.4893,
+            "log_loss": 0.4287,
+            "mean_score": 0.2193,
+            "pr_auc": 0.5491,
+            "precision": 0.6852,
+            "predicted_positive_rate": 0.1228,
+            "recall": 0.3806,
+            "roc_auc": 0.7828,
+            "rows": 6000
+          },
+          "prediction_fingerprint": "0b83ce66671c8b44702595cd345a68bbe2838088db0a6de91c129e3015c8b0d3",
+          "robustness": {
+            "amount_noise_20pct": {
+              "decision_flip_rate": 0.018,
+              "kind": "amount_noise",
+              "mean_abs_score_change": 0.0327,
+              "roc_auc": 0.7785,
+              "roc_auc_drop": 0.0043,
+              "sigma": 0.2
+            },
+            "amount_noise_5pct": {
+              "decision_flip_rate": 0.0063,
+              "kind": "amount_noise",
+              "mean_abs_score_change": 0.0152,
+              "roc_auc": 0.784,
+              "roc_auc_drop": -0.0012,
+              "sigma": 0.05
+            },
+            "pay_status_shift_10pct": {
+              "decision_flip_rate": 0.0078,
+              "fraction": 0.1,
+              "kind": "pay_status_shift",
+              "mean_abs_score_change": 0.008,
+              "roc_auc": 0.7774,
+              "roc_auc_drop": 0.0054
+            }
+          },
+          "run_id": "agentic-20261104T214945Z-35c08b",
+          "target_drift": {
+            "column": "default_next_month",
+            "current_positive_rate": 0.2212,
+            "drifted": false,
+            "method": "jensenshannon",
+            "reference_positive_rate": 0.2212,
+            "score": 0.0,
+            "threshold": 0.1
+          }
+        },
+        "reports": [
+          {
+            "bucket": "reports",
+            "key": "qa/agentic-20261104T214945Z-35c08b/evaluation.json",
+            "kind": "evaluation",
+            "sha256": "1faa65aeac61e6be634ed7ea0f2f4c7b7fbb8a01feae60eaf63a56db536d8c04"
+          },
+          {
+            "bucket": "reports",
+            "key": "qa/agentic-20261104T214945Z-35c08b/gate.json",
+            "kind": "qa_gate",
+            "sha256": "d34a4fe5c73911a7000f7c9dccde1d102698c6173f3a89f877f050fdc92098e5"
+          },
+          {
+            "bucket": "reports",
+            "key": "qa/agentic-20261104T214945Z-35c08b/data_drift.html",
+            "kind": "data_drift_report",
+            "sha256": "50271027bfc771c495c9bfbcdb303a201021884b178b4c56bbdd2dded7dcdc23"
+          },
+          {
+            "bucket": "reports",
+            "key": "qa/agentic-20261104T214945Z-35c08b/target_drift.html",
+            "kind": "target_drift_report",
+            "sha256": "cb05d788af0089d89a2a464626994ee5a1f85ef13ca407af7aca8f109f594c6f"
+          }
+        ]
+      },
+      "stage": "qa",
+      "started_at": "2026-11-04T21:50:25.358Z",
+      "status": "completed",
+      "step": "qa",
+      "step_runtime_s": 26.764
+    },
+    {
+      "cpu_s": 4.645,
+      "duration_s": 3.705,
+      "ended_at": "2026-11-04T21:50:57.360Z",
+      "error": null,
+      "llm": {
+        "calls": 0,
+        "input_tokens": 0,
+        "latency_s": 0.0,
+        "output_tokens": 0
+      },
+      "outputs": {
+        "gate_decision": {
+          "bucket": "models",
+          "key": "candidates/agentic-20261104T214945Z-35c08b/gate_decision.json",
+          "sha256": "a1c98608ce4e36a497c3551dc44ddcc4c9e435f57252739482cd0dddf3f96c1f",
+          "version_id": "506a2f66-b006-4a36-a0ea-db299e519dd8"
+        },
+        "holdout": {
+          "equalized_odds_difference": 0.0294,
+          "pr_auc": 0.5491,
+          "prediction_fingerprint": "0b83ce66671c8b44702595cd345a68bbe2838088db0a6de91c129e3015c8b0d3",
+          "roc_auc": 0.7828,
+          "roc_auc_delta_vs_production": 0.0
+        }
+      },
+      "stage": "record_gate_decision",
+      "started_at": "2026-11-04T21:50:53.655Z",
+      "status": "completed",
+      "step": "registry",
+      "step_runtime_s": 2.45
+    }
+  ],
+  "started_at": "2026-11-04T21:49:45.271Z",
+  "trigger": {
+    "by": "LukeAmmor",
+    "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/41916079073",
+    "via": "ci"
+  }
+}
