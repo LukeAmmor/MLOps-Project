@@ -290,6 +290,10 @@ and status line)?
   and ranges. With 5 repeats per cell, these are smoke-sized samples for variance: 5 of 5 has a lower 95%
   bound of 0.48. The report says so rather than claiming significance.
 - Results file: `experiments/phase5.md`, with every excluded run, rerun and deviation.
+- *Entry 2026-11-04, after session 2 (the owner's decision):* a release that changed nothing (its image was
+  already the stable version, so no canary ran and no decision was made) is excluded from its cell with that
+  reason. The one case, session 2's repeat 4 classic healthy release, followed the release agent's rollback of
+  a healthy release in repeat 3 and is reported as a knock-on cost of that rollback; it is not replaced.
 
 ## Runtime estimate
 

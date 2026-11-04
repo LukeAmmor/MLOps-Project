@@ -57,6 +57,10 @@ STALL_FACTOR, STALL_MAX_LOAD_S = 3, 0.1
 # Defined after session 1 (the owner's decision, 2026-11-04, experiments/phase5.md): the pre-registered stall
 # count also counts long answers; this one compares time per output token instead. Both are reported.
 TOKEN_STALLS = "stalls by time per output token (defined after session 1)"
+# Defined after session 2 (the owner's decision, 2026-11-04, experiments/phase5.md): a release that changed
+# nothing (its image was already the stable version) tested no canary and made no decision.
+UNCHANGED_RELEASE = ("changed nothing: its image was already the stable version (rule defined after session 2, "
+                     "the owner's decision of 2026-11-04)")
 
 
 def seconds_per_output_token(call: dict) -> float | None:
@@ -188,6 +192,8 @@ def check_release(report: dict | None, entry: dict, commit: str) -> list[str]:
         problems.append("not started through CI")
     if report.get("pipeline") != entry["layer"]:
         problems.append(f"decided by the {report.get('pipeline')} layer, planned {entry['layer']}")
+    if (report.get("outcome") or {}).get("status") == "unchanged":
+        problems.append(UNCHANGED_RELEASE)
     agent = (report.get("decision") or {}).get("agent")
     if entry["layer"] == "agentic" and agent:
         frozen = batch.FROZEN_AGENTS[("release", agent.get("version"))] if ("release", agent.get("version")) \

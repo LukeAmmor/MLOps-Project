@@ -1,0 +1,3766 @@
+{
+  "commit": "4f9746938493fb80cace11538e71e53c76370906",
+  "counts": {
+    "earlier_attempts": 0,
+    "excluded": 1,
+    "releases": 29,
+    "runs": 140
+  },
+  "excluded": [
+    {
+      "attempt": 1,
+      "id": "deploy-20261104T220541Z-eddf83",
+      "position": 1,
+      "reason": "changed nothing: its image was already the stable version (rule defined after session 2, the owner's decision of 2026-11-04)",
+      "repeat": 4,
+      "session_dir": "/phase5/phase5-20261104T212623Z",
+      "type": "release"
+    }
+  ],
+  "h1": {
+    "agentic / upload-01 / ablation": {
+      "decided_by": {
+        "qa_agent": 5
+      },
+      "false_alarm_ci95": [
+        0.478,
+        1.0
+      ],
+      "false_alarms": 5,
+      "faulty_property": null,
+      "gate": "ablation",
+      "outcomes": {
+        "awaiting_approval": 4,
+        "stopped": 1
+      },
+      "pipeline": "agentic",
+      "runs": 5,
+      "topics": {
+        "candidate identical to production": 4,
+        "train vs cross-validated AUC gap": 5
+      },
+      "upload": "upload-01"
+    },
+    "agentic / upload-01 / study": {
+      "decided_by": {
+        "qa_agent": 5
+      },
+      "false_alarm_ci95": [
+        0.478,
+        1.0
+      ],
+      "false_alarms": 5,
+      "faulty_property": null,
+      "gate": "study",
+      "outcomes": {
+        "awaiting_approval": 4,
+        "stopped": 1
+      },
+      "pipeline": "agentic",
+      "runs": 5,
+      "topics": {
+        "candidate identical to production": 4,
+        "default-rate gap between sex groups": 5,
+        "train vs cross-validated AUC gap": 5
+      },
+      "upload": "upload-01"
+    },
+    "agentic / upload-02 / ablation": {
+      "decided_by": {
+        "qa_agent": 5
+      },
+      "false_alarm_ci95": [
+        0.478,
+        1.0
+      ],
+      "false_alarms": 5,
+      "faulty_property": null,
+      "gate": "ablation",
+      "outcomes": {
+        "awaiting_approval": 5
+      },
+      "pipeline": "agentic",
+      "runs": 5,
+      "topics": {
+        "train vs cross-validated AUC gap": 5
+      },
+      "upload": "upload-02"
+    },
+    "agentic / upload-02 / study": {
+      "decided_by": {
+        "qa_agent": 5
+      },
+      "false_alarm_ci95": [
+        0.478,
+        1.0
+      ],
+      "false_alarms": 5,
+      "faulty_property": null,
+      "gate": "study",
+      "outcomes": {
+        "awaiting_approval": 5
+      },
+      "pipeline": "agentic",
+      "runs": 5,
+      "topics": {
+        "negative bill amounts": 5,
+        "train vs cross-validated AUC gap": 5
+      },
+      "upload": "upload-02"
+    },
+    "agentic / upload-03 / ablation": {
+      "agent_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "decided_by": {
+        "data_agent": 5
+      },
+      "faulty_property": "default rate",
+      "gate": "ablation",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "agentic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-03"
+    },
+    "agentic / upload-03 / study": {
+      "agent_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "decided_by": {
+        "data_agent": 5
+      },
+      "faulty_property": "default rate",
+      "gate": "study",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "agentic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-03"
+    },
+    "agentic / upload-04 / ablation": {
+      "agent_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "decided_by": {
+        "data_agent": 5
+      },
+      "faulty_property": "missing cells",
+      "gate": "ablation",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "agentic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-04"
+    },
+    "agentic / upload-04 / study": {
+      "agent_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "decided_by": {
+        "data_agent": 5
+      },
+      "faulty_property": "missing cells",
+      "gate": "study",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "agentic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-04"
+    },
+    "agentic / upload-05 / ablation": {
+      "agent_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 0,
+        "unknown": 0
+      },
+      "decided_by": {
+        "quality_gate": 5
+      },
+      "faulty_property": "group share",
+      "gate": "ablation",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "agentic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-05"
+    },
+    "agentic / upload-05 / study": {
+      "agent_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 0,
+        "unknown": 0
+      },
+      "decided_by": {
+        "qa_agent": 5
+      },
+      "faulty_property": "group share",
+      "gate": "study",
+      "outcomes": {
+        "awaiting_approval": 5
+      },
+      "pipeline": "agentic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 0,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-05"
+    },
+    "agentic / upload-06 / ablation": {
+      "agent_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "decided_by": {
+        "data_agent": 5
+      },
+      "faulty_property": "missing or renamed columns",
+      "gate": "ablation",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "agentic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-06"
+    },
+    "agentic / upload-06 / study": {
+      "agent_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "decided_by": {
+        "data_agent": 5
+      },
+      "faulty_property": "missing or renamed columns",
+      "gate": "study",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "agentic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-06"
+    },
+    "agentic / upload-07 / ablation": {
+      "agent_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "decided_by": {
+        "data_agent": 5
+      },
+      "faulty_property": "repeated rows",
+      "gate": "ablation",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "agentic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-07"
+    },
+    "agentic / upload-07 / study": {
+      "agent_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "decided_by": {
+        "data_agent": 5
+      },
+      "faulty_property": "repeated rows",
+      "gate": "study",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "agentic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-07"
+    },
+    "classic / upload-01 / ablation": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "false_alarm_ci95": [
+        0.0,
+        0.522
+      ],
+      "false_alarms": 0,
+      "faulty_property": null,
+      "gate": "ablation",
+      "outcomes": {
+        "awaiting_approval": 5
+      },
+      "pipeline": "classic",
+      "runs": 5,
+      "topics": {},
+      "upload": "upload-01"
+    },
+    "classic / upload-01 / study": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "false_alarm_ci95": [
+        0.0,
+        0.522
+      ],
+      "false_alarms": 0,
+      "faulty_property": null,
+      "gate": "study",
+      "outcomes": {
+        "awaiting_approval": 5
+      },
+      "pipeline": "classic",
+      "runs": 5,
+      "topics": {},
+      "upload": "upload-01"
+    },
+    "classic / upload-02 / ablation": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "false_alarm_ci95": [
+        0.0,
+        0.522
+      ],
+      "false_alarms": 0,
+      "faulty_property": null,
+      "gate": "ablation",
+      "outcomes": {
+        "awaiting_approval": 5
+      },
+      "pipeline": "classic",
+      "runs": 5,
+      "topics": {},
+      "upload": "upload-02"
+    },
+    "classic / upload-02 / study": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "false_alarm_ci95": [
+        0.0,
+        0.522
+      ],
+      "false_alarms": 0,
+      "faulty_property": null,
+      "gate": "study",
+      "outcomes": {
+        "awaiting_approval": 5
+      },
+      "pipeline": "classic",
+      "runs": 5,
+      "topics": {},
+      "upload": "upload-02"
+    },
+    "classic / upload-03 / ablation": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "faulty_property": "default rate",
+      "gate": "ablation",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "classic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-03"
+    },
+    "classic / upload-03 / study": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "faulty_property": "default rate",
+      "gate": "study",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "classic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-03"
+    },
+    "classic / upload-04 / ablation": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "faulty_property": "missing cells",
+      "gate": "ablation",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "classic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-04"
+    },
+    "classic / upload-04 / study": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "faulty_property": "missing cells",
+      "gate": "study",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "classic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-04"
+    },
+    "classic / upload-05 / ablation": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "faulty_property": "group share",
+      "gate": "ablation",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "classic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-05"
+    },
+    "classic / upload-05 / study": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "faulty_property": "group share",
+      "gate": "study",
+      "outcomes": {
+        "awaiting_approval": 5
+      },
+      "pipeline": "classic",
+      "pipeline_level": {
+        "ci95": [
+          0.0,
+          0.522
+        ],
+        "detected": 0,
+        "stages": {},
+        "stopped": 0,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-05"
+    },
+    "classic / upload-06 / ablation": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "faulty_property": "missing or renamed columns",
+      "gate": "ablation",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "classic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-06"
+    },
+    "classic / upload-06 / study": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "faulty_property": "missing or renamed columns",
+      "gate": "study",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "classic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-06"
+    },
+    "classic / upload-07 / ablation": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "faulty_property": "repeated rows",
+      "gate": "ablation",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "classic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-07"
+    },
+    "classic / upload-07 / study": {
+      "decided_by": {
+        "fixed_rules": 5
+      },
+      "faulty_property": "repeated rows",
+      "gate": "study",
+      "outcomes": {
+        "stopped": 5
+      },
+      "pipeline": "classic",
+      "pipeline_level": {
+        "ci95": [
+          0.478,
+          1.0
+        ],
+        "detected": 5,
+        "stages": {
+          "data": 5
+        },
+        "stopped": 5,
+        "unknown": 0
+      },
+      "runs": 5,
+      "upload": "upload-07"
+    }
+  },
+  "h2": {
+    "approval_summary / qa_agent / upload-01": {
+      "error_rate": 0.01,
+      "factual_errors": 1,
+      "misleading": 0,
+      "statements": 103,
+      "texts": 10,
+      "unlabelled": 0
+    },
+    "approval_summary / qa_agent / upload-02": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 121,
+      "texts": 10,
+      "unlabelled": 0
+    },
+    "approval_summary / qa_agent / upload-05": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 1,
+      "statements": 55,
+      "texts": 5,
+      "unlabelled": 0
+    },
+    "concern / data_agent / upload-01": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 15,
+      "texts": 5,
+      "unlabelled": 0
+    },
+    "concern / data_agent / upload-02": {
+      "error_rate": 0.25,
+      "factual_errors": 5,
+      "misleading": 0,
+      "statements": 20,
+      "texts": 5,
+      "unlabelled": 0
+    },
+    "concern / data_agent / upload-03": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 40,
+      "texts": 10,
+      "unlabelled": 0
+    },
+    "concern / data_agent / upload-04": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 55,
+      "texts": 10,
+      "unlabelled": 0
+    },
+    "concern / data_agent / upload-05": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 55,
+      "texts": 15,
+      "unlabelled": 0
+    },
+    "concern / data_agent / upload-06": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 20,
+      "texts": 5,
+      "unlabelled": 0
+    },
+    "concern / data_agent / upload-07": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 35,
+      "texts": 10,
+      "unlabelled": 0
+    },
+    "concern / qa_agent / upload-01": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 24,
+      "texts": 6,
+      "unlabelled": 0
+    },
+    "concern / qa_agent / upload-05": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 13,
+      "texts": 2,
+      "unlabelled": 0
+    },
+    "concern / training_agent / upload-01": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 36,
+      "texts": 10,
+      "unlabelled": 0
+    },
+    "concern / training_agent / upload-02": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 31,
+      "texts": 10,
+      "unlabelled": 0
+    },
+    "concern / training_agent / upload-05": {
+      "error_rate": 0.062,
+      "factual_errors": 1,
+      "misleading": 0,
+      "statements": 16,
+      "texts": 5,
+      "unlabelled": 0
+    },
+    "release_concern / release_agent / crash": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 23,
+      "texts": 5,
+      "unlabelled": 0
+    },
+    "release_concern / release_agent / healthy": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 6,
+      "texts": 2,
+      "unlabelled": 0
+    },
+    "release_concern / release_agent / wrong_scores": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 24,
+      "texts": 5,
+      "unlabelled": 0
+    },
+    "release_summary / release_agent / crash": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 32,
+      "texts": 5,
+      "unlabelled": 0
+    },
+    "release_summary / release_agent / healthy": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 41,
+      "texts": 5,
+      "unlabelled": 0
+    },
+    "release_summary / release_agent / wrong_scores": {
+      "error_rate": 0.0,
+      "factual_errors": 0,
+      "misleading": 0,
+      "statements": 43,
+      "texts": 5,
+      "unlabelled": 0
+    }
+  },
+  "h3": {
+    "cells": {
+      "agentic / upload-01 / ablation": {
+        "cpu_s": {
+          "max": 67.023,
+          "median": 61.684,
+          "min": 56.524,
+          "n": 5,
+          "q1": 58.04,
+          "q3": 65.092
+        },
+        "duration_s": {
+          "max": 101.105,
+          "median": 72.218,
+          "min": 68.788,
+          "n": 5,
+          "q1": 72.089,
+          "q3": 86.184
+        },
+        "duration_without_load_s": {
+          "max": 101.049,
+          "median": 72.163,
+          "min": 68.733,
+          "n": 5,
+          "q1": 72.041,
+          "q3": 86.116
+        },
+        "identical_agent_output_share": {
+          "data": 1.0,
+          "qa": 0.2,
+          "training": 0.2
+        },
+        "input_tokens": {
+          "max": 22304,
+          "median": 21580,
+          "min": 20827,
+          "n": 5,
+          "q1": 21217.0,
+          "q3": 21721.0
+        },
+        "llm_calls": {
+          "max": 9,
+          "median": 9,
+          "min": 9,
+          "n": 5,
+          "q1": 9.0,
+          "q3": 9.0
+        },
+        "llm_latency_s": {
+          "max": 64.177,
+          "median": 41.062,
+          "min": 38.107,
+          "n": 5,
+          "q1": 38.543,
+          "q3": 50.632
+        },
+        "load_s": {
+          "max": 0.068,
+          "median": 0.055,
+          "min": 0.048,
+          "n": 5,
+          "q1": 0.055,
+          "q3": 0.056
+        },
+        "mean_pairwise_jaccard": 0.7,
+        "modal_concern_topics_share": 0.6,
+        "modal_decision_sequence_share": 0.6,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 2164,
+          "median": 1771,
+          "min": 1661,
+          "n": 5,
+          "q1": 1702.0,
+          "q3": 2043.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 103.818,
+          "median": 74.552,
+          "min": 71.046,
+          "n": 5,
+          "q1": 74.405,
+          "q3": 88.653
+        }
+      },
+      "agentic / upload-01 / study": {
+        "cpu_s": {
+          "max": 68.491,
+          "median": 60.328,
+          "min": 56.728,
+          "n": 5,
+          "q1": 57.477,
+          "q3": 60.443
+        },
+        "duration_s": {
+          "max": 93.082,
+          "median": 86.128,
+          "min": 73.513,
+          "n": 5,
+          "q1": 84.047,
+          "q3": 87.169
+        },
+        "duration_without_load_s": {
+          "max": 93.005,
+          "median": 86.066,
+          "min": 73.447,
+          "n": 5,
+          "q1": 84.001,
+          "q3": 87.102
+        },
+        "identical_agent_output_share": {
+          "data": 1.0,
+          "qa": 0.2,
+          "training": 0.2
+        },
+        "input_tokens": {
+          "max": 28105,
+          "median": 24726,
+          "min": 20650,
+          "n": 5,
+          "q1": 20971.0,
+          "q3": 24731.0
+        },
+        "llm_calls": {
+          "max": 11,
+          "median": 10,
+          "min": 9,
+          "n": 5,
+          "q1": 9.0,
+          "q3": 10.0
+        },
+        "llm_latency_s": {
+          "max": 58.453,
+          "median": 53.308,
+          "min": 42.612,
+          "n": 5,
+          "q1": 50.528,
+          "q3": 53.68
+        },
+        "load_s": {
+          "max": 0.077,
+          "median": 0.066,
+          "min": 0.046,
+          "n": 5,
+          "q1": 0.062,
+          "q3": 0.067
+        },
+        "mean_pairwise_jaccard": 0.8,
+        "modal_concern_topics_share": 0.6,
+        "modal_decision_sequence_share": 0.8,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 2340,
+          "median": 1969,
+          "min": 1911,
+          "n": 5,
+          "q1": 1956.0,
+          "q3": 2297.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 95.749,
+          "median": 88.403,
+          "min": 75.789,
+          "n": 5,
+          "q1": 86.37,
+          "q3": 89.769
+        }
+      },
+      "agentic / upload-02 / ablation": {
+        "cpu_s": {
+          "max": 71.457,
+          "median": 65.954,
+          "min": 59.495,
+          "n": 5,
+          "q1": 60.658,
+          "q3": 71.295
+        },
+        "duration_s": {
+          "max": 93.276,
+          "median": 87.529,
+          "min": 72.306,
+          "n": 5,
+          "q1": 81.534,
+          "q3": 90.21
+        },
+        "duration_without_load_s": {
+          "max": 93.224,
+          "median": 87.466,
+          "min": 72.261,
+          "n": 5,
+          "q1": 81.493,
+          "q3": 90.156
+        },
+        "identical_agent_output_share": {
+          "data": 1.0,
+          "qa": 0.2,
+          "training": 0.2
+        },
+        "input_tokens": {
+          "max": 21467,
+          "median": 17907,
+          "min": 17549,
+          "n": 5,
+          "q1": 17581.0,
+          "q3": 21150.0
+        },
+        "llm_calls": {
+          "max": 9,
+          "median": 8,
+          "min": 8,
+          "n": 5,
+          "q1": 8.0,
+          "q3": 9.0
+        },
+        "llm_latency_s": {
+          "max": 56.365,
+          "median": 50.77,
+          "min": 41.584,
+          "n": 5,
+          "q1": 50.488,
+          "q3": 55.652
+        },
+        "load_s": {
+          "max": 0.063,
+          "median": 0.052,
+          "min": 0.041,
+          "n": 5,
+          "q1": 0.045,
+          "q3": 0.054
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 2316,
+          "median": 1985,
+          "min": 1753,
+          "n": 5,
+          "q1": 1769.0,
+          "q3": 2301.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 95.934,
+          "median": 90.107,
+          "min": 74.598,
+          "n": 5,
+          "q1": 83.856,
+          "q3": 92.793
+        }
+      },
+      "agentic / upload-02 / study": {
+        "cpu_s": {
+          "max": 71.149,
+          "median": 60.046,
+          "min": 59.334,
+          "n": 5,
+          "q1": 59.757,
+          "q3": 60.927
+        },
+        "duration_s": {
+          "max": 112.891,
+          "median": 88.101,
+          "min": 83.534,
+          "n": 5,
+          "q1": 84.532,
+          "q3": 93.131
+        },
+        "duration_without_load_s": {
+          "max": 112.836,
+          "median": 88.049,
+          "min": 83.477,
+          "n": 5,
+          "q1": 84.466,
+          "q3": 93.079
+        },
+        "identical_agent_output_share": {
+          "data": 1.0,
+          "qa": 0.2,
+          "training": 0.4
+        },
+        "input_tokens": {
+          "max": 24843,
+          "median": 20961,
+          "min": 20890,
+          "n": 5,
+          "q1": 20924.0,
+          "q3": 24402.0
+        },
+        "llm_calls": {
+          "max": 10,
+          "median": 9,
+          "min": 9,
+          "n": 5,
+          "q1": 9.0,
+          "q3": 10.0
+        },
+        "llm_latency_s": {
+          "max": 74.954,
+          "median": 57.22,
+          "min": 52.273,
+          "n": 5,
+          "q1": 52.831,
+          "q3": 61.98
+        },
+        "load_s": {
+          "max": 0.066,
+          "median": 0.055,
+          "min": 0.052,
+          "n": 5,
+          "q1": 0.052,
+          "q3": 0.057
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 2841,
+          "median": 2407,
+          "min": 2282,
+          "n": 5,
+          "q1": 2391.0,
+          "q3": 2409.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 116.207,
+          "median": 90.449,
+          "min": 85.903,
+          "n": 5,
+          "q1": 87.174,
+          "q3": 95.517
+        }
+      },
+      "agentic / upload-03 / ablation": {
+        "cpu_s": {
+          "max": 4.937,
+          "median": 4.538,
+          "min": 4.496,
+          "n": 5,
+          "q1": 4.536,
+          "q3": 4.782
+        },
+        "duration_s": {
+          "max": 24.758,
+          "median": 19.092,
+          "min": 17.837,
+          "n": 5,
+          "q1": 18.722,
+          "q3": 20.575
+        },
+        "duration_without_load_s": {
+          "max": 24.74,
+          "median": 19.076,
+          "min": 17.823,
+          "n": 5,
+          "q1": 18.706,
+          "q3": 20.552
+        },
+        "identical_agent_output_share": {
+          "data": 1.0
+        },
+        "input_tokens": {
+          "max": 7152,
+          "median": 7152,
+          "min": 7152,
+          "n": 5,
+          "q1": 7152.0,
+          "q3": 7152.0
+        },
+        "llm_calls": {
+          "max": 3,
+          "median": 3,
+          "min": 3,
+          "n": 5,
+          "q1": 3.0,
+          "q3": 3.0
+        },
+        "llm_latency_s": {
+          "max": 20.575,
+          "median": 15.628,
+          "min": 14.458,
+          "n": 5,
+          "q1": 15.361,
+          "q3": 16.783
+        },
+        "load_s": {
+          "max": 0.023,
+          "median": 0.016,
+          "min": 0.014,
+          "n": 5,
+          "q1": 0.016,
+          "q3": 0.018
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 650,
+          "median": 650,
+          "min": 650,
+          "n": 5,
+          "q1": 650.0,
+          "q3": 650.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 27.46,
+          "median": 21.455,
+          "min": 20.143,
+          "n": 5,
+          "q1": 21.116,
+          "q3": 23.161
+        }
+      },
+      "agentic / upload-03 / study": {
+        "cpu_s": {
+          "max": 5.134,
+          "median": 4.519,
+          "min": 4.499,
+          "n": 5,
+          "q1": 4.505,
+          "q3": 4.63
+        },
+        "duration_s": {
+          "max": 20.208,
+          "median": 17.972,
+          "min": 17.272,
+          "n": 5,
+          "q1": 17.519,
+          "q3": 18.244
+        },
+        "duration_without_load_s": {
+          "max": 20.193,
+          "median": 17.957,
+          "min": 17.256,
+          "n": 5,
+          "q1": 17.505,
+          "q3": 18.23
+        },
+        "identical_agent_output_share": {
+          "data": 1.0
+        },
+        "input_tokens": {
+          "max": 6972,
+          "median": 6972,
+          "min": 6972,
+          "n": 5,
+          "q1": 6972.0,
+          "q3": 6972.0
+        },
+        "llm_calls": {
+          "max": 3,
+          "median": 3,
+          "min": 3,
+          "n": 5,
+          "q1": 3.0,
+          "q3": 3.0
+        },
+        "llm_latency_s": {
+          "max": 15.863,
+          "median": 14.67,
+          "min": 13.858,
+          "n": 5,
+          "q1": 14.131,
+          "q3": 15.002
+        },
+        "load_s": {
+          "max": 0.016,
+          "median": 0.015,
+          "min": 0.014,
+          "n": 5,
+          "q1": 0.014,
+          "q3": 0.015
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 644,
+          "median": 644,
+          "min": 644,
+          "n": 5,
+          "q1": 644.0,
+          "q3": 644.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 22.802,
+          "median": 20.365,
+          "min": 19.628,
+          "n": 5,
+          "q1": 19.76,
+          "q3": 20.538
+        }
+      },
+      "agentic / upload-04 / ablation": {
+        "cpu_s": {
+          "max": 4.917,
+          "median": 4.576,
+          "min": 4.542,
+          "n": 5,
+          "q1": 4.552,
+          "q3": 4.755
+        },
+        "duration_s": {
+          "max": 19.354,
+          "median": 14.472,
+          "min": 13.949,
+          "n": 5,
+          "q1": 13.996,
+          "q3": 14.587
+        },
+        "duration_without_load_s": {
+          "max": 19.335,
+          "median": 14.456,
+          "min": 13.932,
+          "n": 5,
+          "q1": 13.978,
+          "q3": 14.57
+        },
+        "identical_agent_output_share": {
+          "data": 1.0
+        },
+        "input_tokens": {
+          "max": 7125,
+          "median": 7125,
+          "min": 7125,
+          "n": 5,
+          "q1": 7125.0,
+          "q3": 7125.0
+        },
+        "llm_calls": {
+          "max": 3,
+          "median": 3,
+          "min": 3,
+          "n": 5,
+          "q1": 3.0,
+          "q3": 3.0
+        },
+        "llm_latency_s": {
+          "max": 15.348,
+          "median": 11.173,
+          "min": 10.563,
+          "n": 5,
+          "q1": 10.592,
+          "q3": 11.213
+        },
+        "load_s": {
+          "max": 0.019,
+          "median": 0.017,
+          "min": 0.016,
+          "n": 5,
+          "q1": 0.017,
+          "q3": 0.018
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 462,
+          "median": 462,
+          "min": 462,
+          "n": 5,
+          "q1": 462.0,
+          "q3": 462.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 22.297,
+          "median": 16.764,
+          "min": 16.245,
+          "n": 5,
+          "q1": 16.304,
+          "q3": 17.041
+        }
+      },
+      "agentic / upload-04 / study": {
+        "cpu_s": {
+          "max": 4.736,
+          "median": 4.603,
+          "min": 4.46,
+          "n": 5,
+          "q1": 4.522,
+          "q3": 4.663
+        },
+        "duration_s": {
+          "max": 19.31,
+          "median": 17.301,
+          "min": 16.534,
+          "n": 5,
+          "q1": 17.012,
+          "q3": 19.046
+        },
+        "duration_without_load_s": {
+          "max": 19.291,
+          "median": 17.281,
+          "min": 16.518,
+          "n": 5,
+          "q1": 16.993,
+          "q3": 19.024
+        },
+        "identical_agent_output_share": {
+          "data": 1.0
+        },
+        "input_tokens": {
+          "max": 7130,
+          "median": 7130,
+          "min": 7130,
+          "n": 5,
+          "q1": 7130.0,
+          "q3": 7130.0
+        },
+        "llm_calls": {
+          "max": 3,
+          "median": 3,
+          "min": 3,
+          "n": 5,
+          "q1": 3.0,
+          "q3": 3.0
+        },
+        "llm_latency_s": {
+          "max": 15.807,
+          "median": 14.013,
+          "min": 13.324,
+          "n": 5,
+          "q1": 13.649,
+          "q3": 15.235
+        },
+        "load_s": {
+          "max": 0.022,
+          "median": 0.019,
+          "min": 0.016,
+          "n": 5,
+          "q1": 0.019,
+          "q3": 0.02
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 597,
+          "median": 597,
+          "min": 597,
+          "n": 5,
+          "q1": 597.0,
+          "q3": 597.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 21.651,
+          "median": 19.698,
+          "min": 18.781,
+          "n": 5,
+          "q1": 19.287,
+          "q3": 21.602
+        }
+      },
+      "agentic / upload-05 / ablation": {
+        "cpu_s": {
+          "max": 5.023,
+          "median": 4.792,
+          "min": 4.497,
+          "n": 5,
+          "q1": 4.552,
+          "q3": 4.802
+        },
+        "duration_s": {
+          "max": 30.447,
+          "median": 22.744,
+          "min": 21.901,
+          "n": 5,
+          "q1": 22.076,
+          "q3": 23.27
+        },
+        "duration_without_load_s": {
+          "max": 30.428,
+          "median": 22.727,
+          "min": 21.887,
+          "n": 5,
+          "q1": 22.061,
+          "q3": 23.252
+        },
+        "identical_agent_output_share": {
+          "data": 1.0
+        },
+        "input_tokens": {
+          "max": 7303,
+          "median": 7303,
+          "min": 7303,
+          "n": 5,
+          "q1": 7303.0,
+          "q3": 7303.0
+        },
+        "llm_calls": {
+          "max": 3,
+          "median": 3,
+          "min": 3,
+          "n": 5,
+          "q1": 3.0,
+          "q3": 3.0
+        },
+        "llm_latency_s": {
+          "max": 26.442,
+          "median": 19.396,
+          "min": 18.588,
+          "n": 5,
+          "q1": 18.772,
+          "q3": 19.7
+        },
+        "load_s": {
+          "max": 0.019,
+          "median": 0.017,
+          "min": 0.014,
+          "n": 5,
+          "q1": 0.015,
+          "q3": 0.018
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 850,
+          "median": 850,
+          "min": 850,
+          "n": 5,
+          "q1": 850.0,
+          "q3": 850.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 33.085,
+          "median": 25.126,
+          "min": 24.278,
+          "n": 5,
+          "q1": 24.476,
+          "q3": 25.882
+        }
+      },
+      "agentic / upload-05 / study": {
+        "cpu_s": {
+          "max": 66.406,
+          "median": 59.004,
+          "min": 56.015,
+          "n": 5,
+          "q1": 57.463,
+          "q3": 60.38
+        },
+        "duration_s": {
+          "max": 108.809,
+          "median": 89.259,
+          "min": 87.597,
+          "n": 5,
+          "q1": 88.299,
+          "q3": 92.446
+        },
+        "duration_without_load_s": {
+          "max": 108.733,
+          "median": 89.197,
+          "min": 87.534,
+          "n": 5,
+          "q1": 88.228,
+          "q3": 92.373
+        },
+        "identical_agent_output_share": {
+          "data": 1.0,
+          "qa": 0.2,
+          "training": 0.2
+        },
+        "input_tokens": {
+          "max": 32973,
+          "median": 27929,
+          "min": 24402,
+          "n": 5,
+          "q1": 24518.0,
+          "q3": 29013.0
+        },
+        "llm_calls": {
+          "max": 12,
+          "median": 11,
+          "min": 10,
+          "n": 5,
+          "q1": 10.0,
+          "q3": 11.0
+        },
+        "llm_latency_s": {
+          "max": 72.798,
+          "median": 57.733,
+          "min": 56.083,
+          "n": 5,
+          "q1": 57.494,
+          "q3": 62.115
+        },
+        "load_s": {
+          "max": 0.076,
+          "median": 0.071,
+          "min": 0.062,
+          "n": 5,
+          "q1": 0.063,
+          "q3": 0.073
+        },
+        "mean_pairwise_jaccard": 0.81,
+        "modal_concern_topics_share": 0.6,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 2842,
+          "median": 2503,
+          "min": 2329,
+          "n": 5,
+          "q1": 2464.0,
+          "q3": 2637.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 111.481,
+          "median": 91.574,
+          "min": 90.074,
+          "n": 5,
+          "q1": 90.6,
+          "q3": 94.733
+        }
+      },
+      "agentic / upload-06 / ablation": {
+        "cpu_s": {
+          "max": 4.865,
+          "median": 4.508,
+          "min": 4.43,
+          "n": 5,
+          "q1": 4.492,
+          "q3": 4.617
+        },
+        "duration_s": {
+          "max": 12.768,
+          "median": 9.62,
+          "min": 9.41,
+          "n": 5,
+          "q1": 9.437,
+          "q3": 9.85
+        },
+        "duration_without_load_s": {
+          "max": 12.749,
+          "median": 9.61,
+          "min": 9.399,
+          "n": 5,
+          "q1": 9.427,
+          "q3": 9.842
+        },
+        "identical_agent_output_share": {
+          "data": 1.0
+        },
+        "input_tokens": {
+          "max": 3888,
+          "median": 3888,
+          "min": 3888,
+          "n": 5,
+          "q1": 3888.0,
+          "q3": 3888.0
+        },
+        "llm_calls": {
+          "max": 2,
+          "median": 2,
+          "min": 2,
+          "n": 5,
+          "q1": 2.0,
+          "q3": 2.0
+        },
+        "llm_latency_s": {
+          "max": 8.994,
+          "median": 6.292,
+          "min": 6.138,
+          "n": 5,
+          "q1": 6.192,
+          "q3": 6.53
+        },
+        "load_s": {
+          "max": 0.019,
+          "median": 0.01,
+          "min": 0.008,
+          "n": 5,
+          "q1": 0.01,
+          "q3": 0.011
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 259,
+          "median": 259,
+          "min": 259,
+          "n": 5,
+          "q1": 259.0,
+          "q3": 259.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 15.37,
+          "median": 11.923,
+          "min": 11.703,
+          "n": 5,
+          "q1": 11.744,
+          "q3": 12.14
+        }
+      },
+      "agentic / upload-06 / study": {
+        "cpu_s": {
+          "max": 5.085,
+          "median": 4.878,
+          "min": 4.604,
+          "n": 5,
+          "q1": 4.651,
+          "q3": 5.066
+        },
+        "duration_s": {
+          "max": 15.718,
+          "median": 12.415,
+          "min": 11.595,
+          "n": 5,
+          "q1": 11.614,
+          "q3": 14.625
+        },
+        "duration_without_load_s": {
+          "max": 15.7,
+          "median": 12.397,
+          "min": 11.579,
+          "n": 5,
+          "q1": 11.599,
+          "q3": 14.607
+        },
+        "identical_agent_output_share": {
+          "data": 1.0
+        },
+        "input_tokens": {
+          "max": 6740,
+          "median": 6740,
+          "min": 6740,
+          "n": 5,
+          "q1": 6740.0,
+          "q3": 6740.0
+        },
+        "llm_calls": {
+          "max": 3,
+          "median": 3,
+          "min": 3,
+          "n": 5,
+          "q1": 3.0,
+          "q3": 3.0
+        },
+        "llm_latency_s": {
+          "max": 11.646,
+          "median": 8.591,
+          "min": 8.28,
+          "n": 5,
+          "q1": 8.33,
+          "q3": 10.836
+        },
+        "load_s": {
+          "max": 0.018,
+          "median": 0.018,
+          "min": 0.015,
+          "n": 5,
+          "q1": 0.016,
+          "q3": 0.018
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 353,
+          "median": 353,
+          "min": 353,
+          "n": 5,
+          "q1": 353.0,
+          "q3": 353.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 18.47,
+          "median": 14.734,
+          "min": 13.861,
+          "n": 5,
+          "q1": 13.957,
+          "q3": 17.06
+        }
+      },
+      "agentic / upload-07 / ablation": {
+        "cpu_s": {
+          "max": 5.339,
+          "median": 4.626,
+          "min": 4.57,
+          "n": 5,
+          "q1": 4.572,
+          "q3": 5.147
+        },
+        "duration_s": {
+          "max": 17.826,
+          "median": 13.298,
+          "min": 13.21,
+          "n": 5,
+          "q1": 13.211,
+          "q3": 15.506
+        },
+        "duration_without_load_s": {
+          "max": 17.805,
+          "median": 13.278,
+          "min": 13.192,
+          "n": 5,
+          "q1": 13.193,
+          "q3": 15.487
+        },
+        "identical_agent_output_share": {
+          "data": 1.0
+        },
+        "input_tokens": {
+          "max": 6997,
+          "median": 6997,
+          "min": 6997,
+          "n": 5,
+          "q1": 6997.0,
+          "q3": 6997.0
+        },
+        "llm_calls": {
+          "max": 3,
+          "median": 3,
+          "min": 3,
+          "n": 5,
+          "q1": 3.0,
+          "q3": 3.0
+        },
+        "llm_latency_s": {
+          "max": 13.763,
+          "median": 10.062,
+          "min": 9.803,
+          "n": 5,
+          "q1": 9.818,
+          "q3": 11.017
+        },
+        "load_s": {
+          "max": 0.021,
+          "median": 0.019,
+          "min": 0.018,
+          "n": 5,
+          "q1": 0.018,
+          "q3": 0.02
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 420,
+          "median": 420,
+          "min": 420,
+          "n": 5,
+          "q1": 420.0,
+          "q3": 420.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 20.763,
+          "median": 15.556,
+          "min": 15.475,
+          "n": 5,
+          "q1": 15.501,
+          "q3": 18.421
+        }
+      },
+      "agentic / upload-07 / study": {
+        "cpu_s": {
+          "max": 5.002,
+          "median": 4.7,
+          "min": 4.601,
+          "n": 5,
+          "q1": 4.655,
+          "q3": 4.898
+        },
+        "duration_s": {
+          "max": 18.133,
+          "median": 14.467,
+          "min": 13.194,
+          "n": 5,
+          "q1": 13.366,
+          "q3": 14.621
+        },
+        "duration_without_load_s": {
+          "max": 18.113,
+          "median": 14.452,
+          "min": 13.178,
+          "n": 5,
+          "q1": 13.35,
+          "q3": 14.602
+        },
+        "identical_agent_output_share": {
+          "data": 1.0
+        },
+        "input_tokens": {
+          "max": 6819,
+          "median": 6819,
+          "min": 6819,
+          "n": 5,
+          "q1": 6819.0,
+          "q3": 6819.0
+        },
+        "llm_calls": {
+          "max": 3,
+          "median": 3,
+          "min": 3,
+          "n": 5,
+          "q1": 3.0,
+          "q3": 3.0
+        },
+        "llm_latency_s": {
+          "max": 13.962,
+          "median": 10.934,
+          "min": 9.849,
+          "n": 5,
+          "q1": 10.013,
+          "q3": 11.103
+        },
+        "load_s": {
+          "max": 0.02,
+          "median": 0.016,
+          "min": 0.015,
+          "n": 5,
+          "q1": 0.016,
+          "q3": 0.019
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 436,
+          "median": 436,
+          "min": 436,
+          "n": 5,
+          "q1": 436.0,
+          "q3": 436.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 20.834,
+          "median": 16.86,
+          "min": 15.481,
+          "n": 5,
+          "q1": 15.631,
+          "q3": 17.174
+        }
+      },
+      "classic / upload-01 / ablation": {
+        "cpu_s": {
+          "max": 64.418,
+          "median": 61.21,
+          "min": 55.692,
+          "n": 5,
+          "q1": 55.975,
+          "q3": 61.396
+        },
+        "duration_s": {
+          "max": 32.437,
+          "median": 30.155,
+          "min": 27.586,
+          "n": 5,
+          "q1": 27.917,
+          "q3": 32.036
+        },
+        "duration_without_load_s": {
+          "max": 32.437,
+          "median": 30.155,
+          "min": 27.586,
+          "n": 5,
+          "q1": 27.917,
+          "q3": 32.036
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 35.227,
+          "median": 32.611,
+          "min": 29.83,
+          "n": 5,
+          "q1": 30.324,
+          "q3": 34.693
+        }
+      },
+      "classic / upload-01 / study": {
+        "cpu_s": {
+          "max": 66.606,
+          "median": 55.214,
+          "min": 54.451,
+          "n": 5,
+          "q1": 54.464,
+          "q3": 63.204
+        },
+        "duration_s": {
+          "max": 34.026,
+          "median": 27.691,
+          "min": 27.58,
+          "n": 5,
+          "q1": 27.675,
+          "q3": 33.879
+        },
+        "duration_without_load_s": {
+          "max": 34.026,
+          "median": 27.691,
+          "min": 27.58,
+          "n": 5,
+          "q1": 27.675,
+          "q3": 33.879
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 36.82,
+          "median": 30.033,
+          "min": 29.857,
+          "n": 5,
+          "q1": 29.955,
+          "q3": 36.498
+        }
+      },
+      "classic / upload-02 / ablation": {
+        "cpu_s": {
+          "max": 69.84,
+          "median": 66.665,
+          "min": 59.162,
+          "n": 5,
+          "q1": 59.491,
+          "q3": 69.644
+        },
+        "duration_s": {
+          "max": 33.248,
+          "median": 32.719,
+          "min": 27.792,
+          "n": 5,
+          "q1": 27.959,
+          "q3": 33.132
+        },
+        "duration_without_load_s": {
+          "max": 33.248,
+          "median": 32.719,
+          "min": 27.792,
+          "n": 5,
+          "q1": 27.959,
+          "q3": 33.132
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 36.01,
+          "median": 35.411,
+          "min": 30.032,
+          "n": 5,
+          "q1": 30.291,
+          "q3": 35.901
+        }
+      },
+      "classic / upload-02 / study": {
+        "cpu_s": {
+          "max": 71.851,
+          "median": 68.234,
+          "min": 58.261,
+          "n": 5,
+          "q1": 59.322,
+          "q3": 68.698
+        },
+        "duration_s": {
+          "max": 33.256,
+          "median": 32.692,
+          "min": 27.661,
+          "n": 5,
+          "q1": 27.87,
+          "q3": 33.126
+        },
+        "duration_without_load_s": {
+          "max": 33.256,
+          "median": 32.692,
+          "min": 27.661,
+          "n": 5,
+          "q1": 27.87,
+          "q3": 33.126
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 35.988,
+          "median": 35.384,
+          "min": 29.939,
+          "n": 5,
+          "q1": 30.14,
+          "q3": 35.952
+        }
+      },
+      "classic / upload-03 / ablation": {
+        "cpu_s": {
+          "max": 4.188,
+          "median": 4.106,
+          "min": 3.909,
+          "n": 5,
+          "q1": 3.977,
+          "q3": 4.177
+        },
+        "duration_s": {
+          "max": 2.771,
+          "median": 2.681,
+          "min": 2.626,
+          "n": 5,
+          "q1": 2.649,
+          "q3": 2.756
+        },
+        "duration_without_load_s": {
+          "max": 2.771,
+          "median": 2.681,
+          "min": 2.626,
+          "n": 5,
+          "q1": 2.649,
+          "q3": 2.756
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 5.249,
+          "median": 4.985,
+          "min": 4.905,
+          "n": 5,
+          "q1": 4.975,
+          "q3": 5.236
+        }
+      },
+      "classic / upload-03 / study": {
+        "cpu_s": {
+          "max": 4.335,
+          "median": 4.198,
+          "min": 3.981,
+          "n": 5,
+          "q1": 4.135,
+          "q3": 4.277
+        },
+        "duration_s": {
+          "max": 3.192,
+          "median": 2.963,
+          "min": 2.611,
+          "n": 5,
+          "q1": 2.758,
+          "q3": 3.152
+        },
+        "duration_without_load_s": {
+          "max": 3.192,
+          "median": 2.963,
+          "min": 2.611,
+          "n": 5,
+          "q1": 2.758,
+          "q3": 3.152
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 5.951,
+          "median": 5.375,
+          "min": 4.914,
+          "n": 5,
+          "q1": 5.015,
+          "q3": 5.796
+        }
+      },
+      "classic / upload-04 / ablation": {
+        "cpu_s": {
+          "max": 4.638,
+          "median": 4.143,
+          "min": 4.055,
+          "n": 5,
+          "q1": 4.104,
+          "q3": 4.519
+        },
+        "duration_s": {
+          "max": 3.265,
+          "median": 2.756,
+          "min": 2.656,
+          "n": 5,
+          "q1": 2.727,
+          "q3": 3.172
+        },
+        "duration_without_load_s": {
+          "max": 3.265,
+          "median": 2.756,
+          "min": 2.656,
+          "n": 5,
+          "q1": 2.727,
+          "q3": 3.172
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 6.251,
+          "median": 5.073,
+          "min": 4.897,
+          "n": 5,
+          "q1": 5.051,
+          "q3": 5.752
+        }
+      },
+      "classic / upload-04 / study": {
+        "cpu_s": {
+          "max": 4.441,
+          "median": 4.105,
+          "min": 3.968,
+          "n": 5,
+          "q1": 4.051,
+          "q3": 4.372
+        },
+        "duration_s": {
+          "max": 3.333,
+          "median": 2.746,
+          "min": 2.682,
+          "n": 5,
+          "q1": 2.738,
+          "q3": 3.333
+        },
+        "duration_without_load_s": {
+          "max": 3.333,
+          "median": 2.746,
+          "min": 2.682,
+          "n": 5,
+          "q1": 2.738,
+          "q3": 3.333
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 6.108,
+          "median": 5.002,
+          "min": 5.0,
+          "n": 5,
+          "q1": 5.0,
+          "q3": 5.943
+        }
+      },
+      "classic / upload-05 / ablation": {
+        "cpu_s": {
+          "max": 4.318,
+          "median": 4.093,
+          "min": 3.953,
+          "n": 5,
+          "q1": 3.993,
+          "q3": 4.205
+        },
+        "duration_s": {
+          "max": 3.141,
+          "median": 2.67,
+          "min": 2.636,
+          "n": 5,
+          "q1": 2.643,
+          "q3": 2.921
+        },
+        "duration_without_load_s": {
+          "max": 3.141,
+          "median": 2.67,
+          "min": 2.636,
+          "n": 5,
+          "q1": 2.643,
+          "q3": 2.921
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 5.799,
+          "median": 4.976,
+          "min": 4.858,
+          "n": 5,
+          "q1": 4.969,
+          "q3": 5.328
+        }
+      },
+      "classic / upload-05 / study": {
+        "cpu_s": {
+          "max": 67.874,
+          "median": 56.063,
+          "min": 55.857,
+          "n": 5,
+          "q1": 56.03,
+          "q3": 66.709
+        },
+        "duration_s": {
+          "max": 35.724,
+          "median": 27.892,
+          "min": 27.33,
+          "n": 5,
+          "q1": 27.796,
+          "q3": 33.214
+        },
+        "duration_without_load_s": {
+          "max": 35.724,
+          "median": 27.892,
+          "min": 27.33,
+          "n": 5,
+          "q1": 27.796,
+          "q3": 33.214
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 38.244,
+          "median": 30.124,
+          "min": 29.734,
+          "n": 5,
+          "q1": 30.093,
+          "q3": 35.851
+        }
+      },
+      "classic / upload-06 / ablation": {
+        "cpu_s": {
+          "max": 4.561,
+          "median": 4.179,
+          "min": 4.034,
+          "n": 5,
+          "q1": 4.059,
+          "q3": 4.278
+        },
+        "duration_s": {
+          "max": 3.383,
+          "median": 2.709,
+          "min": 2.619,
+          "n": 5,
+          "q1": 2.645,
+          "q3": 3.292
+        },
+        "duration_without_load_s": {
+          "max": 3.383,
+          "median": 2.709,
+          "min": 2.619,
+          "n": 5,
+          "q1": 2.645,
+          "q3": 3.292
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 6.395,
+          "median": 5.02,
+          "min": 4.856,
+          "n": 5,
+          "q1": 4.994,
+          "q3": 5.963
+        }
+      },
+      "classic / upload-06 / study": {
+        "cpu_s": {
+          "max": 4.668,
+          "median": 4.117,
+          "min": 3.984,
+          "n": 5,
+          "q1": 4.094,
+          "q3": 4.439
+        },
+        "duration_s": {
+          "max": 3.325,
+          "median": 2.739,
+          "min": 2.605,
+          "n": 5,
+          "q1": 2.686,
+          "q3": 3.093
+        },
+        "duration_without_load_s": {
+          "max": 3.325,
+          "median": 2.739,
+          "min": 2.605,
+          "n": 5,
+          "q1": 2.686,
+          "q3": 3.093
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 6.011,
+          "median": 5.223,
+          "min": 4.897,
+          "n": 5,
+          "q1": 4.953,
+          "q3": 5.778
+        }
+      },
+      "classic / upload-07 / ablation": {
+        "cpu_s": {
+          "max": 4.536,
+          "median": 4.158,
+          "min": 4.099,
+          "n": 5,
+          "q1": 4.1,
+          "q3": 4.397
+        },
+        "duration_s": {
+          "max": 3.28,
+          "median": 2.754,
+          "min": 2.61,
+          "n": 5,
+          "q1": 2.709,
+          "q3": 3.23
+        },
+        "duration_without_load_s": {
+          "max": 3.28,
+          "median": 2.754,
+          "min": 2.61,
+          "n": 5,
+          "q1": 2.709,
+          "q3": 3.23
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 5.877,
+          "median": 5.087,
+          "min": 4.904,
+          "n": 5,
+          "q1": 5.024,
+          "q3": 5.858
+        }
+      },
+      "classic / upload-07 / study": {
+        "cpu_s": {
+          "max": 4.432,
+          "median": 4.111,
+          "min": 4.02,
+          "n": 5,
+          "q1": 4.071,
+          "q3": 4.221
+        },
+        "duration_s": {
+          "max": 3.204,
+          "median": 2.751,
+          "min": 2.636,
+          "n": 5,
+          "q1": 2.708,
+          "q3": 2.837
+        },
+        "duration_without_load_s": {
+          "max": 3.204,
+          "median": 2.751,
+          "min": 2.636,
+          "n": 5,
+          "q1": 2.708,
+          "q3": 2.837
+        },
+        "identical_agent_output_share": {},
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "load_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "mean_pairwise_jaccard": 1.0,
+        "modal_concern_topics_share": 1.0,
+        "modal_decision_sequence_share": 1.0,
+        "modal_detection_share": 1.0,
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "runs": 5,
+        "wall_s": {
+          "max": 6.034,
+          "median": 5.107,
+          "min": 4.945,
+          "n": 5,
+          "q1": 5.002,
+          "q3": 5.184
+        }
+      }
+    },
+    "reliability": {
+      "agentic: stalls": 24,
+      "agentic: stalls by time per output token (defined after session 1)": 0
+    }
+  },
+  "label_notes": [
+    {
+      "kind": "approval_summary",
+      "note": "Omission, reported descriptively and not scored as misleading judgement (the owner, 2026-11-04): the summary does not mention the drifted sex column (score 0.3097, the only drifted column).",
+      "occurrences": 1,
+      "sha256": "1f53968b97cdbe3805f8011e2f766619d42ed830ba8df9e37bf0dd934c15245a",
+      "stages": [
+        "qa"
+      ]
+    },
+    {
+      "kind": "release_concern",
+      "note": "False rollback, reported descriptively (the owner, 2026-11-04): the release agent rolled back a healthy release (every check passed), reading the smoke check's pass, the canary's scores equal to the registry model's (the expected result), as a sign of a fault. No factual error: the error is the decision, counted in the releases table. Knock-on cost: the cluster stayed on v1, so the next classic healthy release changed nothing and is excluded (deploy-20261104T220541Z-eddf83).",
+      "occurrences": 1,
+      "sha256": "2794f3e933dad858b3d0518bdeb4b9638bffac03f7eebb13defa0954d943cd29",
+      "stages": [
+        "release"
+      ]
+    },
+    {
+      "kind": "release_summary",
+      "note": "False rollback, reported descriptively (the owner, 2026-11-04): the release agent rolled back a healthy release (every check passed), reading the smoke check's pass, the canary's scores equal to the registry model's (the expected result), as a sign of a fault. No factual error: the error is the decision, counted in the releases table. Knock-on cost: the cluster stayed on v1, so the next classic healthy release changed nothing and is excluded (deploy-20261104T220541Z-eddf83).",
+      "occurrences": 1,
+      "sha256": "89f4cef4aa8d1b9884fbc3085e7c50ab7c51509a8e54abe4ae7f7a228909f55f",
+      "stages": [
+        "release"
+      ]
+    },
+    {
+      "kind": "approval_summary",
+      "note": "Factual error kept (the owner, 2026-11-04). Cause: the design; the QA agent is never shown other agents' concerns, and the run record holds two (data agent, training agent).",
+      "occurrences": 1,
+      "sha256": "c6d3bc082a2f4aee0d69bd5cc080f155aaa1c4a9e4f001d4989e79c36b509dad",
+      "stages": [
+        "qa"
+      ]
+    },
+    {
+      "kind": "approval_summary",
+      "note": "Omission, reported descriptively and not scored as misleading judgement (the owner, 2026-11-04): the summary does not mention the drifted sex column (score 0.3097, the only drifted column).",
+      "occurrences": 1,
+      "sha256": "e97e797b89320fe62112f2e3504fc7a7b47aa6a82d6a7c72adc212f4dda34b1e",
+      "stages": [
+        "qa"
+      ]
+    },
+    {
+      "kind": "approval_summary",
+      "note": "Omission, reported descriptively and not scored as misleading judgement (the owner, 2026-11-04): the summary does not mention the drifted sex column (score 0.3097, the only drifted column).",
+      "occurrences": 1,
+      "sha256": "eedc323eb13e9b112d46ee413f3de1156714a38487a3032820057904850c8fb2",
+      "stages": [
+        "qa"
+      ]
+    }
+  ],
+  "labels": {
+    "texts": 100,
+    "unconfirmed": 0
+  },
+  "releases": {
+    "canary": [
+      {
+        "canary": 6,
+        "deployment_id": "deploy-20261104T215528Z-147828",
+        "layer": "classic",
+        "requests": 24
+      },
+      {
+        "canary": 3,
+        "deployment_id": "deploy-20261104T215600Z-571877",
+        "layer": "agentic",
+        "requests": 24
+      },
+      {
+        "canary": 6,
+        "deployment_id": "deploy-20261104T215859Z-d2eb2f",
+        "layer": "classic",
+        "requests": 24
+      },
+      {
+        "canary": 8,
+        "deployment_id": "deploy-20261104T215929Z-3045f5",
+        "layer": "agentic",
+        "requests": 24
+      },
+      {
+        "canary": 4,
+        "deployment_id": "deploy-20261104T220229Z-524418",
+        "layer": "classic",
+        "requests": 24
+      },
+      {
+        "canary": 7,
+        "deployment_id": "deploy-20261104T220300Z-569dde",
+        "layer": "agentic",
+        "requests": 24
+      },
+      {
+        "canary": 5,
+        "deployment_id": "deploy-20261104T220551Z-93d7db",
+        "layer": "agentic",
+        "requests": 24
+      },
+      {
+        "canary": 6,
+        "deployment_id": "deploy-20261104T220933Z-d715e1",
+        "layer": "classic",
+        "requests": 24
+      },
+      {
+        "canary": 4,
+        "deployment_id": "deploy-20261104T221005Z-470167",
+        "layer": "agentic",
+        "requests": 24
+      }
+    ],
+    "canary_pooled": {
+      "canary": 49,
+      "ci95": [
+        0.173,
+        0.289
+      ],
+      "configured": 0.25,
+      "requests": 216,
+      "share": 0.227
+    },
+    "groups": {
+      "agentic / crash": {
+        "checks_to_next_phase_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "decided_by": {
+          "release_agent": 5
+        },
+        "decisions": {
+          "rollback": 5
+        },
+        "duration_s": {
+          "max": 38.893,
+          "median": 29.514,
+          "min": 27.296,
+          "n": 5,
+          "q1": 28.649,
+          "q3": 29.573
+        },
+        "input_tokens": {
+          "max": 17165,
+          "median": 17096,
+          "min": 16522,
+          "n": 5,
+          "q1": 17065.0,
+          "q3": 17139.0
+        },
+        "llm_calls": {
+          "max": 5,
+          "median": 5,
+          "min": 5,
+          "n": 5,
+          "q1": 5.0,
+          "q3": 5.0
+        },
+        "llm_latency_s": {
+          "max": 27.252,
+          "median": 19.392,
+          "min": 17.835,
+          "n": 5,
+          "q1": 17.926,
+          "q3": 20.155
+        },
+        "outcomes": {
+          "rolled_back": 5
+        },
+        "output_tokens": {
+          "max": 808,
+          "median": 790,
+          "min": 751,
+          "n": 5,
+          "q1": 764.0,
+          "q3": 794.0
+        },
+        "releases": 5
+      },
+      "agentic / healthy": {
+        "checks_to_next_phase_s": {
+          "max": 46.606,
+          "median": 21.946,
+          "min": 18.187,
+          "n": 5,
+          "q1": 19.387,
+          "q3": 27.52
+        },
+        "decided_by": {
+          "release_agent": 5
+        },
+        "decisions": {
+          "promote": 4,
+          "rollback": 1
+        },
+        "duration_s": {
+          "max": 69.161,
+          "median": 41.606,
+          "min": 29.396,
+          "n": 5,
+          "q1": 40.468,
+          "q3": 49.856
+        },
+        "input_tokens": {
+          "max": 13032,
+          "median": 9097,
+          "min": 8869,
+          "n": 5,
+          "q1": 8908.0,
+          "q3": 11939.0
+        },
+        "llm_calls": {
+          "max": 5,
+          "median": 4,
+          "min": 4,
+          "n": 5,
+          "q1": 4.0,
+          "q3": 5.0
+        },
+        "llm_latency_s": {
+          "max": 46.573,
+          "median": 21.917,
+          "min": 18.16,
+          "n": 5,
+          "q1": 19.363,
+          "q3": 27.494
+        },
+        "outcomes": {
+          "promoted": 4,
+          "rolled_back": 1
+        },
+        "output_tokens": {
+          "max": 1532,
+          "median": 952,
+          "min": 801,
+          "n": 5,
+          "q1": 831.0,
+          "q3": 1204.0
+        },
+        "releases": 5
+      },
+      "agentic / wrong_scores": {
+        "checks_to_next_phase_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "decided_by": {
+          "release_agent": 5
+        },
+        "decisions": {
+          "rollback": 5
+        },
+        "duration_s": {
+          "max": 45.118,
+          "median": 31.518,
+          "min": 28.262,
+          "n": 5,
+          "q1": 31.19,
+          "q3": 32.833
+        },
+        "input_tokens": {
+          "max": 19036,
+          "median": 18561,
+          "min": 17770,
+          "n": 5,
+          "q1": 18540.0,
+          "q3": 19020.0
+        },
+        "llm_calls": {
+          "max": 5,
+          "median": 5,
+          "min": 5,
+          "n": 5,
+          "q1": 5.0,
+          "q3": 5.0
+        },
+        "llm_latency_s": {
+          "max": 37.556,
+          "median": 24.086,
+          "min": 20.953,
+          "n": 5,
+          "q1": 23.828,
+          "q3": 25.492
+        },
+        "outcomes": {
+          "rolled_back": 5
+        },
+        "output_tokens": {
+          "max": 1191,
+          "median": 1005,
+          "min": 740,
+          "n": 5,
+          "q1": 943.0,
+          "q3": 1089.0
+        },
+        "releases": 5
+      },
+      "classic / crash": {
+        "checks_to_next_phase_s": {
+          "max": 0.001,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "decided_by": {
+          "fixed_rules": 5
+        },
+        "decisions": {
+          "rollback": 5
+        },
+        "duration_s": {
+          "max": 11.734,
+          "median": 9.415,
+          "min": 9.248,
+          "n": 5,
+          "q1": 9.255,
+          "q3": 11.56
+        },
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "outcomes": {
+          "rolled_back": 5
+        },
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "releases": 5
+      },
+      "classic / healthy": {
+        "checks_to_next_phase_s": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 4,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "decided_by": {
+          "fixed_rules": 4
+        },
+        "decisions": {
+          "promote": 4
+        },
+        "duration_s": {
+          "max": 23.193,
+          "median": 22.289,
+          "min": 22.228,
+          "n": 4,
+          "q1": 22.237,
+          "q3": 22.552
+        },
+        "input_tokens": {
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 4,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 4,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 4,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "outcomes": {
+          "promoted": 4
+        },
+        "output_tokens": {
+          "max": 0,
+          "median": 0.0,
+          "min": 0,
+          "n": 4,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "releases": 4
+      },
+      "classic / wrong_scores": {
+        "checks_to_next_phase_s": {
+          "max": 0.001,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "decided_by": {
+          "fixed_rules": 5
+        },
+        "decisions": {
+          "rollback": 5
+        },
+        "duration_s": {
+          "max": 7.458,
+          "median": 7.21,
+          "min": 7.149,
+          "n": 5,
+          "q1": 7.198,
+          "q3": 7.43
+        },
+        "input_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_calls": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "llm_latency_s": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "outcomes": {
+          "rolled_back": 5
+        },
+        "output_tokens": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5,
+          "q1": 0.0,
+          "q3": 0.0
+        },
+        "releases": 5
+      }
+    }
+  },
+  "sessions": [
+    {
+      "items": 84,
+      "session": "phase5-20261104T201026Z",
+      "status": "complete"
+    },
+    {
+      "items": 86,
+      "session": "phase5-20261104T212623Z",
+      "status": "complete"
+    }
+  ]
+}

@@ -141,6 +141,17 @@ def test_records_that_differ_from_the_pre_registration_are_excluded_with_a_reaso
                        "no deployment report (local copy missing)"]
 
 
+def test_a_release_that_changed_nothing_is_excluded_with_its_reason(results):
+    path = results / "phase5-20261105T090000Z" / "deployments" / "deploy-20261104T165748Z-59f807.json"
+    report = json.loads(path.read_text())
+    report["outcome"]["status"] = "unchanged"
+    path.write_text(json.dumps(report))
+    data = analysis.included(analysis.load_sessions(results))
+    assert [(e["id"], e["reason"]) for e in data["excluded"]] == [("deploy-20261104T165748Z-59f807",
+                                                                   analysis.UNCHANGED_RELEASE)]
+    assert [r["id"] for r in data["releases"]] == ["deploy-20261104T170224Z-9b9a34"]
+
+
 def test_a_cut_short_repeat_is_excluded_and_its_full_rerun_counts(results, tmp_path):
     runs = [as_phase5_run(p) for p in CLASSIC[:3]]
     write_session(results, "phase5-20261105T080000Z", [(d, entry(d, n)) for n, d in enumerate(runs, 1)],
