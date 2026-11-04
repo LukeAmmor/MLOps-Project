@@ -292,7 +292,7 @@ Release design choices:
 
 ## CI/CD (GitHub Actions)
 
-Three workflows (`.github/workflows/`) run on one self-hosted runner in WSL, `mlops-wsl`, registered by
+Four workflows (`.github/workflows/`) run on one self-hosted runner in WSL, `mlops-wsl`, registered by
 the owner (runner v2.338.2; it updates itself, because GitHub stops sending jobs to outdated runners).
 It runs one job at a time, so jobs queue instead of sharing the stack. Keep it running in its own
 terminal: `cd ~/actions-runner && ./run.sh`.
@@ -302,6 +302,7 @@ terminal: `cd ~/actions-runner && ./run.sh`.
 | Tests | every push to `main`, or by hand | `tests/run_unit_tests.sh`, then `tests/run_access_tests.sh` (every identity, live stack and cluster) | red on any failure |
 | Pipeline | by hand: upload id, pipeline (`classic` or `agentic`), gate (`study` or `ablation`) | `pipeline_classic.run` or `pipeline_agentic.run` on that commit | green awaiting approval; red stopped by a decision or failed |
 | Release | by hand: `deploy` (a run id or production, optional fault) or `rollback` (a reason) | `pipeline_classic.release`; the canary is decided by the run's own pipeline (fixed rule or release agent) | green promoted, unchanged or manual rollback; red rolled back by the checks, refused or failed |
+| Experiment | by hand: pipeline repeats, release repeats, dry run (on by default) | one Phase 5 session: `experiments/phase5_batch.py` on the pre-registered commit (tag `phase5-preregistration`), the same orchestrators one item at a time with no message per item, then one Discord summary ([protocol](experiments/phase5_protocol.md)) | green every planned item ran; red the session could not start or stopped early |
 
 To start one: GitHub, Actions, pick the workflow, Run workflow.
 
@@ -334,7 +335,7 @@ To start one: GitHub, Actions, pick the workflow, Run workflow.
   access, pin `actions/checkout` by commit without keeping its credentials, and pass inputs through
   environment variables, never into script text (`tests/test_workflows.py`). The repository must stay
   private, with no other writers.
-- **Time limits**: every job has `timeout-minutes` (Tests 20, Pipeline 60, Release 30), and so does
+- **Time limits**: every job has `timeout-minutes` (Tests 20, Pipeline 60, Release 30, Experiment 180), and so does
   every step outside the orchestrators. The orchestrators bound their own waits (a stage: 30 min in the
   pipeline, 15 min in release; HTTP 10 to 30 s; kubectl 60 s; pod readiness 120 s) and report a stuck
   stage themselves; the job limit sits above those, and when it fires the job is cancelled and Notify
