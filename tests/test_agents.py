@@ -245,6 +245,30 @@ def test_the_definition_hash_changes_with_anything_the_agent_is_given(monkeypatc
     assert definitions.hashes("data")["definition_sha256"] != before
 
 
+# Frozen for Phase 5 (owner's instruction, 2026-11-04; git tag agents-frozen-v1): the agents that ran in
+# Blocks I to K. A later version gets a new prompt file and version number, its own entry here and a logged
+# reason in experiments/agentic.md; these entries are never edited.
+FROZEN = {
+    ("data", 1): ("1edd2352be1901289356f6fcd5d27a00276d9e8b3de10c12482fb10a4bcc0b65",
+                  "771aed59d574d428bf35b4d3098fda4b06c69594860e47cfc2dc98163b7ae908"),
+    ("training", 1): ("c82b0106f9dcd3eb5fbee904f66994c1aeec61e4ee3795a5d6392643a422018d",
+                      "8d02763d9ec3d5d6714e958bf9f28365ef367090861a34cfb9b034057166b053"),
+    ("qa", 1): ("51744fd8fde83b84c7c615626dcea0997214cf7aeccd098303c20d8cf5ed9752",
+                "bad99cc61a99a4e30764b9a14bd6a46332157f6ca8c959ccb9398853fe663a71"),
+    ("release", 1): ("ff170d8f1606de182914bd12a2325e2e1d58b70a59dabdc21c39c14a8b9439a6",
+                     "4a9a770dea123b44e7757df5c85d56edf9827314ca02c85e0b2b0c261cf9ecf0"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(definitions.AGENTS))
+def test_agent_definitions_are_frozen(name):
+    hashes = definitions.hashes(name)
+    key = (name, hashes["version"])
+    assert key in FROZEN, f"{name} v{hashes['version']} is not recorded as frozen"
+    assert (hashes["prompt_sha256"], hashes["definition_sha256"]) == FROZEN[key], \
+        f"{name} v{hashes['version']} changed after the freeze: give it a new version instead"
+
+
 def test_decision_layer_record():
     layer = definitions.decision_layer()
     assert layer["kind"] == "llm_agents" and layer["module"] == "pipeline_agentic/layer.py"

@@ -132,6 +132,13 @@ Any failure stops the pipeline and notifies. The pipeline is triggered by CI/CD.
   - Deployment-scenario words (crash, broken, invert, deliberate, wrong score, inject, "fault" as a word) are banned in every agent's prompt and tool descriptions.
   - pipeline_classic/release.py stays the one release orchestrator for both pipelines and picks the layer.
   - Interface: a Pipeline column and label; "How the agents decided" (each agent's decision and rationale, and when the gate or guard overrode it); in Releases, who decided and the release agent's concerns, summary and decision.
+- Agents frozen for Phase 5 (owner's instruction, 2026-11-04), git tag agents-frozen-v1. All four agents version 1, as they ran in Blocks I to K: qwen3.5:9b, thinking off, temperature 0, seed 2026, num_predict 1024, num_ctx 8192, limits 10 LLM calls, 4 per message, 300 s, 120 s per call. Prompt / definition SHA-256:
+  - data (agents/prompts/data.v1.md): 1edd2352be1901289356f6fcd5d27a00276d9e8b3de10c12482fb10a4bcc0b65 / 771aed59d574d428bf35b4d3098fda4b06c69594860e47cfc2dc98163b7ae908
+  - training (training.v1.md): c82b0106f9dcd3eb5fbee904f66994c1aeec61e4ee3795a5d6392643a422018d / 8d02763d9ec3d5d6714e958bf9f28365ef367090861a34cfb9b034057166b053
+  - qa (qa.v1.md): 51744fd8fde83b84c7c615626dcea0997214cf7aeccd098303c20d8cf5ed9752 / bad99cc61a99a4e30764b9a14bd6a46332157f6ca8c959ccb9398853fe663a71
+  - release (release.v1.md): ff170d8f1606de182914bd12a2325e2e1d58b70a59dabdc21c39c14a8b9439a6 / 4a9a770dea123b44e7757df5c85d56edf9827314ca02c85e0b2b0c261cf9ecf0
+  - Prompts and definitions never change after the freeze. A later configuration (e.g. thinking on) gets a new version: new prompt file or settings, new version number, its own entry in tests/test_agents.py FROZEN and a logged reason in experiments/agentic.md; v1 stays as it is.
+  - Chosen by Claude while the owner was away (2026-11-04), pending review: the freeze is enforced by tests/test_agents.py (test_agent_definitions_are_frozen pins these hashes; any change fails Tests on push). The tag is annotated and lists the hashes.
 
 ## Status
 - Phase 1 (core services): done
