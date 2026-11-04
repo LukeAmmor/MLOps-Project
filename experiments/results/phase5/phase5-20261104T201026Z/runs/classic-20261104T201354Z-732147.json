@@ -1,0 +1,319 @@
+{
+  "artifacts": [],
+  "candidate": null,
+  "code": {
+    "git_commit": "4f9746938493fb80cace11538e71e53c76370906",
+    "git_dirty": false,
+    "image_id": "sha256:d141d33b59d35c6e943b27796c85656d87d7faa53d574743bcf3c5b91ea0a849"
+  },
+  "concerns": [],
+  "dataset": {
+    "bucket": "raw-data",
+    "id": "upload-07",
+    "key": "incoming/upload-07/credit_default.parquet",
+    "sha256": "dd0059642892eb6574579507a6dfb1baaa23abfe780b5a401de52da72ba29375",
+    "version_id": "165c7c64-bde6-42f2-b8af-ec6f8ffe54a7"
+  },
+  "decision_layer": {
+    "kind": "fixed_rules",
+    "module": "pipeline_classic/rules.py"
+  },
+  "decisions": [
+    {
+      "at": "2026-11-04T20:13:57.158Z",
+      "decided_by": "fixed_rules",
+      "decision": "stop",
+      "details": {
+        "failed_rules": [
+          "max_duplicate_ratio"
+        ],
+        "rule_counts": "1 fail, 4 pass"
+      },
+      "reason": "data gate failed: max_duplicate_ratio (2400 of 26400 rows repeat an earlier row)",
+      "stage": "data"
+    }
+  ],
+  "duration_s": 2.754,
+  "ended_at": "2026-11-04T20:13:57.158Z",
+  "gate": {
+    "path": "configs/ablations/group_distribution_on.yaml",
+    "results": {
+      "data": {
+        "gate_sha256": "6b0d15bb70d906c26066a0cad6193839bd8605d5f901066a466d2a0d217b4334",
+        "passed": false,
+        "rules": [
+          {
+            "detail": "schema matches",
+            "rule": "required_schema",
+            "status": "pass",
+            "threshold": 0,
+            "value": 0
+          },
+          {
+            "detail": "no column above threshold",
+            "rule": "max_missing_ratio",
+            "status": "pass",
+            "threshold": 0.01,
+            "value": 0.0
+          },
+          {
+            "detail": "2400 of 26400 rows repeat an earlier row",
+            "rule": "max_duplicate_ratio",
+            "status": "fail",
+            "threshold": 0.01,
+            "value": 0.0909
+          },
+          {
+            "detail": "positive rate 0.2220 vs reference 0.2212 (difference 0.0008)",
+            "rule": "label_distribution",
+            "status": "pass",
+            "threshold": 0.05,
+            "value": 0.222
+          },
+          {
+            "detail": "sex shares 1: 0.3956, 2: 0.6044 vs reference 1: 0.3963, 2: 0.6037 (largest difference 0.0007)",
+            "rule": "group_distribution",
+            "status": "pass",
+            "threshold": 0.05,
+            "value": 0.0007
+          }
+        ],
+        "stage": "data"
+      },
+      "qa": null
+    },
+    "sha256": "6b0d15bb70d906c26066a0cad6193839bd8605d5f901066a466d2a0d217b4334"
+  },
+  "outcome": {
+    "reason": "data gate failed: max_duplicate_ratio (2400 of 26400 rows repeat an earlier row)",
+    "stage": "data",
+    "status": "stopped"
+  },
+  "pipeline": "classic",
+  "run_id": "classic-20261104T201354Z-732147",
+  "schema_version": 1,
+  "stages": [
+    {
+      "cpu_s": 4.158,
+      "duration_s": 2.754,
+      "ended_at": "2026-11-04T20:13:57.158Z",
+      "error": null,
+      "llm": {
+        "calls": 0,
+        "input_tokens": 0,
+        "latency_s": 0.0,
+        "output_tokens": 0
+      },
+      "outputs": {
+        "profile": {
+          "columns": [
+            "id",
+            "limit_bal",
+            "sex",
+            "education",
+            "marriage",
+            "age",
+            "pay_1",
+            "pay_2",
+            "pay_3",
+            "pay_4",
+            "pay_5",
+            "pay_6",
+            "bill_amt1",
+            "bill_amt2",
+            "bill_amt3",
+            "bill_amt4",
+            "bill_amt5",
+            "bill_amt6",
+            "pay_amt1",
+            "pay_amt2",
+            "pay_amt3",
+            "pay_amt4",
+            "pay_amt5",
+            "pay_amt6",
+            "default_next_month"
+          ],
+          "dtypes": {
+            "age": "int64",
+            "bill_amt1": "int64",
+            "bill_amt2": "int64",
+            "bill_amt3": "int64",
+            "bill_amt4": "int64",
+            "bill_amt5": "int64",
+            "bill_amt6": "int64",
+            "default_next_month": "int64",
+            "education": "int64",
+            "id": "int64",
+            "limit_bal": "int64",
+            "marriage": "int64",
+            "pay_1": "int64",
+            "pay_2": "int64",
+            "pay_3": "int64",
+            "pay_4": "int64",
+            "pay_5": "int64",
+            "pay_6": "int64",
+            "pay_amt1": "int64",
+            "pay_amt2": "int64",
+            "pay_amt3": "int64",
+            "pay_amt4": "int64",
+            "pay_amt5": "int64",
+            "pay_amt6": "int64",
+            "sex": "int64"
+          },
+          "duplicate_ids": 2400,
+          "duplicate_rows": 2400,
+          "missing_cells": {},
+          "numeric": {
+            "age": {
+              "max": 75.0,
+              "mean": 35.4939,
+              "min": 21.0
+            },
+            "bill_amt1": {
+              "max": 964511.0,
+              "mean": 50967.8184,
+              "min": -165580.0
+            },
+            "bill_amt2": {
+              "max": 983931.0,
+              "mean": 48984.4042,
+              "min": -69777.0
+            },
+            "bill_amt3": {
+              "max": 1664089.0,
+              "mean": 46805.2162,
+              "min": -157264.0
+            },
+            "bill_amt4": {
+              "max": 891586.0,
+              "mean": 43017.3669,
+              "min": -81334.0
+            },
+            "bill_amt5": {
+              "max": 927171.0,
+              "mean": 40054.4782,
+              "min": -81334.0
+            },
+            "bill_amt6": {
+              "max": 961664.0,
+              "mean": 38476.8443,
+              "min": -339603.0
+            },
+            "default_next_month": {
+              "max": 1.0,
+              "mean": 0.222,
+              "min": 0.0
+            },
+            "education": {
+              "max": 6.0,
+              "mean": 1.8553,
+              "min": 0.0
+            },
+            "limit_bal": {
+              "max": 1000000.0,
+              "mean": 167158.8515,
+              "min": 10000.0
+            },
+            "marriage": {
+              "max": 3.0,
+              "mean": 1.552,
+              "min": 0.0
+            },
+            "pay_1": {
+              "max": 8.0,
+              "mean": -0.0133,
+              "min": -2.0
+            },
+            "pay_2": {
+              "max": 8.0,
+              "mean": -0.134,
+              "min": -2.0
+            },
+            "pay_3": {
+              "max": 8.0,
+              "mean": -0.1683,
+              "min": -2.0
+            },
+            "pay_4": {
+              "max": 8.0,
+              "mean": -0.2241,
+              "min": -2.0
+            },
+            "pay_5": {
+              "max": 7.0,
+              "mean": -0.2656,
+              "min": -2.0
+            },
+            "pay_6": {
+              "max": 7.0,
+              "mean": -0.2916,
+              "min": -2.0
+            },
+            "pay_amt1": {
+              "max": 873552.0,
+              "mean": 5750.4636,
+              "min": 0.0
+            },
+            "pay_amt2": {
+              "max": 1684259.0,
+              "mean": 5817.9028,
+              "min": 0.0
+            },
+            "pay_amt3": {
+              "max": 896040.0,
+              "mean": 5281.8381,
+              "min": 0.0
+            },
+            "pay_amt4": {
+              "max": 621000.0,
+              "mean": 4791.1832,
+              "min": 0.0
+            },
+            "pay_amt5": {
+              "max": 388071.0,
+              "mean": 4702.749,
+              "min": 0.0
+            },
+            "pay_amt6": {
+              "max": 528666.0,
+              "mean": 5190.8938,
+              "min": 0.0
+            },
+            "sex": {
+              "max": 2.0,
+              "mean": 1.6044,
+              "min": 1.0
+            }
+          },
+          "positive_rate": 0.222,
+          "positive_rate_by_group": {
+            "1": 0.242,
+            "2": 0.209
+          },
+          "rows": 26400,
+          "sensitive_share": {
+            "1": 0.3956,
+            "2": 0.6044
+          }
+        },
+        "upload": {
+          "bucket": "raw-data",
+          "key": "incoming/upload-07/credit_default.parquet",
+          "sha256": "dd0059642892eb6574579507a6dfb1baaa23abfe780b5a401de52da72ba29375",
+          "version_id": "165c7c64-bde6-42f2-b8af-ec6f8ffe54a7"
+        }
+      },
+      "stage": "data",
+      "started_at": "2026-11-04T20:13:54.404Z",
+      "status": "completed",
+      "step": "data",
+      "step_runtime_s": 1.7
+    }
+  ],
+  "started_at": "2026-11-04T20:13:54.404Z",
+  "trigger": {
+    "by": "LukeAmmor",
+    "ci_run": "https://github.com/LukeAmmor/MLOps-Project/actions/runs/41904010015",
+    "via": "ci"
+  }
+}
