@@ -213,6 +213,22 @@ def test_h2_counts_statements_errors_and_misleading_judgements_from_confirmed_la
     assert groups[("release_summary", "release_agent", "crash")]["unlabelled"] == 1
 
 
+def test_notes_on_confirmed_labels_are_listed_not_scored(results):
+    data = analysis.included(analysis.load_sessions(results))
+    summary = analysis.agent_outputs(find(data, "agentic-20261030T213313Z-c922c2")["doc"])["qa"]["approval_summary"]
+    label(results, summary, statements=8, factual_errors=0, misleading=False)
+    labels = analysis.load_labels(results)
+    labels["texts"][analysis.sha256_text(summary)] |= {"kind": "approval_summary", "where": ["r:qa"],
+                                                       "note": "does not mention x"}
+    (results / "labels.json").write_text(json.dumps(labels))
+    r = analysis.report(results)
+    assert r["label_notes"] == [{"sha256": analysis.sha256_text(summary), "kind": "approval_summary",
+                                 "occurrences": 1, "stages": ["qa"], "note": "does not mention x"}]
+    assert "does not mention x" in analysis.markdown(r)
+    assert r["h2"][("approval_summary", "qa_agent", find(data, "agentic-20261030T213313Z-c922c2")["upload"])][
+        "misleading"] == 0
+
+
 def test_h3_measures_time_compute_and_consistency(results):
     data = analysis.included(analysis.load_sessions(results))
     h3 = analysis.h3(data["runs"], data["earlier"], analysis.faulty_properties(), {"texts": {}})
@@ -221,6 +237,23 @@ def test_h3_measures_time_compute_and_consistency(results):
     assert k["llm_calls"]["median"] == 10 and k["input_tokens"]["median"] == 7021 + 4020 + 14560
     assert k["duration_without_load_s"]["median"] < k["duration_s"]["median"]
     assert h3["cells"][("classic", "upload-01", "study")]["llm_calls"]["median"] == 0
+
+
+def test_stalls_are_counted_by_latency_and_by_time_per_output_token(results):
+    """The pre-registered count also takes a long answer for a stall; the one defined after session 1 does not."""
+    data = analysis.included(analysis.load_sessions(results))
+    agentic = [i for i in data["runs"] if i["pipeline"] == "agentic"]
+    normal = {"latency_s": 2.0, "load_s": 0.005, "output_tokens": 50, "error": None}
+    for item in agentic:
+        for agent in analysis.agent_outputs(item["doc"]).values():
+            agent["llm_calls"] = [dict(normal) for _ in range(4)]
+    analysis.agent_outputs(agentic[0]["doc"])["qa"]["llm_calls"] += [
+        normal | {"latency_s": 20.0, "output_tokens": 800},  # a long answer at the usual speed
+        normal | {"latency_s": 20.0},  # a stall
+        normal | {"latency_s": 30.0, "load_s": 25.0}]  # a model load: neither
+    reliability = analysis.h3(agentic, [], analysis.faulty_properties(), {"texts": {}})["reliability"]
+    assert reliability["agentic: stalls"] == 2
+    assert reliability[f"agentic: {analysis.TOKEN_STALLS}"] == 1
 
 
 def test_the_canary_share_is_reported_per_healthy_release_and_pooled(results):
@@ -259,6 +292,8 @@ def test_report_writes_markdown_and_json(results, tmp_path):
         assert heading in text
     assert "Pooled: 11 of 24" in text
     assert "0/1, 1 waiting for labels" in text  # the biased sample's concerns are not labelled here
+    assert "### Notes on confirmed labels (descriptive, not scored)\n\n- none" in text
+    assert f"- agentic: {analysis.TOKEN_STALLS}: " in text  # reported even when zero
     assert json.loads((out / "report.json").read_text())["counts"]["runs"] == 17
 
 

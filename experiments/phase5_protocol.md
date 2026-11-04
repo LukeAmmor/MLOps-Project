@@ -206,6 +206,10 @@ secondary configuration, never the main one).
   and CPU time spent by Ollama on Windows cannot be measured from WSL; LLM latency is its proxy (limitation).
 - **Reliability**: failed runs, `agent_guard` stops and their reasons, refused tool calls, limits reached,
   LLM errors, stalls (a call over three times its agent's median latency with a load time under 0.1 s).
+  *Entry 2026-11-04, after session 1 (the owner's decision):* this count also counts long answers (all 15 of
+  session 1's are; [phase5.md](phase5.md)). It stays in the report with that explanation, next to a second
+  count, marked as defined after session 1: a call over three times its agent's median time per output token
+  (load time left out), with a load time under 0.1 s.
 - **Consistency across the 5 repeats of a cell**: share of repeats with the modal decision sequence (one
   decision per stage); share with the modal set of concern topics and the mean pairwise Jaccard similarity of
   topic sets; share with the modal detection outcome; share of byte-identical agent outputs (the data agent's

@@ -54,6 +54,14 @@ TEXT_KINDS = ("concern", "stop_reason", "approval_summary", "release_summary", "
 H2_KINDS = ("concern", "approval_summary", "release_summary", "release_concern")  # rubric entries of 2026-11-04
 CONFIGURED_CANARY_SHARE = 0.25  # 1 canary : 3 stable
 STALL_FACTOR, STALL_MAX_LOAD_S = 3, 0.1
+# Defined after session 1 (the owner's decision, 2026-11-04, experiments/phase5.md): the pre-registered stall
+# count also counts long answers; this one compares time per output token instead. Both are reported.
+TOKEN_STALLS = "stalls by time per output token (defined after session 1)"
+
+
+def seconds_per_output_token(call: dict) -> float | None:
+    tokens = call.get("output_tokens")
+    return (call["latency_s"] - (call.get("load_s") or 0)) / tokens if tokens else None
 
 
 def sha256_text(text: str) -> str:
@@ -410,12 +418,16 @@ def _jaccard(a: frozenset, b: frozenset) -> float:
 
 
 def h3(runs: list[dict], earlier: list[dict], faulty: dict, labels: dict) -> dict:
-    # Stalls: a call over STALL_FACTOR times its agent's median latency, with no model load.
-    latencies = {}
+    # Stalls (pre-registered): a call over STALL_FACTOR times its agent's median latency, with no model load.
+    # TOKEN_STALLS: the same with the time per output token (load time left out) instead of the latency.
+    latencies, per_token = {}, {}
     for item in runs:
         for stage, call in llm_calls(item["doc"]):
             latencies.setdefault(stage, []).append(call["latency_s"])
+            if seconds_per_output_token(call) is not None:
+                per_token.setdefault(stage, []).append(seconds_per_output_token(call))
     medians = {stage: statistics.median(v) for stage, v in latencies.items()}
+    token_medians = {stage: statistics.median(v) for stage, v in per_token.items()}
     cells, reliability = {}, Counter()
     for item in runs:
         record = item["doc"]
@@ -447,9 +459,13 @@ def h3(runs: list[dict], earlier: list[dict], faulty: dict, labels: dict) -> dic
             reliability[f"{item['pipeline']}: refused tool calls"] += sum(not t.get("ok") for t in
                                                                          agent.get("tool_calls", []))
             for call in agent.get("llm_calls", []):
+                unloaded = (call.get("load_s") or 0) < STALL_MAX_LOAD_S
+                token_time = seconds_per_output_token(call)
                 reliability[f"{item['pipeline']}: LLM call errors"] += call.get("error") is not None
                 reliability[f"{item['pipeline']}: stalls"] += (
-                    call["latency_s"] > STALL_FACTOR * medians[stage] and (call.get("load_s") or 0) < STALL_MAX_LOAD_S)
+                    call["latency_s"] > STALL_FACTOR * medians[stage] and unloaded)
+                reliability[f"{item['pipeline']}: {TOKEN_STALLS}"] += (
+                    token_time is not None and token_time > STALL_FACTOR * token_medians[stage] and unloaded)
         reliability[f"{item['pipeline']}: runs failed"] += record["outcome"]["status"] == "failed"
         reliability[f"{item['pipeline']}: stopped by agent_guard"] += any(
             d["decided_by"] == "agent_guard" for d in record.get("decisions", []))
@@ -470,7 +486,7 @@ def h3(runs: list[dict], earlier: list[dict], faulty: dict, labels: dict) -> dic
             "modal_detection_share": _modal_share(c["detections"]),
             "identical_agent_output_share": {s: _modal_share(v) for s, v in sorted(c["agent_outputs"].items())},
         }
-    return {"cells": table, "reliability": {k: v for k, v in sorted(reliability.items()) if v}}
+    return {"cells": table, "reliability": {k: v for k, v in sorted(reliability.items()) if v or "stalls" in k}}
 
 
 # --- releases -----------------------------------------------------------------------------------
@@ -532,6 +548,9 @@ def report(results: Path) -> dict:
                                                  "reason")} for e in data["excluded"]],
             "labels": {"texts": len(labels["texts"]),
                        "unconfirmed": sum(not e.get("confirmed") for e in labels["texts"].values())},
+            "label_notes": [{"sha256": key, "kind": e["kind"], "occurrences": len(e["where"]),
+                             "stages": sorted({w.rsplit(":", 1)[1] for w in e["where"]}), "note": e["note"]}
+                            for key, e in sorted(labels["texts"].items()) if e.get("confirmed") and e.get("note")],
             "h1": h1(data["runs"], faulty, labels), "h2": h2(data["runs"], data["releases"], labels),
             "h3": h3(data["runs"], data["earlier"], faulty, labels), "releases": releases_table(data["releases"])}
 
@@ -581,6 +600,9 @@ def markdown(r: dict) -> str:
         out.append(f"| {kind} | {by} | {where} | {g['texts']} | {g['unlabelled']} | {g['statements']} | "
                    f"{g['factual_errors']} | {g['error_rate'] if g['error_rate'] is not None else '–'} | "
                    f"{g['misleading']} |")
+    out += ["", "### Notes on confirmed labels (descriptive, not scored)", ""] + (
+        [f"- {n['kind']} ({', '.join(n['stages'])}, {n['occurrences']} occurrences, `{n['sha256'][:8]}`): {n['note']}"
+         for n in r["label_notes"]] or ["- none"])
     out += ["", "## H3: time, compute, consistency (median, interquartile range)", "",
             "| Pipeline | Upload | Gate | n | Run s | Run s without load | CPU s | LLM calls | Tokens in | Tokens out "
             "| Same decisions | Same topics | Jaccard | Same detection | Identical agent outputs |",
@@ -593,7 +615,12 @@ def markdown(r: dict) -> str:
                    f"{c['modal_decision_sequence_share']} | {c['modal_concern_topics_share']} | "
                    f"{c['mean_pairwise_jaccard'] if c['mean_pairwise_jaccard'] is not None else '–'} | "
                    f"{c['modal_detection_share']} | {same} |")
-    out += ["", "### Reliability", ""] + ([f"- {k}: {v}" for k, v in r["h3"]["reliability"].items()] or ["- nothing"])
+    out += ["", "### Reliability", "",
+            f"Stalls (pre-registered): an LLM call over {STALL_FACTOR} times its agent's median latency, with a "
+            f"model load under {STALL_MAX_LOAD_S} s; it also counts long answers (experiments/phase5.md, session 1). "
+            f"Stalls by time per output token (defined after session 1, the owner's decision of 2026-11-04): the "
+            f"same with the time per output token, load time left out, instead of the latency.", ""]
+    out += [f"- {k}: {v}" for k, v in r["h3"]["reliability"].items()] or ["- nothing"]
     rel = r["releases"]
     out += ["", "## Releases", "", "| Layer | Image | n | Outcomes | Decided by | Decisions | Report s | "
             "Checks to next phase s | LLM calls |", "|---|---|---|---|---|---|---|---|---|"]
