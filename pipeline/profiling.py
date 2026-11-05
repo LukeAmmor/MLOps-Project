@@ -455,10 +455,34 @@ def _column_line(c: dict) -> str:
     return "- " + " | ".join(parts)
 
 
+GROUP_ISSUES = 3  # more issues than this of one kind and severity become one line
+
+
+def _issue_lines(issues: list[dict]) -> list[str]:
+    """One line per issue, except that many issues of one kind (say, outliers in 18
+    columns) become one line naming the columns; the order stays most important first."""
+    groups: dict[tuple, list[dict]] = {}
+    for issue in issues:
+        groups.setdefault((issue["severity"], issue["code"]), []).append(issue)
+    lines, done = [], set()
+    for issue in issues:
+        key = (issue["severity"], issue["code"])
+        group = groups[key]
+        if len(group) <= GROUP_ISSUES or not all(i["column"] for i in group):
+            lines.append(f"- [{issue['severity']}] {issue['message']}")
+        elif key not in done:
+            done.add(key)
+            names = ", ".join(_short(i["column"]) for i in group[:12]) + (", ..." if len(group) > 12 else "")
+            lines.append(f"- [{issue['severity']}] {issue['code'].replace('_', ' ')} in {len(group)} columns: {names} "
+                         f"(e.g. {group[0]['message']})")
+    return lines
+
+
 def summarize(profile: dict, max_chars: int = SUMMARY_MAX_CHARS) -> str:
     """The profile as short text within max_chars: dataset line, target, issues (most
-    important first), target candidates, then one line per column (columns with issues
-    first). What does not fit is counted in a closing line, never cut mid-line."""
+    important first; many of one kind on one line), target candidates, then one line per
+    column (columns with issues first). What does not fit is counted in a closing line,
+    never cut mid-line."""
     data = profile["dataset"]
     head = [f"Dataset {data['name'] or '(unnamed)'}: {data['rows']} rows, {data['columns']} columns, "
             f"{data['duplicate_rows']} duplicate rows, {data['missing_share']:.1%} of cells missing. "
@@ -474,8 +498,7 @@ def summarize(profile: dict, max_chars: int = SUMMARY_MAX_CHARS) -> str:
         if target["alternatives"]:
             line += f"; also possible: {', '.join(target['alternatives'])}"
         head.append(line + ".")
-    sections = [("Issues (most important first):", [f"- [{i['severity']}] {i['message']}"
-                                                    for i in profile["issues"]])]
+    sections = [("Issues (most important first):", _issue_lines(profile["issues"]))]
     if not target:
         sections.append(("Target candidates:", [f"- {c['column']} ({c['task_type']}): {', '.join(c['signals'])}"
                                                 for c in profile["target_candidates"]]))

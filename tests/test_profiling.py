@@ -242,6 +242,15 @@ def test_summary_of_a_wide_dataset_is_cut_with_a_count():
     assert len(full) / 3 < (8192 - 1024) / 2
 
 
+def test_many_issues_of_one_kind_share_one_summary_line():
+    rng = np.random.default_rng(6)
+    columns = {f"c{i}": [f"{v:.2f}" for v in np.r_[rng.normal(0, 1, 80), rng.normal(0, 1, 20) * 50]] for i in range(8)}
+    profile = build_profile(frame_of(**columns, y=rng.choice(["a", "b"], 100)), target="y")
+    assert sum(i["code"] == "outliers" for i in profile["issues"]) == 8
+    lines = [line for line in summarize(profile).splitlines() if line.startswith("- [") and "outlier" in line]
+    assert len(lines) == 1 and lines[0].startswith("- [low] outliers in 8 columns: c0, c1")
+
+
 def test_summary_before_a_target_lists_candidates(messy):
     text = summarize(build_profile(*messy))
     assert "Target candidates:" in text and "- prix (regression)" in text
