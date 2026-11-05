@@ -30,7 +30,7 @@ The pipeline is triggered by CI/CD: a GitHub Actions workflow starts a run, whic
 Fail-safe: if the LLM fails, times out, or returns invalid output, the step still works: show the deterministic profile and the full catalog unranked; the human decides. The pipeline never blocks on the agent.
 
 ## Pipeline steps (each one = the 5 stages above)
-1. Ingest: load CSV, infer column types, store dataset in RustFS with SHA-256. Agent suggests target column, task type (classification/regression), columns to drop (IDs, constants, suspected leakage), optional sensitive attribute. Human confirms.
+1. Ingest: load CSV, infer column types, store dataset in RustFS with SHA-256. Agent suggests target column, task type (classification/regression), columns to drop (IDs, constants, suspected leakage), optional sensitive attribute. Human confirms, and may retype any column (the profile keeps inferred_kind and final_kind; everything after reads final_kind) and pick the task type among the detected one and its alternatives.
 2. Cleaning plan: two kinds of tools.
    - Row operations, applied to full data BEFORE the split: drop duplicates, drop rows with missing target.
    - Fitted transforms, placed inside the sklearn Pipeline and fitted on TRAIN ONLY: impute (mean, median, most_frequent, constant), clip outliers (IQR or quantiles), encode categoricals (one-hot, ordinal), scale (standard, minmax, none), drop columns.
@@ -170,6 +170,14 @@ Chosen by Claude in Block 1, reviewed by the owner (2026-11-05): the two marked 
 - host/ is not copied into the pipeline image (host code never runs in a step container); the dirty-tree check covers exactly what the image copies (tests/test_host.py).
 - The kept credit tool tests use tests/scenarios.py (column list and fault scenarios moved from the deleted scripts, same code), deleted with the gate rewrite in Block L.
 - Accepted: configs/ablations/ deleted (Q5); configs/quality_gate.yaml unchanged, though a comment names the ablation file, so the study gate keeps the SHA-256 Phase 5 recorded. Owner's instruction for Block L: move it unchanged (same hash) to configs/phase5/quality_gate.yaml and create a separate generic gate file.
+
+Blocks I and J reviewed by the owner (2026-11-05): the "Decisions to review" list accepted, with four changes (done):
+- Kind override at the ingest step: the person may retype any column; profile columns carry inferred_kind and final_kind (schema_version 2) and the catalog validates against final_kind. ID columns are dropped unless the person retypes them (no longer "an ID can never be kept").
+- Numeric codes (whole numbers, at most 50 distinct values) may be encoded, as labels inside the model.
+- For regression, drop_missing_target also removes targets that are not numbers, reporting the rows removed per reason.
+- Upload cap 50 MB (was 200 MB).
+
+Block K, the owner's decision (2026-11-05): checkpoint-and-exit (Q7) approved, after a spike confirming LangGraph 1.2.18 resumes a thread from another process with langgraph-checkpoint-sqlite (stop and report on a blocker). RECOMMEND is the fail-safe path only in Block K (full catalog of the step, unranked, no LLM); agents in Block L. Checkpoint state holds only references (storage keys, hashes, decisions, small metadata). SQLite file on a named volume mounted by the step containers; one run processed at a time, several paused runs allowed (one thread_id per run). Decisions for now via a host/ command `decide <run_id> <option or JSON params>` (validated against the catalog; Streamlit replaces it in Block M). A host-side watcher starts the next step's container under that step's identity; no container gets the Docker socket. One audit record per DECIDE (profile summary reference, options shown, choice, followed_agent, result), write-once through the recorder identity and logged to MLflow.
 
 ## Current infrastructure state (2026-11-05)
 Facts carried over from the old Status section:
