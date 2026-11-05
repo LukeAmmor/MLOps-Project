@@ -1,0 +1,343 @@
+"""The step agents (Block L): one recommender with step-specific instructions.
+
+At the RECOMMEND stage (pipeline/flow.py) the agent reads the step's compact facts, its catalog
+options (names, descriptions, parameters with their ranges) and the run's earlier decisions,
+and answers with one tool call:
+  - recommending steps (ingest, cleaning, split, model): submit_recommendation, a short
+    analysis and 2 to 3 options, best first, each a catalog option, its parameters and a
+    one-sentence reason;
+  - explaining steps (train, gate, registry, release): submit_explanation, a short explanation
+    of the facts; the options stay confirm or stop, unranked.
+One call, no retry. Every proposed option is validated against the catalog and the data
+(the validate function the flow passes): an invalid one is dropped and recorded with why.
+Every number in the agent's text is checked against what it was given (agents/numbers.py);
+unsupported numbers are flagged to the person. If the LLM is unavailable, times out, answers
+badly, or no option survives, the step falls back to the fail-safe path (the full catalog,
+unranked), with the reason recorded. The full catalog is always shown besides the agent's
+options, and the person decides.
+
+Instructions are prompt files in agents/prompts/ (common.md + <step>.md, each with a version
+line); the exact system prompt's SHA-256 is recorded with each call, as are the model, its
+digest, the raw response and the latency.
+
+    result = recommend(step, context, llm_factory, validate)
+    result["recommendation"]   # what the person sees, and the audit record keeps
+    result["agent"]            # the LLM call: model, digest, prompt hash, raw response, latency
+"""
+import hashlib
+import json
+import re
+import time
+from pathlib import Path
+from typing import Callable
+
+from agents import numbers
+from agents.llm import LLMError
+
+PROMPTS = Path(__file__).resolve().parent / "prompts"
+RECOMMEND_STEPS = ("ingest", "cleaning", "split", "model")
+EXPLAIN_STEPS = ("train", "gate", "registry", "release")
+NUM_CTX = 8192                 # every agent call: Ollama reloads the model when num_ctx changes
+CALL_TIMEOUT_S = 120           # absorbs a cold model load (about 80 s, see the Ollama notes)
+MAX_OPTIONS = 3
+CHAT_HISTORY_TURNS = 6         # earlier chat turns sent back to the model
+FAIL_SAFE_NOTE = "The step's full catalog is shown unranked; the person decides."
+
+# validate(option, params) -> (normalized params, []) or (None, [reasons])
+Validator = Callable[[str, dict], tuple]
+
+
+# --- prompts and messages -------------------------------------------------------------------------
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def prompt(step: str, extra: str | None = None) -> dict:
+    """The system prompt for a step: common.md, <step>.md (and chat.md for a chat), joined."""
+    names = ["common.md", f"{step}.md"] + ([f"{extra}.md"] if extra else [])
+    texts = {name: (PROMPTS / name).read_text() for name in names}
+    versions = {}
+    for name, text in texts.items():
+        found = re.match(r"<!-- prompt (\w+), version (\d+) -->", text)
+        if not found or found.group(1) != name[:-3]:
+            raise ValueError(f"agents/prompts/{name}: the first line must be <!-- prompt {name[:-3]}, version N -->")
+        versions[name] = int(found.group(2))
+    text = "\n\n".join(t.strip() for t in texts.values())
+    return {"text": text, "sha256": _sha(text), "files": {n: _sha(t) for n, t in texts.items()}, "versions": versions}
+
+
+def _type_of(schema: dict, defs: dict) -> str:
+    if "$ref" in schema:
+        schema = defs[schema["$ref"].split("/")[-1]]
+    if schema.get("type") == "object" and schema.get("properties"):
+        return "{" + ", ".join(f"{k}: {_type_of(v, defs)}" for k, v in schema["properties"].items()) + "}"
+    if "anyOf" in schema:
+        kinds = [_type_of(s, defs) for s in schema["anyOf"]]
+        return " or ".join(dict.fromkeys(kinds))
+    if "const" in schema:
+        return json.dumps(schema["const"])
+    if "enum" in schema:
+        return "one of " + "|".join(json.dumps(v) for v in schema["enum"])
+    kind = schema.get("type", "any")
+    if kind == "array":
+        return f"list of {_type_of(schema.get('items', {}), defs)}"
+    if kind == "object":
+        values = schema.get("additionalProperties")
+        return f"{{column: {_type_of(values, defs)}}}" if isinstance(values, dict) else "object"
+    bounds = []
+    if "minimum" in schema or "maximum" in schema:
+        bounds.append(f"{schema.get('minimum', '')}..{schema.get('maximum', '')}")
+    return kind + (f" {bounds[0]}" if bounds else "")
+
+
+def render_tool(describe: dict) -> str:
+    """One catalog entry as compact text: name(parameters): description."""
+    schema = describe["parameters"]
+    defs = schema.get("$defs", {})
+    params = []
+    for name, prop in schema.get("properties", {}).items():
+        text = f"{name}: {_type_of(prop, defs)}"
+        if name not in schema.get("required", []):
+            text += f", optional (default {json.dumps(prop.get('default'))})" if "default" in prop else ", optional"
+        if prop.get("description"):
+            text += f" - {prop['description']}"
+        params.append(text)
+    head = f"- {describe['name']}: {describe['description']}"
+    return head + "".join(f"\n    {p}" for p in params) if params else head + "\n    (no parameters)"
+
+
+def catalog_text(options: list[dict], tools: list[dict]) -> str:
+    text = "Options of this step (recommend only these):\n" + "\n".join(render_tool(o) for o in options)
+    if tools:
+        text += "\n\nTools a cleaning_plan may list:\n" + "\n".join(render_tool(t) for t in tools)
+    return text
+
+
+def user_message(step: str, context: dict) -> str:
+    parts = [f"Step: {step}", "Facts (computed by code):", context["summary"]]
+    if context.get("facts") is not None:
+        parts += ["Facts as data:", json.dumps(context["facts"], separators=(",", ":"), default=str)]
+    earlier = context.get("earlier") or []
+    parts += ["Earlier decisions in this run:",
+              "\n".join(f"- {d['step']}: {d['option']} {json.dumps(d['params'], separators=(',', ':'))}"
+                        for d in earlier) or "- none yet",
+              catalog_text(context["options"], context.get("tools") or [])]
+    return "\n\n".join(parts)
+
+
+def _option_schema(names: list[str]) -> dict:
+    return {"type": "object", "properties": {
+        "option": {"type": "string", "enum": names, "description": "an option name from the catalog"},
+        "params": {"type": "object", "description": "the option's parameters, as listed in the catalog"},
+        "reason": {"type": "string", "description": "one sentence: why this option"}},
+        "required": ["option", "params", "reason"]}
+
+
+def tool_schema(mode: str, names: list[str]) -> dict:
+    if mode == "rank":
+        name, description, properties, required = (
+            "submit_recommendation", "Your recommendation: a short analysis and 2 to 3 options, best first.",
+            {"analysis": {"type": "string", "description": "2 to 4 sentences: what in the facts matters here"},
+             "options": {"type": "array", "minItems": 2, "maxItems": MAX_OPTIONS, "items": _option_schema(names),
+                         "description": "2 to 3 options, best first"}}, ["analysis", "options"])
+    elif mode == "explain":
+        name, description, properties, required = (
+            "submit_explanation", "Your explanation of the facts for the person.",
+            {"explanation": {"type": "string", "description": "a few sentences explaining the facts"}},
+            ["explanation"])
+    else:
+        name, description, properties, required = (
+            "submit_answer", "Your answer to the person's question, and optionally 1 to 3 options, best first.",
+            {"answer": {"type": "string", "description": "1 to 4 sentences"},
+             "options": {"type": "array", "maxItems": MAX_OPTIONS, "items": _option_schema(names),
+                         "description": "optional: a new or re-ranked list of options, best first"}}, ["answer"])
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": {
+        "type": "object", "properties": properties, "required": required}}}
+
+
+# --- the call ---------------------------------------------------------------------------------------
+
+class BadOutput(ValueError):
+    pass
+
+
+def _arguments(reply: dict, tool_name: str) -> dict:
+    calls = (reply.get("message") or {}).get("tool_calls") or []
+    if not calls:
+        raise BadOutput("the model answered in plain text, without calling the tool")
+    function = calls[0].get("function") or {}
+    if function.get("name") != tool_name:
+        raise BadOutput(f"the model called {function.get('name')!r}, not {tool_name}")
+    arguments = function.get("arguments")
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except json.JSONDecodeError:
+            raise BadOutput("the tool call's arguments are not valid JSON") from None
+    if not isinstance(arguments, dict):
+        raise BadOutput("the tool call's arguments are not an object")
+    return arguments
+
+
+def _text(arguments: dict, key: str, required: bool = True) -> str | None:
+    value = arguments.get(key)
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise BadOutput(f"{key}: missing or not text")
+    return value.strip()
+
+
+AGENTS_OFF = "agents are off for this run (no LLM configured)"
+
+
+def _call(llm_factory, mode: str, messages: list[dict], names: list[str], system: dict):
+    """(arguments or None, agent record or None when no call was made, error or None)."""
+    if llm_factory is None:
+        return None, None, AGENTS_OFF
+    agent = {"model": None, "model_digest": None, "ollama_version": None, "settings": None,
+             "prompt": {k: system[k] for k in ("sha256", "files", "versions")}, "latency_s": None,
+             "load_s": None, "prompt_tokens": None, "output_tokens": None, "raw_response": None, "error": None}
+    tool = tool_schema(mode, names)
+    try:
+        llm = llm_factory()
+        runtime = llm.runtime()
+        agent.update(model=runtime["model"], model_digest=runtime["model_digest"],
+                     ollama_version=runtime["ollama_version"],
+                     settings={"think": runtime["think"], "options": runtime["options"]})
+        started = time.monotonic()
+        try:
+            reply = llm(messages, [tool], timeout=CALL_TIMEOUT_S)
+        finally:
+            agent["latency_s"] = round(time.monotonic() - started, 3)
+        agent.update(load_s=reply["load_s"], prompt_tokens=reply["prompt_tokens"],
+                     output_tokens=reply["output_tokens"], raw_response=reply["message"])
+        return _arguments(reply, tool["function"]["name"]), agent, None
+    except LLMError as e:
+        if e.reply:
+            agent.update(raw_response=e.reply.get("message"), prompt_tokens=e.reply.get("prompt_tokens"),
+                         output_tokens=e.reply.get("output_tokens"))
+        agent["error"] = f"LLM failed: {e}"
+    except BadOutput as e:
+        agent["error"] = f"invalid output: {e}"
+    return None, agent, agent["error"]
+
+
+def check_options(proposed, validate: Validator) -> tuple[list[dict], list[dict]]:
+    """(valid options in order, dropped options with why). Duplicates and options past the
+    third are dropped too."""
+    valid, dropped = [], []
+    if not isinstance(proposed, list):
+        raise BadOutput("options: not a list")
+    for item in proposed:
+        if not isinstance(item, dict):
+            dropped.append({"option": None, "params": None, "reason": None, "errors": ["not an object"]})
+            continue
+        option, params, reason = item.get("option"), item.get("params"), item.get("reason")
+        entry = {"option": option, "params": params, "reason": reason}
+        if params is None:
+            params = {}
+        errors = []
+        if not isinstance(option, str):
+            errors.append("no option name")
+        if not isinstance(params, dict):
+            errors.append("params: not an object")
+        if not isinstance(reason, str) or not reason.strip():
+            errors.append("no reason given")
+        if not errors:
+            normalized, errors = validate(option, params)
+            if not errors:
+                entry = {"option": option, "params": normalized, "reason": reason.strip()}
+                if any(v["option"] == option and v["params"] == normalized for v in valid):
+                    errors = ["the same option and parameters as an earlier one"]
+                elif len(valid) >= MAX_OPTIONS:
+                    errors = [f"more than {MAX_OPTIONS} options"]
+        if errors:
+            dropped.append(entry | {"errors": errors})
+        else:
+            valid.append(entry)
+    return valid, dropped
+
+
+def _flags(given: list, analysis: str | None, ranked: list[dict], label: str) -> list[dict]:
+    texts = {label: analysis} if analysis else {}
+    flags = numbers.check(texts, *given)
+    for i, option in enumerate(ranked, 1):  # a reason may also quote its own parameters
+        flags += numbers.check({f"reason {i} ({option['option']})": option["reason"]}, *given, option["params"])
+    return flags
+
+
+def mode_of(step: str) -> str:
+    if step in RECOMMEND_STEPS:
+        return "rank"
+    if step in EXPLAIN_STEPS:
+        return "explain"
+    raise ValueError(f"no agent for step {step!r}")
+
+
+def recommend(step: str, context: dict, llm_factory, validate: Validator) -> dict:
+    """{"recommendation", "agent"} for a step's RECOMMEND stage (module docstring)."""
+    mode = mode_of(step)
+    system = prompt(step)
+    message = user_message(step, context)
+    names = [o["name"] for o in context["options"]]
+    given = [message]
+    arguments, agent, error = _call(llm_factory, mode, [
+        {"role": "system", "content": system["text"]}, {"role": "user", "content": message}], names, system)
+    recommendation = {"source": "agent", "mode": mode, "analysis": None, "ranked": [], "dropped": [],
+                      "number_flags": [], "fallback_reason": None, "note": None}
+    try:
+        if error:
+            raise BadOutput(error)
+        if mode == "explain":
+            recommendation["analysis"] = _text(arguments, "explanation")
+        else:
+            recommendation["analysis"] = _text(arguments, "analysis")
+            ranked, dropped = check_options(arguments.get("options"), validate)
+            recommendation.update(ranked=ranked, dropped=dropped)
+            if not ranked:
+                raise BadOutput(f"no valid option: the {len(dropped)} proposed were all dropped" if dropped
+                                else "no option proposed")
+        recommendation["number_flags"] = _flags(given, recommendation["analysis"], recommendation["ranked"],
+                                                "explanation" if mode == "explain" else "analysis")
+        recommendation["note"] = ("The agent explains; the options are unranked." if mode == "explain" else
+                                  "The agent's options, best first; the full catalog stays available.")
+    except BadOutput as e:
+        reason = str(e)
+        recommendation.update(source="fail_safe", analysis=None, ranked=[], number_flags=[],
+                              fallback_reason=reason, note=f"No agent recommendation ({reason}). {FAIL_SAFE_NOTE}")
+    return {"recommendation": recommendation, "agent": agent}
+
+
+def chat(step: str, context: dict, question: str, history: list[dict], llm_factory, validate: Validator) -> dict:
+    """One chat turn at a pause: the agent answers the person's question and may return a new
+    or re-ranked list of options, validated like a recommendation. Nothing is executed."""
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("a question is required")
+    system = prompt(step, extra="chat")
+    message = user_message(step, context)
+    names = [o["name"] for o in context["options"]]
+    messages = [{"role": "system", "content": system["text"]}, {"role": "user", "content": message}]
+    for turn in history[-CHAT_HISTORY_TURNS:]:
+        messages.append({"role": "user", "content": turn["question"]})
+        answer = turn.get("answer") or "(no answer)"
+        if turn.get("options"):
+            answer += " Options: " + json.dumps([{k: o[k] for k in ("option", "params")} for o in turn["options"]])
+        messages.append({"role": "assistant", "content": answer})
+    messages.append({"role": "user", "content": question.strip()})
+    arguments, agent, error = _call(llm_factory, "chat", messages, names, system)
+    turn = {"question": question.strip(), "answer": None, "options": None, "dropped": [], "number_flags": [],
+            "error": error, "agent": agent}
+    if error:
+        return turn
+    try:
+        turn["answer"] = _text(arguments, "answer")
+        if arguments.get("options"):
+            turn["options"], turn["dropped"] = check_options(arguments["options"], validate)
+        # numbers may come from the facts or from the person's own questions, not from earlier answers
+        asked = [question] + [t["question"] for t in history]
+        turn["number_flags"] = _flags([message, asked], turn["answer"], turn["options"] or [], "answer")
+    except BadOutput as e:
+        turn.update(answer=None, options=None, error=f"invalid output: {e}")
+    return turn
