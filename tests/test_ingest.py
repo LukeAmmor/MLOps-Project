@@ -1,0 +1,118 @@
+"""Unit tests (no network) for reading an uploaded CSV file (pipeline/ingest.py): encoding
+and separator detection, the missing-value and decimal-comma rules, every refusal, and
+the raw file stored write-once under its SHA-256 (in-memory S3)."""
+import hashlib
+
+import pandas as pd
+import pytest
+
+from pipeline import ingest
+from pipeline.ingest import IngestError, load_csv, load_raw, store_raw
+from tests.fakes import MemoryS3
+
+
+def test_comma_utf8_with_names_and_values_trimmed():
+    frame, info = load_csv(b"id, age ,city\n1, 34 ,Rabat\n2,,Fes \n", "people.csv")
+    assert list(frame.columns) == ["id", "age", "city"]
+    assert frame.loc[0, "age"] == "34" and frame.loc[1, "city"] == "Fes" and pd.isna(frame.loc[1, "age"])
+    assert info["separator"] == "," and info["encoding"] == "utf-8"
+    assert info["names_stripped"] == [" age "] and info["rows"] == 2 and info["columns"] == 3
+    assert info["sha256"] == hashlib.sha256(b"id, age ,city\n1, 34 ,Rabat\n2,,Fes \n").hexdigest()
+
+
+def test_semicolon_latin1_and_decimal_commas():
+    data = "nom;prix;quantité\nCafé;3,5;2\nThé;2;1\nJus;;4\n".encode("latin-1")
+    frame, info = load_csv(data, "achats.csv")
+    assert info["encoding"] == "latin-1" and info["separator"] == ";"
+    assert list(frame.columns) == ["nom", "prix", "quantité"] and frame.loc[0, "nom"] == "Café"
+    assert frame["prix"].tolist()[:2] == ["3.5", "2"] and pd.isna(frame.loc[2, "prix"])
+    assert info["decimal_comma_columns"] == ["prix"]
+
+
+def test_utf8_byte_order_mark_is_ignored():
+    frame, info = load_csv("﻿a,b\n1,2\n".encode("utf-8"), "bom.csv")
+    assert list(frame.columns) == ["a", "b"] and info["encoding"] == "utf-8"
+
+
+@pytest.mark.parametrize("sep", ["\t", "|", ";", ","])
+def test_each_separator_is_detected(sep):
+    rows = [sep.join(["a", "b", "c"])] + [sep.join([str(i), f"x{i}", "1,5" if sep != "," else "1.5"])
+                                          for i in range(5)]
+    frame, info = load_csv(("\n".join(rows) + "\n").encode(), "t.csv")
+    assert info["separator"] == sep and frame.shape == (5, 3)
+
+
+def test_quoted_separators_do_not_split_fields():
+    frame, info = load_csv(b'name,comment\nA,"hello, world"\nB,"x, y, z"\n', "q.csv")
+    assert info["separator"] == "," and frame.loc[0, "comment"] == "hello, world"
+
+
+def test_missing_value_words_and_question_marks():
+    frame, info = load_csv(b"a,b,c\n1,NA,?\n2,null, ? \n,N/A,x\n", "m.csv")
+    assert frame.isna().sum().to_dict() == {"a": 1, "b": 3, "c": 2}
+    assert info["question_marks_as_missing"] == 2
+
+
+def test_a_decimal_comma_is_never_guessed_in_a_comma_separated_file():
+    frame, info = load_csv(b'a,b\n"3,5",1\n"2,0",2\n', "c.csv")
+    assert frame["a"].tolist() == ["3,5", "2,0"] and info["decimal_comma_columns"] == []
+
+
+@pytest.mark.parametrize("data, name, message", [
+    (b"", "e.csv", "empty"),
+    (b"a\n1\n2\n", "one.csv", "only one column"),
+    (b"a,b\n", "h.csv", "no data rows"),
+    (b"a,b\n1,2\n3,4,5\n", "bad.csv", "not a well-formed CSV"),
+    (b"a,a \n1,2\n", "dup.csv", "duplicate column names"),
+    (b"a,,c\n1,2,3\n", "noname.csv", "has no name"),
+    (b"PK\x03\x04rest", "book.xlsx", "zip archive"),
+    (b"\xd0\xcf\x11\xe0rest", "book.xls", "Excel .xls"),
+    (b"a,b\n1,2\n", "table.parquet", "not supported"),
+])
+def test_refusals_say_why(data, name, message):
+    with pytest.raises(IngestError, match=message):
+        load_csv(data, name)
+
+
+def test_the_row_cap_refuses_larger_files(monkeypatch):
+    monkeypatch.setattr(ingest, "MAX_ROWS", 5)
+    rows = "a,b\n" + "".join(f"{i},{i}\n" for i in range(6))
+    with pytest.raises(IngestError, match="more than 5 rows"):
+        load_csv(rows.encode(), "big.csv")
+    frame, _ = load_csv(("a,b\n" + "".join(f"{i},{i}\n" for i in range(5))).encode(), "ok.csv")
+    assert len(frame) == 5
+
+
+def test_the_size_cap_refuses_before_reading(monkeypatch):
+    monkeypatch.setattr(ingest, "MAX_BYTES", 10)
+    with pytest.raises(IngestError, match="at most"):
+        load_csv(b"a,b\n1,2\n3,4\n", "big.csv")
+
+
+def test_raw_file_is_stored_once_under_its_hash_and_read_back():
+    s3 = MemoryS3()
+    data = b"id,price\n1,3.5\n2,4.0\n"
+    frame, info = load_csv(data, "my prices (v2).csv")
+    ref = store_raw(s3, data, info)
+    assert ref["key"] == f"datasets/{info['sha256']}/my_prices_v2_.csv" and ref["uploaded"]
+    again = store_raw(s3, data, info)
+    assert not again["uploaded"] and again["sha256"] == info["sha256"]
+    assert len(s3.versions[("raw-data", ref["key"])]) == 1  # not written twice
+    back, back_info = load_raw(s3, ref)
+    pd.testing.assert_frame_equal(back, frame)
+    assert back_info["sha256"] == info["sha256"]
+    with pytest.raises(ValueError, match="not the file recorded"):
+        load_raw(s3, ref | {"sha256": "0" * 64})
+
+
+def test_store_raw_refuses_bytes_that_were_not_read():
+    _, info = load_csv(b"a,b\n1,2\n", "a.csv")
+    with pytest.raises(ValueError, match="not the file that was read"):
+        store_raw(MemoryS3(), b"a,b\n1,3\n", info)
+
+
+@pytest.mark.parametrize("name, safe", [("data.csv", "data.csv"), ("../../etc/passwd", "passwd"),
+                                         ("my file é.csv", "my_file_.csv"), (".hidden.csv", "hidden.csv"),
+                                         ("", "dataset.csv")])
+def test_file_names_become_safe_key_segments(name, safe):
+    assert ingest.safe_name(name) == safe
