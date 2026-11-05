@@ -224,17 +224,29 @@ def _call(llm_factory, mode: str, messages: list[dict], names: list[str], system
     return None, agent, agent["error"]
 
 
+def _decoded(value):
+    """A list or object the model wrote as a JSON string (qwen does this for nested values, as
+    for the whole arguments): read it; anything else is returned as it is."""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return value
+    return value
+
+
 def check_options(proposed, validate: Validator) -> tuple[list[dict], list[dict]]:
     """(valid options in order, dropped options with why). Duplicates and options past the
     third are dropped too."""
     valid, dropped = [], []
+    proposed = _decoded(proposed)
     if not isinstance(proposed, list):
         raise BadOutput("options: not a list")
     for item in proposed:
         if not isinstance(item, dict):
             dropped.append({"option": None, "params": None, "reason": None, "errors": ["not an object"]})
             continue
-        option, params, reason = item.get("option"), item.get("params"), item.get("reason")
+        option, params, reason = item.get("option"), _decoded(item.get("params")), item.get("reason")
         entry = {"option": option, "params": params, "reason": reason}
         if params is None:
             params = {}
@@ -261,9 +273,11 @@ def check_options(proposed, validate: Validator) -> tuple[list[dict], list[dict]
 
 
 def _flags(given: list, analysis: str | None, ranked: list[dict], label: str) -> list[dict]:
+    """The analysis may quote the facts and the parameters of the options it proposes; a reason,
+    the facts and its own option's parameters."""
     texts = {label: analysis} if analysis else {}
-    flags = numbers.check(texts, *given)
-    for i, option in enumerate(ranked, 1):  # a reason may also quote its own parameters
+    flags = numbers.check(texts, *given, [o["params"] for o in ranked])
+    for i, option in enumerate(ranked, 1):
         flags += numbers.check({f"reason {i} ({option['option']})": option["reason"]}, *given, option["params"])
     return flags
 
@@ -334,7 +348,11 @@ def chat(step: str, context: dict, question: str, history: list[dict], llm_facto
     try:
         turn["answer"] = _text(arguments, "answer")
         if arguments.get("options"):
-            turn["options"], turn["dropped"] = check_options(arguments["options"], validate)
+            try:
+                turn["options"], turn["dropped"] = check_options(arguments["options"], validate)
+            except BadOutput as e:  # the answer stands; only its options are unreadable
+                turn["dropped"] = [{"option": None, "params": None, "reason": None,
+                                    "errors": [f"options unreadable: {e}"], "raw": arguments["options"]}]
         # numbers may come from the facts or from the person's own questions, not from earlier answers
         asked = [question] + [t["question"] for t in history]
         turn["number_flags"] = _flags([message, asked], turn["answer"], turn["options"] or [], "answer")

@@ -132,6 +132,12 @@ def test_malformed_output_falls_back_to_the_fail_safe_path(llm, reason):
 
 def test_arguments_sent_as_a_json_string_are_read():
     assert run(FakeLLM(json.dumps(GOOD)))["recommendation"]["source"] == "agent"
+    # seen live: options (or an option's params) written as a JSON string inside the arguments
+    nested = GOOD | {"options": json.dumps(GOOD["options"])}
+    assert len(run(FakeLLM(nested))["recommendation"]["ranked"]) == 2
+    as_text = GOOD | {"options": [o | {"params": json.dumps(o["params"])} for o in GOOD["options"]]}
+    assert [o["params"] for o in run(FakeLLM(as_text))["recommendation"]["ranked"]] == [{"test_size": 0.2},
+                                                                                        {"test_size": 0.25}]
 
 
 def test_a_timeout_falls_back_to_the_fail_safe_path():
@@ -160,6 +166,12 @@ def test_an_explanation_with_an_invented_number_is_flagged():
     assert rec["source"] == "agent" and rec["mode"] == "explain" and rec["ranked"] == [] and rec["analysis"] == text
     assert rec["number_flags"] == [{"number": "12%", "where": "explanation"}]      # 0.98, 0.5, 0.55 are in the facts
     assert llm.sent[0]["tools"][0]["function"]["name"] == "submit_explanation"
+
+
+def test_the_analysis_may_quote_its_options_parameters():
+    analysis = "A test share of 0.25 keeps more rows of class yes than 0.2; 0.4 is not proposed."
+    rec = run(FakeLLM(GOOD | {"analysis": analysis}))["recommendation"]
+    assert rec["number_flags"] == [{"number": "0.4", "where": "analysis"}]
 
 
 def test_a_reason_may_quote_its_own_parameters_but_not_invent():
@@ -191,6 +203,10 @@ def test_the_chat_answers_and_may_rerank():
     assert sent[2:] == ["What does test_size do?", "It sets the share of test rows.",
                         "Should I keep more rows for the test?"]
     assert "version 1 -->" in sent[0] and "The person asks you a question" in sent[0]
+    unreadable = FakeLLM({"answer": "Keep 0.2.", "options": "[{not json"}, tool="submit_answer")
+    kept = recommend.chat("split", CONTEXT, "Which size?", [], lambda: unreadable, validate)
+    assert kept["answer"] == "Keep 0.2." and kept["options"] is None and kept["error"] is None
+    assert kept["dropped"][0]["errors"] == ["options unreadable: options: not a list"]
     failed = recommend.chat("split", CONTEXT, "Why?", [], lambda: FakeLLM(None, content="Because."), validate)
     assert failed["answer"] is None and "plain text" in failed["error"]
     with pytest.raises(ValueError):
