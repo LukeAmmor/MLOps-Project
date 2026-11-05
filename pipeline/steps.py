@@ -180,6 +180,13 @@ class Ingest(Step):
             elif columns[params.sensitive]["unique"] > MAX_CATEGORIES:
                 problems.append(f"sensitive attribute {params.sensitive}: {columns[params.sensitive]['unique']} "
                                 f"distinct values, too many groups (at most {MAX_CATEGORIES})")
+        unknown = [c for c in params.drop if c not in columns]
+        if unknown:
+            problems.append(f"drop: no column named {unknown}")
+        if params.target in params.drop:
+            problems.append("drop: the target cannot be left out")
+        if len(set(params.drop)) != len(params.drop):
+            problems.append("drop: a column is listed twice")
         return problems
 
     def execute(self, state, option, params, ctx):
@@ -190,9 +197,10 @@ class Ingest(Step):
         target = profile["target"]
         summary = {"target": target["column"], "task_type": target["task_type"],
                    "inferred_task_type": target["inferred_task_type"], "retyped": profile["dataset"]["retyped"],
-                   "sensitive": params.sensitive}
-        updates = {"choices": choices | {"sensitive": params.sensitive}, "profile_ref": ref,
-                   "target": target["column"], "task_type": target["task_type"], "sensitive": params.sensitive}
+                   "sensitive": params.sensitive, "dropped": list(params.drop)}
+        updates = {"choices": choices | {"sensitive": params.sensitive, "drop": list(params.drop)},
+                   "profile_ref": ref, "target": target["column"], "task_type": target["task_type"],
+                   "sensitive": params.sensitive, "dropped": list(params.drop)}
         return summary, [ref | {"kind": "target_profile"}], updates
 
 
@@ -200,6 +208,14 @@ class Ingest(Step):
 
 ROW_TOOLS = ("drop_duplicates", "drop_missing_target")
 TRANSFORM_TOOLS = ("impute", "clip_outliers", "encode", "scale", "drop_columns")
+
+
+def full_plan(state: dict, transforms: list) -> list[dict]:
+    """The fitted transforms with the columns left out at ingest dropped first: what the
+    model is built from (Train, Model and the gate read state["plan"], which is this)."""
+    plan = [item if isinstance(item, dict) else item.model_dump() for item in transforms]
+    dropped = state.get("dropped") or []
+    return ([{"tool": "drop_columns", "params": {"columns": list(dropped)}}] if dropped else []) + plan
 
 
 class Cleaning(Step):
@@ -217,8 +233,12 @@ class Cleaning(Step):
             "columns": [{"name": c["name"], "kind": c["final_kind"], "missing": c["missing"], "flags": c["flags"],
                          "code": catalog.is_code_column(c)} for c in features[:FACT_COLUMNS]],
             "id_columns_dropped_automatically": [c["name"] for c in features if c["final_kind"] == "id"],
+            "dropped_at_ingest": list(state.get("dropped") or []),
         }
-        return facts, summarize(profile), state["profile_ref"]
+        summary = summarize(profile)
+        if facts["dropped_at_ingest"]:
+            summary += f"\nLeft out of the model at ingest (the plan drops them first): {facts['dropped_at_ingest']}"
+        return facts, summary, state["profile_ref"]
 
     def options(self, state):
         return ["cleaning_plan"]
@@ -250,7 +270,7 @@ class Cleaning(Step):
             problems.append(f"the target has {profile['target']['not_numbers']} values that are not numbers: "
                             "add drop_missing_target")
         try:
-            plan_columns(profile, [item.model_dump() for item in params.transforms])
+            plan_columns(profile, full_plan(state, params.transforms))
         except catalog.CatalogError as e:
             problems.append(str(e))
         return problems
@@ -265,7 +285,7 @@ class Cleaning(Step):
             frame, report = apply_row_operation(item.tool, item.params, frame, task_type=state["task_type"])
             reports.append(report)
         profile = load_json(s3, state["profile_ref"])
-        transforms = [item.model_dump() for item in params.transforms]
+        transforms = full_plan(state, params.transforms)
         _, chains, ids = plan_columns(profile, transforms)
         clean = store_frame(s3, state["run_id"], "clean", frame)
         summary = {"rows_after": clean["rows"], "row_operations": reports, "features": len(chains),

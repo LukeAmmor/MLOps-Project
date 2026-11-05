@@ -73,6 +73,7 @@ class State(TypedDict, total=False):
     target: str
     task_type: str
     sensitive: Any
+    dropped: list          # columns left out of the model at ingest
     row_operations: list
     plan: list             # fitted transforms, as validated
     clean: dict

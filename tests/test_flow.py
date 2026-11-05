@@ -314,6 +314,21 @@ def test_the_watcher_stopped_while_a_container_works_resumes_correctly(setup, mo
 
 # --- refused decisions -------------------------------------------------------------------------------
 
+def test_columns_left_out_at_ingest_are_dropped_before_the_plan(setup):
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    plan = {**PLAN, "transforms": [t for t in PLAN["transforms"] if t["tool"] != "drop_columns"]}
+    script = [("ingest", "choose_target", {"target": "churn", "drop": ["signup", "source"]}),
+              ("cleaning", "cleaning_plan", plan)]
+    run_script(watcher, run, runner, script)
+    records = run.read("view.json")["audit"]
+    assert records[0]["result"]["summary"]["dropped"] == ["signup", "source"]
+    assert records[1]["profile"]["facts"]["dropped_at_ingest"] == ["signup", "source"]
+    assert records[1]["result"]["status"] == "completed" and records[1]["result"]["summary"]["features"] == 5
+
+
 def test_an_invalid_decision_is_refused_and_the_run_stays_paused(setup):
     runner, runs, tmp_path = setup
     run = request(runs, tmp_path, RUN_A, churn_csv())
@@ -329,6 +344,9 @@ def test_an_invalid_decision_is_refused_and_the_run_stays_paused(setup):
     assert run.read("decision.json") is None
     refused = decide_as(run, runner, "choose_target", {"target": "churn", "task_type": "regression"})
     assert "task type 'regression' is not possible here" in refused["errors"][0]
+    refused = decide_as(run, runner, "choose_target", {"target": "churn", "drop": ["signup", "nope", "churn", "signup"]})
+    assert refused["errors"] == ["drop: no column named ['nope']", "drop: the target cannot be left out",
+                                 "drop: a column is listed twice"]
 
     # 2. written by hand, bypassing decide: refused by the container before the run sees it
     run.write("decision.json", {"decision_id": paused["pending"]["decision_id"], "option": "delete_everything",
@@ -354,7 +372,7 @@ def test_an_invalid_decision_is_refused_and_the_run_stays_paused(setup):
     drain(watcher)
     record = run.read("view.json")["audit"][0]
     assert record["decision"]["params"]["target"] == "churn" and record["decision"]["option"] == "choose_target"
-    assert len(record["rejected"]) == 4
+    assert len(record["rejected"]) == 5
     assert run.read("rejected.json") is None
 
 

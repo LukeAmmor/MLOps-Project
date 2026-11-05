@@ -33,6 +33,8 @@ class ChooseTargetParams(Params):
         default_factory=dict, description="columns to retype, {column: kind}; e.g. an ID that is really a number")
     sensitive: str | None = Field(default=None, description="a column whose groups get separate metrics "
                                                             "(fairness), e.g. sex; optional")
+    drop: list[str] = Field(default_factory=list, description="columns to leave out of the model (e.g. constant, "
+                                                              "suspected leakage); the cleaning plan drops them")
 
 
 class PlanItem(Params):
@@ -56,8 +58,8 @@ register(Tool(
     "choose_target", "action",
     "Confirm the dataset: the target column (what the model predicts), its task type (the detected one, or one "
     "of the alternatives the profile lists), columns to retype when the inferred kind is wrong (an ID column is "
-    "left out of the model unless it is retyped), and optionally a sensitive attribute whose groups get separate "
-    "metrics.",
+    "left out of the model unless it is retyped), columns to leave out of the model (dropped by the "
+    "cleaning plan), and optionally a sensitive attribute whose groups get separate metrics.",
     ChooseTargetParams))
 register(Tool(
     "cleaning_plan", "action",
