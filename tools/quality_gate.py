@@ -1,4 +1,4 @@
-"""Quality gate shared by both pipelines, defined in configs/quality_gate.yaml.
+"""Quality gate shared by both pipelines, defined in configs/phase5/quality_gate.yaml (the Phase 5 study gate).
 
     gate = load_gate()
     evaluate_data(upload_df, gate)                       # data step
@@ -22,7 +22,9 @@ import pandas as pd
 import yaml
 from sklearn.metrics import roc_auc_score
 
-GATE_PATH = Path(__file__).resolve().parent.parent / "configs" / "quality_gate.yaml"
+# The Phase 5 study gate (credit dataset), moved unchanged (same SHA-256) in Block L; the
+# generic gate of the new pipeline is pipeline/gate.py with configs/quality_gate.yaml.
+GATE_PATH = Path(__file__).resolve().parent.parent / "configs" / "phase5" / "quality_gate.yaml"
 
 # Parameters every rule needs, besides `enabled`. Unknown rules or parameters are
 # rejected, so a typo cannot switch a rule off or leave a threshold unused.
@@ -46,7 +48,7 @@ FAIRNESS_METRICS = {"equalized_odds_difference", "demographic_parity_difference"
 
 
 class GateConfigError(ValueError):
-    """configs/quality_gate.yaml is incomplete or contains unknown entries."""
+    """configs/phase5/quality_gate.yaml is incomplete or contains unknown entries."""
 
 
 def load_gate(path: Path = GATE_PATH) -> dict:

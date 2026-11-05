@@ -18,7 +18,7 @@ from tools.training import dump_model, train
 
 RUN_ID = "classic-20261024T153012Z-abc123"
 GATE = load_gate()
-GATE_REF = {"path": "configs/quality_gate.yaml", "sha256": GATE["sha256"]}
+GATE_REF = {"path": "configs/phase5/quality_gate.yaml", "sha256": GATE["sha256"]}
 
 
 @pytest.fixture

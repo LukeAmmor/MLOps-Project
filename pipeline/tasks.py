@@ -45,12 +45,13 @@ import json  # noqa: E402
 import os  # noqa: E402
 import resource  # noqa: E402
 import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 from tools.quality_gate import GATE_PATH, load_gate  # noqa: E402
 from tools.run_record import check_run_id  # noqa: E402
 from tools.storage import get_json, s3_client, sha256_bytes  # noqa: E402
 
-CONFIGS = GATE_PATH.parent
+CONFIGS = Path(__file__).resolve().parent.parent / "configs"
 GRAPH_STEPS = frozenset({"data", "training", "qa", "registry", "release"})
 STEP_OF = {
     # The graph tasks run in whichever step container owns the run's next node; pipeline/flow.py

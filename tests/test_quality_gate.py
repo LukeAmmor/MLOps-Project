@@ -1,5 +1,5 @@
 """Unit tests (no network) for the quality gate (tools/quality_gate.py) and its
-config (configs/quality_gate.yaml).
+config (configs/phase5/quality_gate.yaml, the Phase 5 study gate).
 
 Data-stage tests run each fault scenario with its real parameters from
 experiments/datasets.yaml on synthetic data, so they also pin down which rule
