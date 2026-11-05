@@ -302,6 +302,28 @@ def _class_counts(values: pd.Series) -> list[dict]:
     return [{"value": str(v), "count": int(c)} for v, c in counts.items()][:20]
 
 
+SPLIT_SHARES = tuple(round(0.1 + 0.05 * i, 2) for i in range(9))   # 0.1 ... 0.5, the catalog's range
+SHARE_CLASSES = 5   # per-class test rows are listed up to this many classes
+
+
+def split_counts(frame: pd.DataFrame, target: str, task_type: str) -> list[dict]:
+    """For each test share of SPLIT_SHARES, the exact training and test rows the catalog's split
+    would give (same seed, same stratification), and the test rows per class: numbers the agent
+    may quote instead of computing them (Block L review)."""
+    out = []
+    labels = frame[[target]]
+    for share in SPLIT_SHARES:
+        try:
+            train, test, _ = split_rows(labels, target=target, task_type=task_type, test_size=share)
+        except catalog.CatalogError:
+            continue
+        entry = {"test_size": share, "train_rows": int(len(train)), "test_rows": int(len(test))}
+        if task_type != "regression" and labels[target].nunique() <= SHARE_CLASSES:
+            entry["test_class_counts"] = {c["value"]: c["count"] for c in _class_counts(test[target])}
+        out.append(entry)
+    return out
+
+
 class Split(Step):
     name, identity = "split", "data"
 
@@ -310,12 +332,18 @@ class Split(Step):
         classification = state["task_type"] != "regression"
         facts = {"rows": int(len(frame)), "task_type": state["task_type"], "seed": 2026,
                  "stratified": classification,
-                 "class_counts": _class_counts(frame[state["target"]]) if classification else None}
+                 "class_counts": _class_counts(frame[state["target"]]) if classification else None,
+                 "rows_by_test_size": split_counts(frame, state["target"], state["task_type"])}
+        shares = [f"- test_size {s['test_size']}: {s['train_rows']} training rows, {s['test_rows']} test rows"
+                  + (" (test rows per class: " + ", ".join(f"{k} {v}" for k, v in s["test_class_counts"].items()) + ")"
+                     if s.get("test_class_counts") else "")
+                  for s in facts["rows_by_test_size"]]
         summary = _lines(f"{len(frame)} rows after cleaning; task {state['task_type']}.",
                          "The split is stratified on the target (class shares kept), seed 2026." if classification
                          else "The split is random (regression), seed 2026.",
                          "Classes: " + ", ".join(f"{c['value']} {c['count']}" for c in facts["class_counts"])
-                         if classification else "")
+                         if classification else "",
+                         "Rows for each test share (exact, computed with this seed):", *shares)
         return facts, summary, None
 
     def options(self, state):

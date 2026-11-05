@@ -20,6 +20,7 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 # A number standing alone: not part of a name (letters, digits, underscore around it), with
 # optional thousands separators, decimals, and a percent sign.
 NUMBER = re.compile(r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?(?![\w])")
+MESSAGE = "not found in the facts, please verify"   # shown with every flag (Block L review)
 
 
 def numbers_in(text: str) -> list[str]:
@@ -92,7 +93,8 @@ def unsupported(text: str, allowed: list[Decimal]) -> list[str]:
 
 
 def check(texts: dict[str, str], *given) -> list[dict]:
-    """[{"number", "where"}] for each unsupported number of each text (where: its label)."""
+    """[{"number", "where", "message"}] for each unsupported number of each text (where: its label)."""
     allowed = allowed_numbers(*given)
-    return [{"number": n, "where": where} for where, text in texts.items() for n in unsupported(text, allowed)]
+    return [{"number": n, "where": where, "message": MESSAGE}
+            for where, text in texts.items() for n in unsupported(text, allowed)]
 

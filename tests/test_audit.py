@@ -195,7 +195,7 @@ PAYLOAD = {"step": "split", "summary": "300 rows after cleaning.",
                               "ranked": [{"option": "split", "params": {"test_size": 0.2}, "reason": "The default."}],
                               "dropped": [{"option": "split", "params": {"test_size": 0.9}, "reason": "r",
                                            "errors": ["test_size: at most 0.5"]}],
-                              "number_flags": [{"number": "0.9", "where": "reason 1 (split)"}],
+                              "number_flags": [{"number": "0.9", "where": "reason 1 (split)", "message": "not found in the facts, please verify"}],
                               "fallback_reason": None, "note": "The agent's options, best first."},
            "agent": {"model": "qwen3.5:9b", "latency_s": 4.2, "error": None},
            "options": [{"option": "split", "description": "Split the rows."},
@@ -248,7 +248,7 @@ def test_show_prints_the_pause_for_a_person(tmp_path):
     assert "Agent (qwen3.5:9b, 4.2 s): analysis\n  300 rows are enough." in text
     assert '  1. split {"test_size": 0.2}\n     The default.' in text
     assert "(an invalid option was dropped: split - test_size: at most 0.5)" in text
-    assert "! 0.9 (reason 1 (split)) is not in the facts: check it" in text and f"python -m host.chat {RUN}" in text
+    assert "! 0.9 (reason 1 (split)): not found in the facts, please verify" in text and f"python -m host.chat {RUN}" in text
     assert copy.deepcopy(VIEW) == run.read("view.json")
     assert json.loads((run.path / "view.json").read_text())["step"] == "split"
 

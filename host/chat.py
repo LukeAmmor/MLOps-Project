@@ -39,7 +39,7 @@ def render(turn: dict) -> str:
     for d in turn.get("dropped") or []:
         lines.append(f"  (dropped, invalid: {d.get('option')} - {'; '.join(d['errors'])})")
     for flag in turn.get("number_flags") or []:
-        lines.append(f"  ! {flag['number']} ({flag['where']}) is not in the facts: check it")
+        lines.append(f"  ! {flag['number']} ({flag['where']}): {flag.get('message', 'not found in the facts, please verify')}")
     return "\n".join(lines)
 
 

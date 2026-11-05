@@ -164,21 +164,22 @@ def test_an_explanation_with_an_invented_number_is_flagged():
     llm = FakeLLM({"explanation": text}, tool="submit_explanation")
     rec = recommend.recommend("gate", context | {"options": OPTIONS[1:]}, lambda **_: llm, validate)["recommendation"]
     assert rec["source"] == "agent" and rec["mode"] == "explain" and rec["ranked"] == [] and rec["analysis"] == text
-    assert rec["number_flags"] == [{"number": "12%", "where": "explanation"}]      # 0.98, 0.5, 0.55 are in the facts
+    assert rec["number_flags"] == [{"number": "12%", "where": "explanation", "message": numbers.MESSAGE}]      # 0.98, 0.5, 0.55 are in the facts
     assert llm.sent[0]["tools"][0]["function"]["name"] == "submit_explanation"
 
 
 def test_the_analysis_may_quote_its_options_parameters():
     analysis = "A test share of 0.25 keeps more rows of class yes than 0.2; 0.4 is not proposed."
     rec = run(FakeLLM(GOOD | {"analysis": analysis}))["recommendation"]
-    assert rec["number_flags"] == [{"number": "0.4", "where": "analysis"}]
+    assert rec["number_flags"] == [{"number": "0.4", "where": "analysis", "message": numbers.MESSAGE}]
 
 
 def test_a_reason_may_quote_its_own_parameters_but_not_invent():
     options = [{"option": "split", "params": {"test_size": 0.25}, "reason": "Keeps 0.25 of the rows, 150 of them."},
                {"option": "split", "params": {"test_size": 0.2}, "reason": "The default."}]
     rec = run(FakeLLM(GOOD | {"options": options}))["recommendation"]
-    assert rec["number_flags"] == [{"number": "150", "where": "reason 1 (split)"}]
+    assert rec["number_flags"] == [{"number": "150", "where": "reason 1 (split)", "message": numbers.MESSAGE}]
+    assert numbers.MESSAGE == "not found in the facts, please verify"
 
 
 def test_every_step_has_a_versioned_prompt():

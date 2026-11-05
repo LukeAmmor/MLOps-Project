@@ -193,7 +193,7 @@ def show(run: RunDir) -> str:
         for d in rec["dropped"]:
             lines.append(f"  (an invalid option was dropped: {d.get('option')} - {'; '.join(d['errors'])[:300]})")
         for flag in rec["number_flags"]:
-            lines.append(f"  ! {flag['number']} ({flag['where']}) is not in the facts: check it")
+            lines.append(f"  ! {flag['number']} ({flag['where']}): {flag.get('message', 'not found in the facts, please verify')}")
     lines += [f"Recommendation: {rec['note']}", "", "Options (catalog tools):"]
     for option in payload["options"]:
         schema = payload["parameters"][option["option"]]

@@ -182,6 +182,12 @@ def test_a_full_run_driven_by_scripted_decisions(setup):
     # the fail-safe shows the step's whole catalog: every model of the task, unranked
     assert [o["option"] for o in records[3]["options"]] == ["logistic_regression", "random_forest",
                                                             "hist_gradient_boosting", "stop_run"]
+    # the split facts list the exact rows of each test share; the chosen share's match what ran
+    shares = {s["test_size"]: s for s in records[2]["profile"]["facts"]["rows_by_test_size"]}
+    assert sorted(shares) == [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5]
+    ran = records[2]["result"]["summary"]
+    assert (shares[0.25]["train_rows"], shares[0.25]["test_rows"]) == (ran["train_rows"], ran["test_rows"])
+    assert sum(shares[0.25]["test_class_counts"].values()) == ran["test_rows"]
 
     # each container ran only its own identity's steps, and stopped where another identity takes over
     assert [c for c in runner.calls if c[0] == "advance"] == [
@@ -650,7 +656,8 @@ def test_agents_recommend_and_the_record_says_whether_the_person_followed(setup)
     assert by_step["split"]["rejected"][0]["followed_agent"] == "custom"
     assert by_step["split"]["rejected"][0]["request"] == "Use a time-based split on signup"
     assert by_step["model"]["chat"][0]["question"] == "Is there a non-linear option?"
-    assert by_step["gate"]["recommendation"]["number_flags"] == [{"number": "0.999", "where": "explanation"}]
+    assert by_step["gate"]["recommendation"]["number_flags"] == [{"number": "0.999", "where": "explanation",
+                                                                   "message": "not found in the facts, please verify"}]
     for record in records:
         audit.validate(record)
         agent = record["agent"]
