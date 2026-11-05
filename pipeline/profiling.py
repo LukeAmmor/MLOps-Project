@@ -28,7 +28,9 @@ Task type of a chosen target (detect_task):
   fewer than 2 distinct values          unusable
   exactly 2                             binary
   numbers, all whole, 3 to 10 values    multiclass (regression offered as alternative)
-  numbers otherwise                     regression (multiclass offered if whole, up to 20)
+  numbers otherwise                     regression (multiclass offered if whole, up to 20); "numbers"
+                                        means at least 95% of the values: the others are counted
+                                        (not_numbers) and drop_missing_target removes them
   labels, 3 to 20 values                multiclass
   labels, more than 20                  unusable (too many classes, and not numbers)
 
@@ -241,24 +243,30 @@ def detect_task(values: pd.Series, kind: str | None = None) -> dict:
     present = values.dropna().astype(str)
     k = int(present.nunique())
     numbers = as_numbers(present)
-    is_number = len(present) > 0 and numbers.notna().all() and kind != "boolean"
-    whole = is_number and _is_whole(numbers)
+    share = float(numbers.notna().mean()) if len(present) else 0.0
+    is_number = share >= NUMERIC_SHARE and kind != "boolean"
+    not_numbers = int(numbers.isna().sum()) if is_number else 0
+    whole = is_number and _is_whole(numbers.dropna())
+    k_numbers = int(numbers.nunique())
 
-    def task(task_type, rule, alternatives=()):
-        return {"task_type": task_type, "alternatives": list(alternatives), "rule": rule, "classes": k}
+    def task(task_type, rule, alternatives=(), bad=0):
+        return {"task_type": task_type, "alternatives": list(alternatives), "rule": rule, "classes": k,
+                "not_numbers": bad}
 
     if k < 2:
         return task("unusable", "fewer than 2 distinct values: nothing to predict")
     if k == 2:
         return task("binary", "exactly 2 distinct values")
-    if is_number:
-        if whole and k <= MAX_INT_CLASSES:
-            return task("multiclass", f"whole numbers with {k} distinct values (at most {MAX_INT_CLASSES})",
-                        ["regression"])
-        alternatives = ["multiclass"] if whole and k <= MAX_INT_CLASSES_ALT else []
-        return task("regression", f"numbers with {k} distinct values" + (", not all whole" if not whole else
-                                                                          f" (more than {MAX_INT_CLASSES})"),
-                    alternatives)
+    if is_number and not not_numbers and whole and k <= MAX_INT_CLASSES:
+        return task("multiclass", f"whole numbers with {k} distinct values (at most {MAX_INT_CLASSES})",
+                    ["regression"])
+    if is_number and (not not_numbers or not (whole and k_numbers <= MAX_INT_CLASSES)):
+        alternatives = ["multiclass"] if whole and k_numbers <= MAX_INT_CLASSES_ALT and not not_numbers else []
+        rule = f"numbers with {k_numbers} distinct values" + (", not all whole" if not whole else
+                                                                 f" (more than {MAX_INT_CLASSES})")
+        if not_numbers:
+            rule += f"; {not_numbers} values are not numbers (drop_missing_target removes them)"
+        return task("regression", rule, alternatives, not_numbers)
     if k <= MAX_LABEL_CLASSES:
         return task("multiclass", f"{k} distinct labels (at most {MAX_LABEL_CLASSES})")
     return task("unusable", f"{k} distinct labels: too many classes (more than {MAX_LABEL_CLASSES}), and not "
@@ -397,6 +405,9 @@ def find_issues(profile: dict) -> list[dict]:
             add(leak["severity"], f"leakage_{leak['code']}", f"{leak['column']}: {leak['reason']}", leak["column"])
         if target["missing"]:
             add("high", "target_missing", f"{target['missing']} rows have no target value", target["column"])
+        if target.get("not_numbers") and target["task_type"] == "regression":
+            add("high", "target_not_numbers", f"{target['not_numbers']} target values are not numbers",
+                target["column"])
         if target.get("smallest_class") is not None:
             if target["smallest_class"] < 2:
                 add("high", "rare_class", "a class has a single row: a stratified split is impossible",

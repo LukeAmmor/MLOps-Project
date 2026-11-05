@@ -185,11 +185,22 @@ def test_a_name_marks_an_id_only_when_values_are_mostly_distinct():
     ([f"{i / 7:.2f}" for i in range(30)], "regression", []),
     ([f"label{i}" for i in range(30)], "unusable", []),
     (["only"], "unusable", []),
+    ([f"{i * 1.5}" for i in range(39)] + ["unknown"], "regression", []),      # 39 of 40 values are numbers
+    ([str(i % 5 + 1) for i in range(39)] + ["n/a"], "multiclass", []),        # a rating with a bad label: 6 labels
 ])
 def test_task_type_rules(values, task, alternatives):
     detected = detect_task(pd.Series(values, dtype="str"))
     assert (detected["task_type"], detected["alternatives"]) == (task, alternatives)
     assert detected["rule"]
+
+
+def test_a_regression_target_with_a_few_values_that_are_not_numbers():
+    frame = frame_of(x=[str(i) for i in range(40)], y=[f"{i * 1.5}" for i in range(39)] + ["unknown"])
+    profile = build_profile(frame, target="y")
+    target = profile["target"]
+    assert target["task_type"] == "regression" and target["not_numbers"] == 1
+    assert "1 values are not numbers (drop_missing_target removes them)" in target["rule"]
+    assert any(i["code"] == "target_not_numbers" and i["severity"] == "high" for i in profile["issues"])
 
 
 def test_multiclass_target_balance_and_rare_class():
