@@ -11,10 +11,12 @@ full catalog. The full brief is [`CLAUDE.md`](CLAUDE.md).
 
 **Where it stands:** Phase 6 restructured the repository (Block 0 inventory:
 [`docs/phase6_block0_inventory.md`](docs/phase6_block0_inventory.md); Block 1: the old pipelines removed,
-the shared infrastructure moved). The generic core (ingest and profiling, tool catalog, LangGraph graph
-with a human decision at each step, step agents) is built in Phase 7. What runs today is the shared
-infrastructure: storage with per-step identities, write-once records, registry, human approval, the
-canary release on Kubernetes, CI and notifications.
+the shared infrastructure moved). Phase 7 builds the generic core: ingest and profiling, the tool catalog
+and the LangGraph graph with a human decision at each step are done (Blocks I to K); the step agents come
+in Block L, so today every step shows its full catalog unranked (the fail-safe path) and the person
+decides from the command line (Streamlit in Block M). The shared infrastructure runs as before: storage
+with per-step identities, write-once records, registry, human approval, the canary release on
+Kubernetes, CI and notifications.
 
 Demonstration dataset so far: [UCI Default of Credit Card Clients](https://archive.ics.uci.edu/dataset/350)
 (30,000 rows, CC BY 4.0). It is never committed; it lives in `~/data` and in the `raw-data` bucket.
@@ -24,8 +26,15 @@ Demonstration dataset so far: [UCI Default of Credit Card Clients](https://archi
 - [x] Phase 6, Block 0: tag `classic-final`, inventory of the old code and its credit-dataset assumptions
 - [x] Phase 6, Block 1: classic and agentic pipelines removed (kept at tags), shared infrastructure moved
   to `host/` and `pipeline/tasks.py`, one fixed canary rule for every release, workflows only for the owner
-- [ ] Phase 7: generic core (Blocks I to L); Phase 8: interface and serving (M, N); Phase 9: generality
-  and evidence (O); Phase 10: delivery
+- [ ] Phase 7: generic core
+  - [x] Block I: ingest any CSV, deterministic profile (column kinds the person may retype, task type,
+    leakage, issues), stored by SHA-256
+  - [x] Block J: tool catalog with typed parameters (row operations, split, fitted transforms, models
+    and Dummy baselines, metrics)
+  - [x] Block K: the pipeline as a LangGraph graph that waits for a person in a saved checkpoint, see
+    [Pipeline graph](#pipeline-graph)
+  - [ ] Block L: step agents (recommend only), generic quality gate
+- [ ] Phase 8: interface and serving (M, N); Phase 9: generality and evidence (O); Phase 10: delivery
 
 Old direction (classic vs agentic comparison on the credit dataset), closed on Nov 5, 2026. Its code is
 at tag `classic-final` (agents as frozen for Phase 5: `agents-frozen-v1`); its logs and results stay in
@@ -54,10 +63,10 @@ at tag `classic-final` (agents as frozen for Phase 5: `agents-frozen-v1`); its l
 |---|---|
 | `infra/` | Compose stack, MLflow, pipeline and release images, IAM policies, bootstrap jobs, Kubernetes namespace and release identity (`k8s/`) |
 | `configs/` | Declarative settings: `quality_gate.yaml` (data and QA rules, each switchable; made generic in Block L) |
-| `pipeline/` | Code that runs in the step containers: `tasks.py`, the container entry point (`python -m pipeline.tasks <task>`): the data tasks (ingest, profile), the registry tasks (register, record the gate decision, approve) and the release tasks; `ingest.py` (read any CSV, refuse what cannot be taken, store the file by SHA-256), `profiling.py` (deterministic profile: column kinds, target task type, leakage, issues, compact agent summary); `catalog/`, the tool catalog (everything the pipeline may execute, with typed parameters: row operations, split, fitted transforms, models and Dummy baselines, metrics). Phase 7 adds the LangGraph graph here |
-| `host/` | Host side, standard library only, no credentials: `containers.py` (starts one-shot step containers, image build, recorder, who started it), `release.py` (release command), `approve.py` (human approval command), `notify.py` (Discord messages and CI job summaries) |
+| `pipeline/` | Code that runs in the step containers: `tasks.py`, the container entry point (`python -m pipeline.tasks <task>`): the data tasks (ingest, profile), the registry tasks (register, record the gate decision, approve) and the release tasks; `ingest.py` (read any CSV, refuse what cannot be taken, store the file by SHA-256), `profiling.py` (deterministic profile: column kinds, target task type, leakage, issues, compact agent summary); `catalog/`, the tool catalog (everything the pipeline may execute, with typed parameters: row operations, split, fitted transforms, models and Dummy baselines, metrics, and each step's decision options); `steps.py` (the eight steps: facts, options, checks, execution) and `flow.py` (the LangGraph graph, its SQLite checkpoints, the tasks advance and check_decision) |
+| `host/` | Host side, standard library only, no credentials: `containers.py` (starts one-shot step containers, image build, recorder, who started it), `release.py` (release command), `approve.py` (human approval command), `notify.py` (Discord messages and CI job summaries); the graph's host side: `runs.py` (run folders, start, status, show, retry), `watcher.py` (starts the container that continues a run), `decide.py` (a person's decision, checked then filed) |
 | `agents/` | Agent framework: `llm.py` (Ollama client, the fixed LLM settings), `loop.py` (LangGraph tool loop that fails closed). The step agents come in Block L |
-| `tools/` | Shared tools: `storage`, `datasets`, `run_record`, `registry`, `approval` (the one approval path), `release`, `model_file`; credit-dataset tools made generic in place during Phase 7: `data`, `training`, `evaluation`, `quality_gate` |
+| `tools/` | Shared tools: `storage`, `datasets`, `run_record`, `audit` (one record per decision), `registry`, `approval` (the one approval path), `release`, `model_file`; credit-dataset tools made generic in place during Phase 7: `data`, `training`, `evaluation`, `quality_gate` |
 | `serving/` | FastAPI model API (`app.py`), its image (one approved model baked in), and deliberately broken variants for the failing-deployment scenarios (`faults/`) |
 | `approval_ui/` | Streamlit approval interface: `app.py` (the page), `data.py` (what it reads, and the decision through `tools/approval.py`), `text.py` (plain-language statuses and checks) |
 | `.github/workflows/` | CI/CD on the self-hosted runner, every job for the owner only: `tests.yml` (every push), `release.yml` (started by hand) |
@@ -76,10 +85,14 @@ python3 infra/init_env.py
 # Start core services; init jobs create buckets, RustFS users and MLflow users
 docker compose --env-file .env -f infra/docker-compose.yml up -d --build --wait
 
-# No pipeline run command for now: the old pipelines were removed in Phase 6 Block 1 (tag
-# classic-final); the new one is started from the Block K graph, and in CI from a new Pipeline
-# workflow (Block N). The study uploads already in RustFS stay; the scripts that built them are at
-# tag classic-final.
+# A pipeline run (Block K; Streamlit replaces the decide command in Block M, a Pipeline workflow
+# starts runs in CI in Block N). The watcher moves runs forward; stop it any time, nothing is lost
+python3 -m host.watcher [--notify]                  # in its own terminal; --once: do what can be done, exit
+python3 -m host.runs start data.csv [--by "Name"]   # builds the images, files the start request
+python3 -m host.runs status                         # every run and where it stands
+python3 -m host.runs show <run_id>                  # the pause: facts, options and their parameters
+python3 -m host.decide <run_id> <option> ['<JSON parameters>'] --by "Full Name"
+python3 -m host.runs retry <run_id>                 # after a failure has been looked at
 
 # Human approval of a run awaiting it: the only way into production. Same path in the approval
 # interface (http://localhost:8501, started below)
@@ -206,6 +219,9 @@ person's decision, or the fixed canary rule). The pipeline image holds `pipeline
 
 | Task | Step | Does |
 |---|---|---|
+| advance | the step owning the run's next node | starts a run (data) or continues it with a decision; see [Pipeline graph](#pipeline-graph) |
+| check_decision | the step the run waits at | checks a decision against the catalog and the data, changes nothing |
+| ingest, profile | data | store a CSV and profile it; profile again with the person's choices (Block I) |
 | register | registry | copies a model from MLflow to `models/candidates/<run>/` after checking its hash, with metadata |
 | record_gate_decision | registry | records the QA gate result and decision next to the candidate (made generic in Block L) |
 | approve | registry | records a person's decision; on approve, `models/production.json` points at the candidate |
@@ -216,6 +232,50 @@ Production changes only through `host/approve.py` or the approval interface, bot
 gate, records the approval, and moves `models/production.json` (versioned: the promotion history).
 `tests/test_host.py` checks that the host names only tasks that exist, each in its own step, and that the
 image's dirty-tree check covers everything the image copies.
+
+## Pipeline graph
+
+The pipeline (`pipeline/flow.py`, `pipeline/steps.py`) is a LangGraph graph of eight steps, each with the
+same five stages: PROFILE, RECOMMEND, DECIDE, EXECUTE, RECORD.
+
+| Step | Identity | The person decides |
+|---|---|---|
+| ingest | data | the target, the task type, columns to retype, an optional sensitive attribute |
+| cleaning | data | the cleaning plan: row operations (before the split) and fitted transforms (inside the model) |
+| split | data | the test size (stratified for classification, seed 2026) |
+| model | training | the model and its parameters (the task's three models) |
+| train | training | to train and evaluate (model and Dummy baseline, per-group metrics) |
+| gate | qa | to approve registration, offered only when the gate passed (Block L: the generic gate file) |
+| registry | registry | to register the model as a candidate (production does not change) |
+| release | release | to finish without a release (the release comes back in Block N) |
+
+`stop_run` (with a reason) is offered at every step. RECOMMEND is the fail-safe path until Block L: the
+step's options and tools from the catalog, unranked, with no LLM.
+
+**How a paused run is saved and resumed.** Nothing keeps running while a run waits for a person:
+
+1. A run is a LangGraph thread whose id is the run id. After every stage, LangGraph saves the run's
+   state (a checkpoint) in one SQLite file on the Docker volume `mlops-graph-state`. The state holds
+   only references (bucket, key, SHA-256 of the data and model files), the decisions and small facts.
+2. At a DECIDE stage the graph calls `interrupt()`: the checkpoint records the question (the facts and
+   the options), and the container exits. The run can wait for hours, or across a reboot.
+3. The person reads the pause (`host.runs show`) and decides (`host.decide`). The decision is checked
+   in the step's own container (an option shown, typed parameters, fits the data). A refused decision
+   is not filed: the run stays paused exactly as it was, and the refusal goes into the audit record.
+4. The watcher (host side) sees the filed decision and starts the container of the step's identity.
+   That container opens the SQLite file, checks the decision again, hands it to the graph, which goes
+   on from the saved checkpoint: EXECUTE, RECORD, then the next steps of the same identity, up to the
+   next DECIDE, where it saves and exits again. Before a step of another identity, the graph stops at
+   a breakpoint; the watcher then starts that identity's container.
+5. The recorder (write-only) stores each audit record once in `reports/runs/<run>/audit/` and logs it
+   to MLflow (`pipeline-audit`).
+
+Stopping the watcher, or the machine, loses nothing: on start, the watcher reads every run's real state
+from the checkpoints (a container with no credentials and no network) and repairs its folders. A
+container stopped in the middle of a stage leaves the checkpoint of the last finished stage, and the
+next container runs that stage again (each stage is written so that running it twice is safe). One
+container at a time updates the file (a lock); several paused runs share it, one thread each. No
+container gets the Docker socket: only the watcher starts containers.
 
 ## History: the classic and agentic pipelines
 

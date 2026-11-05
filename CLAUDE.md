@@ -79,7 +79,9 @@ Phase 10, Delivery (Dec 11 to 24)
 - Tests: all green locally on 2026-11-05 (unit 299 + ui 8; access tests in every container); CI green for both Block 1 pushes (checked by the owner).
 - Phase 7 Block I (ingest and profiling): done (2026-11-05), pipeline/ingest.py, pipeline/profiling.py, data-step tasks ingest and profile.
 - Phase 7 Block J (tool catalog): done (2026-11-05), pipeline/catalog/ (row operations, split, fitted transforms, models and Dummy baselines, metrics, pydantic parameters); TypeCaster and OutlierClipper in tools/model_file.py, TRUSTED_TYPES extended. Choices of Blocks I and J in the "Decisions to review" list of the report (to review). Not wired into tasks yet (Blocks K and L). Left: Blocks K to O, Phases 8 to 10; promotion approval at release (Block N).
-- Next step: Block K, which needs the owner's approval of the graph architecture first (Q7).
+- Phase 7 Block K (graph): done (2026-11-05). Spike confirmed: LangGraph 1.2.18 + langgraph-checkpoint-sqlite 3.1.3 resume a thread from another container. pipeline/steps.py (eight steps), pipeline/flow.py (graph, checkpoints, tasks advance/check_decision), tools/audit.py, host/runs.py, host/watcher.py, host/decide.py; volume mlops-graph-state on the five steps; recorder on MLflow (pipeline-audit only). Live run agentic-20261105T193238Z-238971 (synthetic churn CSV, decisions signed "Claude Code (live test)") went through all eight steps and five identities, including a watcher stopped mid-training; its candidate is in models/candidates/ (no run record, so not in the approval interface; production unchanged). Choices in the Block K "Decisions to review" list of the report (to review).
+- Tests: unit 536 + ui 8, access tests in every container, green on 2026-11-05.
+- Next step: Block L (step agents, generic quality gate), after the owner's review of Block K.
 
 ## Environment
 - Windows with WSL2 Ubuntu. All work happens in ~/MLOps-Project inside Ubuntu.
