@@ -4,7 +4,7 @@ is 1 - p. Readiness and health checks cannot see it; only the smoke-prediction c
 which compares the pod's scores with the registry model's, catches it.
 
 Never part of the production image: serving/faults/Dockerfile layers it on top of a
-real serving image, for pipeline_classic/release.py deploy --fault wrong_scores.
+real serving image, for host/release.py deploy --fault wrong_scores.
 """
 from serving import app as serving_app
 

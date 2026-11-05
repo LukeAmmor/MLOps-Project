@@ -76,7 +76,7 @@ def test_human_approval_never_runs_in_ci(path):
 def test_every_job_notifies_a_failure_the_orchestrator_could_not_report(path):
     for job in load(path)["jobs"].values():
         last = job["steps"][-1]
-        assert last["run"].strip() == "python3 -m pipeline_classic.notify job-failed"
+        assert last["run"].strip() == "python3 -m host.notify job-failed"
         assert last["env"] == {"JOB_STATUS": "${{ job.status }}"}
         assert "failure()" in last["if"] and "cancelled()" in last["if"]
         orchestrator = [s["id"] for s in job["steps"] if s.get("id")]

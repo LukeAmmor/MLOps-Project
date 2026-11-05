@@ -1,15 +1,16 @@
 """Discord notifications and CI job summaries (host side, standard library only).
 
-The host orchestrators announce how each run or release ended: a pipeline run awaiting
-approval, stopped by a rule or failed (run.py, both pipelines), with the concerns the agents
-raised for the approver, in the same message; a release promoted, rolled back by its
-checks or by an operator, unchanged, refused or failed (release.py), with who decided and the
-concerns the release agent raised, in the same message. The same text goes
+The host announces how each run or release ended: a pipeline run awaiting approval,
+stopped by a rule or failed, from its run record, with the concerns agents raised for the
+approver, in the same message (the run record's message: Block N adapts it, with a
+"waiting for a decision" message, to the new pipeline); a release promoted, rolled back by
+its checks or by an operator, unchanged, refused or failed (host/release.py), with who
+decided, in the same message. The same text goes
 to the GitHub job summary when the process runs in a workflow. The workflows
 (.github/workflows/) post only when a job fails or is cancelled before an orchestrator
 could report (JOB_STATUS: the job's status, failure or cancelled):
 
-    JOB_STATUS=failure python3 -m pipeline_classic.notify job-failed
+    JOB_STATUS=failure python3 -m host.notify job-failed
 
 The webhook URL is DISCORD_WEBHOOK_URL from the environment, else from the .env file
 the orchestrators use (MLOPS_ENV_FILE, default the repository's .env). It stays on the
@@ -99,7 +100,7 @@ def pipeline_message(record: dict) -> str:
     if status == "awaiting_approval":
         lines += [f"Decide in the approval interface: {APPROVAL_UI_URL}",
                   "or on the host (--decision reject to reject):",
-                  f'`python3 -m pipeline_classic.approve {run_id} --decision approve --approver "Full Name" '
+                  f'`python3 -m host.approve {run_id} --decision approve --approver "Full Name" '
                   f'--reason "..."`']
     if trigger.get("ci_run"):
         lines.append(f"CI run: {trigger['ci_run']}")
@@ -195,7 +196,7 @@ def announce(content: str, *, env_file: Path, environ=os.environ, opener=urllib.
 
 
 def main() -> int:
-    from pipeline_classic.run import ENV_FILE
+    from host.containers import ENV_FILE
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)

@@ -3,8 +3,8 @@ fixed canary rule: approval checks and refusals, canary checks, promotion, autom
 and manual rollback, the deployment manifest and the deployment report. The cluster is
 an in-memory fake of the credit-serving namespace with the calls release makes. Also the
 automatic rollback before anything is decided, the checks as a floor for any `decide`,
-the same rule for a run of either pipeline, the host side (pipeline_classic/release.py)
-and the HTTP client of the real cluster. The release agent's tests are kept at tag
+the same rule for a run of either pipeline, the host side (host/release.py) and the
+HTTP client of the real cluster. The release agent's tests are kept at tag
 agents-frozen-v1."""
 import argparse
 import copy
@@ -15,8 +15,8 @@ import urllib.error
 
 import pytest
 
-from pipeline_classic import release as host_release
-from pipeline_classic import rules, steps
+from host import release as host_release
+from pipeline import tasks
 from tests.fakes import COMMIT, FakeCluster, MemoryS3, candidate, credit_table, image
 from tools import release
 from tools.model_file import load_model, predict_scores
@@ -363,10 +363,10 @@ def test_report_records_who_asked_how_and_for_what(kind, requested, message):
 
 def test_a_failed_image_build_keeps_the_request_as_asked(monkeypatch):
     # The failure reason is the outcome's, not the requester's (a rollback reason).
-    monkeypatch.setattr(steps, "s3_client", MemoryS3)
+    monkeypatch.setattr(tasks, "s3_client", MemoryS3)
     requested = {"by": "tester", "via": "manual", "target": "production"}
-    out = steps.STAGES["release_failed"]({"deployment_id": DEPLOYMENT, "requested": requested,
-                                          "reason": "image build or push failed: no space left"}, rules)["outputs"]
+    out = tasks.TASKS["release_failed"]({"deployment_id": DEPLOYMENT, "requested": requested,
+                                         "reason": "image build or push failed: no space left"})["outputs"]
     assert out["report"]["requested"] == requested
     assert out["report"]["outcome"] == {"status": "failed", "reason": "image build or push failed: no space left"}
 
@@ -397,12 +397,12 @@ def test_host_side_mirrors_the_release_constants():
 def test_host_deploy_stops_at_a_refusal_without_building(monkeypatch, tmp_path):
     # Found live: the host looked for a key release_prepare never returns, and crashed
     # after the refusal had been stored.
-    monkeypatch.setattr(steps, "s3_client", MemoryS3)  # empty registry: nothing approved
-    stages = []
+    monkeypatch.setattr(tasks, "s3_client", MemoryS3)  # empty registry: nothing approved
+    called = []
 
-    def release_stage(stage, inputs, timeout=900, module="pipeline_classic.steps"):
-        stages.append(stage)
-        return steps.STAGES[stage](inputs, rules)["outputs"]
+    def release_task(task, inputs, timeout=900):
+        called.append(task)
+        return tasks.TASKS[task](inputs)["outputs"]
 
     def must_not_build(*args, **kwargs):
         raise AssertionError("a refused release must not build an image")
@@ -410,11 +410,11 @@ def test_host_deploy_stops_at_a_refusal_without_building(monkeypatch, tmp_path):
     monkeypatch.setattr(host_release, "git_state", lambda: (COMMIT, False))
     monkeypatch.setattr(host_release, "build_step_images", lambda commit: None)
     monkeypatch.setattr(host_release, "check_services", lambda: None)
-    monkeypatch.setattr(host_release, "release_stage", release_stage)
+    monkeypatch.setattr(host_release, "release_task", release_task)
     monkeypatch.setattr(host_release, "build_serving_image", must_not_build)
     args = argparse.Namespace(run=RUN_A, fault=None, allow_dirty=False, out=tmp_path, no_notify=True)
     assert host_release.deploy(args, {"by": "tester", "via": "manual"}) == 3
-    assert stages == ["release_prepare"]
+    assert called == ["release_prepare"]
     [saved] = tmp_path.glob("deploy-*.json")
     report = json.loads(saved.read_text())
     assert report["outcome"]["status"] == "refused" and RUN_A in report["outcome"]["reason"]
@@ -424,13 +424,13 @@ def test_host_deploy_stops_at_a_refusal_without_building(monkeypatch, tmp_path):
 def test_host_releases_a_run_of_either_pipeline_through_the_same_release_step(monkeypatch, tmp_path, models):
     s3 = MemoryS3()
     candidate(s3, AGENTIC_RUN, models[1])
-    monkeypatch.setattr(steps, "s3_client", lambda: s3)
+    monkeypatch.setattr(tasks, "s3_client", lambda: s3)
     calls = []
 
-    def release_stage(stage, inputs, timeout=900, module="pipeline_classic.steps"):
-        calls.append((stage, module, inputs))
-        if stage == "release_prepare":
-            return steps.STAGES[stage](inputs, rules)["outputs"]
+    def release_task(task, inputs, timeout=900):
+        calls.append((task, inputs))
+        if task == "release_prepare":
+            return tasks.TASKS[task](inputs)["outputs"]
         report = release.closed_report(deployment_id=inputs["deployment_id"], kind="deploy",
                                        requested=inputs["requested"], status="failed", reason="stopped by the test")
         return {"report": report, "report_ref": {}}
@@ -438,13 +438,12 @@ def test_host_releases_a_run_of_either_pipeline_through_the_same_release_step(mo
     monkeypatch.setattr(host_release, "git_state", lambda: (COMMIT, False))
     monkeypatch.setattr(host_release, "build_step_images", lambda commit: None)
     monkeypatch.setattr(host_release, "check_services", lambda: None)
-    monkeypatch.setattr(host_release, "release_stage", release_stage)
+    monkeypatch.setattr(host_release, "release_task", release_task)
     monkeypatch.setattr(host_release, "build_serving_image", lambda *args: image("a"))
     args = argparse.Namespace(run=AGENTIC_RUN, fault=None, allow_dirty=False, out=tmp_path, no_notify=True)
     host_release.deploy(args, {"by": "tester", "via": "manual"})
-    (prepare, prepare_module, _), (deploy_, deploy_module, inputs) = calls
+    (prepare, _), (deploy_, inputs) = calls
     assert (prepare, deploy_) == ("release_prepare", "release_deploy")
-    assert prepare_module == deploy_module == "pipeline_classic.steps"
     assert inputs["target_run_id"] == AGENTIC_RUN and "decision_layer" not in inputs
 
 

@@ -3,7 +3,7 @@ recorder) gets only its own credentials and only the networks it needs, and none
 anything from the host (experiments/ holds the upload -> scenario mapping, which
 only setup and the unit tests may mount). Only release gets the cluster credential and
 the image with kubectl; the image registry listens on localhost only; no service gets
-the Discord webhook URL, which stays on the host (pipeline_classic/notify.py). The
+the Discord webhook URL, which stays on the host (host/notify.py). The
 approval interface has its own identity, the storage network only, its own image, no
 mount, and a port bound to localhost.
 
@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ENV_FILE = Path(os.environ.get("MLOPS_ENV_FILE") or ROOT / ".env")  # as pipeline_classic/run.py
+ENV_FILE = Path(os.environ.get("MLOPS_ENV_FILE") or ROOT / ".env")  # as host/containers.py
 STEPS = ["data", "training", "qa", "registry", "release"]
 IDENTITIES = STEPS + ["recorder"]  # the recorder writes run records; same isolation rules
 MLFLOW_STEPS = {"training", "registry"}

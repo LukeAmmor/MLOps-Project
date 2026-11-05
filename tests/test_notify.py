@@ -1,5 +1,5 @@
 """Unit tests (no network) for the Discord notifications and CI job summaries
-(pipeline_classic/notify.py): what each pipeline and release outcome says, and that the
+(host/notify.py): what each pipeline and release outcome says, and that the
 webhook URL stays secret. Release messages are built from the recorded Block F reports."""
 import json
 import urllib.error
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from pipeline_classic import notify
+from host import notify
 
 ROOT = Path(__file__).resolve().parent.parent
 BLOCK_F = ROOT / "experiments" / "results" / "block_f"
@@ -44,7 +44,7 @@ def test_awaiting_approval_shows_the_qa_evidence_and_how_to_decide():
     assert message.startswith("⏳ **Pipeline run awaiting approval**: `" + RUN)
     assert "Upload `upload-02`, gate `configs/quality_gate.yaml`, commit `fffffff`" in message
     assert "- min_roc_auc: 0.7874 (threshold 0.7), pass" in message
-    assert f"python3 -m pipeline_classic.approve {RUN} --decision approve" in message
+    assert f"python3 -m host.approve {RUN} --decision approve" in message
     assert "Decide in the approval interface: http://localhost:8501" in message
     assert "CI run" not in message
     ci = notify.pipeline_message(record("awaiting_approval", via="ci", ci_run=CI_RUN))

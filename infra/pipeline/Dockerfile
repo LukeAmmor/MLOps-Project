@@ -43,14 +43,14 @@ RUN useradd --uid 10010 --user-group --create-home pipeline
 WORKDIR /app
 COPY pytest.ini ./
 COPY tools/ tools/
-COPY pipeline_classic/ pipeline_classic/
+COPY pipeline/ pipeline/
 COPY agents/ agents/
 COPY serving/ serving/
 COPY configs/ configs/
 COPY experiments/ experiments/
 COPY tests/ tests/
 
-# Commit the code was built from, set by pipeline_classic/run.py
+# Commit the code was built from, set by host/containers.py and host/release.py
 # (docker compose build --build-arg GIT_COMMIT=...); .git is not in the build
 # context. Last, so a new commit only rebuilds this layer and the code above.
 # GIT_PYTHON_REFRESH silences MLflow's search for a git binary (there is none).

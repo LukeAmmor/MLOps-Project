@@ -45,7 +45,7 @@ defaults:
 jobs:
   release:
     runs-on: [self-hosted, linux, x64, mlops-wsl]
-    # Above the orchestrator's own stage limit (15 min, pipeline_classic/release.py), so a stuck
+    # Above the orchestrator's own task limit (15 min, host/release.py), so a stuck
     # stage is killed and reported by the orchestrator first. The orchestrator step has no step
     # timeout: that would end as a failed step, which Notify takes as already reported; a job
     # timeout cancels the job instead, and Notify posts it.
@@ -69,12 +69,12 @@ jobs:
           REASON: ${{ inputs.reason }}
         run: |
           if [ "$ACTION" = rollback ]; then
-            python3 -m pipeline_classic.release rollback --reason "$REASON"
+            python3 -m host.release rollback --reason "$REASON"
           else
             args=(deploy)
             if [ -n "$RUN_ID" ]; then args+=(--run "$RUN_ID"); fi
             if [ "$FAULT" != none ]; then args+=(--fault "$FAULT"); fi
-            python3 -m pipeline_classic.release "${args[@]}"
+            python3 -m host.release "${args[@]}"
           fi
 
       - name: Notify (only if the release could not report)
@@ -82,4 +82,4 @@ jobs:
         timeout-minutes: 2
         env:
           JOB_STATUS: ${{ job.status }}
-        run: python3 -m pipeline_classic.notify job-failed
+        run: python3 -m host.notify job-failed

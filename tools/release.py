@@ -928,5 +928,5 @@ def rollback(s3, cluster, *, deployment_id: str, requested: dict, ready_timeout_
 
 
 def model_b64(model_bytes: bytes) -> str:
-    """The model file for the host-side image build (pipeline_classic/release.py)."""
+    """The model file for the host-side image build (host/release.py)."""
     return base64.b64encode(model_bytes).decode()

@@ -1,5 +1,5 @@
 # Deliberately broken serving images, for the failing-deployment scenarios only
-# (pipeline_classic/release.py deploy --fault crash|wrong_scores). Each one is a real
+# (host/release.py deploy --fault crash|wrong_scores). Each one is a real
 # serving image (BASE, by digest) plus one layer, so the fault is the only difference;
 # the production image never contains this code. Build context: serving/faults/.
 #   docker build -f serving/faults/Dockerfile --target <fault> --build-arg BASE=<image@digest> serving/faults

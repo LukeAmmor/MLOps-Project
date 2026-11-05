@@ -1,7 +1,7 @@
 # Tests on every push to main, and on demand: the unit tests (no network) and the
 # least-privilege access tests of every pipeline identity against the running stack.
 # Runs on the self-hosted runner in WSL (one job at a time). A failure is posted on
-# Discord (pipeline_classic/notify.py).
+# Discord (host/notify.py).
 name: Tests
 
 on:
@@ -46,4 +46,4 @@ jobs:
         timeout-minutes: 2
         env:
           JOB_STATUS: ${{ job.status }}
-        run: python3 -m pipeline_classic.notify job-failed
+        run: python3 -m host.notify job-failed

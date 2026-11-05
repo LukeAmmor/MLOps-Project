@@ -1,5 +1,5 @@
 """The one way to record a human decision on a run awaiting approval, shared by the
-command line (pipeline_classic/approve.py) and the approval interface (approval_ui/).
+command line (host/approve.py) and the approval interface (approval_ui/).
 
 Two steps, always in this order:
   1. the registry decision (tools.registry.record_approval): refused unless the run is

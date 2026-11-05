@@ -1,5 +1,5 @@
 # Model API image (serving/app.py): the serving code and one approved model file, so one
-# image digest names both. Built on the host by pipeline_classic/release.py after the
+# image digest names both. Built on the host by host/release.py after the
 # release step has checked the approval and verified the model; the model file comes
 # from the named build context "model". Build context: repository root, filtered by
 # serving/Dockerfile.dockerignore.

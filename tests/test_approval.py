@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from approval_ui import data
-from pipeline_classic import approve
+from host import approve
 from tests.fakes import MemoryS3
 from tools import approval, registry
 from tools import run_record as rr
