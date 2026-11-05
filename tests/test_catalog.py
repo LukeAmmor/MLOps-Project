@@ -1,0 +1,496 @@
+"""The tool catalog (pipeline/catalog/): every tool's description and typed parameters,
+the refusals, the row operations and split, the fitted transforms (learned from the
+training rows only), the models and baselines, the metrics, and the skops round trip."""
+import json
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+import skops.io as sio
+from sklearn.metrics import balanced_accuracy_score, f1_score, roc_auc_score
+
+from pipeline import catalog
+from pipeline.catalog import CatalogError, describe, for_task, validate
+from pipeline.catalog.metrics import evaluate, group_metrics, higher_is_better
+from pipeline.catalog.models import BASELINE, build_model, build_pipeline, features_of, prepare_target
+from pipeline.catalog.row_ops import apply, split
+from pipeline.catalog.transforms import build_preprocessor, plan_columns
+from pipeline.profiling import build_profile
+from tools.model_file import TRUSTED_TYPES, OutlierClipper, TypeCaster, dump_model, load_model
+
+ROW_OPS = {"drop_duplicates", "drop_missing_target"}
+TRANSFORMS = {"impute", "clip_outliers", "encode", "scale", "drop_columns"}
+CLASSIFIERS = {"logistic_regression", "random_forest", "hist_gradient_boosting"}
+REGRESSORS = {"ridge", "random_forest_regressor", "hist_gradient_boosting_regressor"}
+METRICS = {"binary": {"roc_auc", "f1_macro", "balanced_accuracy"},
+           "multiclass": {"roc_auc_macro", "f1_macro", "balanced_accuracy"},
+           "regression": {"rmse", "mae", "r2"}}
+
+
+def table(n: int = 300, seed: int = 0, task: str = "binary", shift: float = 0.0, colors=("red", "green", "blue")):
+    """A small table, every value as text (as load_csv gives it): height (numeric, some missing),
+    color (categorical, some missing), word (text, > 50 distinct values), y (the target)."""
+    rng = np.random.default_rng(seed)
+    height = rng.normal(170, 10, n) + shift
+    color = rng.choice(list(colors), n)
+    signal = (height - 170 - shift) / 10 + (color == "red")
+    if task == "binary":
+        y = np.where(signal + rng.normal(0, 0.5, n) > 0.5, "yes", "no")
+    elif task == "multiclass":
+        y = np.select([signal < 0, signal < 1], ["low", "mid"], "high")
+    else:
+        y = [f"{v:.2f}" for v in 50 + 5 * signal + rng.normal(0, 1, n)]
+    frame = pd.DataFrame({
+        "height": [None if i % 10 == 3 else f"{v:.1f}" for i, v in enumerate(height)],
+        "color": [None if i % 13 == 5 else c for i, c in enumerate(color)],
+        "word": [f"w{v}" for v in rng.integers(0, 90, n)],
+        "y": y,
+    })
+    return frame.astype("str").replace("None", np.nan)
+
+
+def profile_of(frame, target="y"):
+    return build_profile(frame, target=target)
+
+
+FULL_PLAN = [
+    {"tool": "impute", "params": {"columns": ["height"], "strategy": "median"}},
+    {"tool": "clip_outliers", "params": {"columns": ["height"]}},
+    {"tool": "scale", "params": {"columns": ["height"], "method": "standard"}},
+    {"tool": "impute", "params": {"columns": ["color"], "strategy": "most_frequent"}},
+    {"tool": "encode", "params": {"columns": ["color"], "method": "onehot"}},
+    {"tool": "drop_columns", "params": {"columns": ["word"]}},
+]
+
+
+# --- the catalog itself ------------------------------------------------------------------------
+
+def test_the_catalog_holds_the_planned_tools():
+    names = set(catalog.CATALOG)
+    assert names == ROW_OPS | {"split"} | TRANSFORMS | CLASSIFIERS | REGRESSORS | \
+        {"dummy_classifier", "dummy_regressor"} | METRICS["binary"] | METRICS["multiclass"] | METRICS["regression"]
+    for task in ("binary", "multiclass"):
+        assert set(for_task(task, kind="model")) == CLASSIFIERS | {"dummy_classifier"}
+        assert set(for_task(task, kind="metric")) == METRICS[task]
+    assert set(for_task("regression", kind="model")) == REGRESSORS | {"dummy_regressor"}
+    assert set(for_task("regression", kind="metric")) == METRICS["regression"]
+    assert BASELINE == {"binary": "dummy_classifier", "multiclass": "dummy_classifier", "regression": "dummy_regressor"}
+
+
+@pytest.mark.parametrize("name", sorted(catalog.CATALOG))
+def test_every_tool_describes_itself_for_the_agent(name):
+    d = describe(name)
+    assert d["name"] == name and d["kind"] in catalog.TOOL_KINDS and len(d["description"]) >= 60
+    assert d["parameters"]["additionalProperties"] is False
+    json.dumps(d)  # the agent receives it as JSON
+    for pname, prop in d["parameters"]["properties"].items():
+        assert prop.get("description"), f"{name}.{pname} has no description"
+
+
+def test_an_unknown_tool_is_an_unsupported_request():
+    for name in ["delete_everything", "", None, 3]:
+        with pytest.raises(CatalogError, match="unsupported request"):
+            validate(name, {})
+    with pytest.raises(CatalogError, match="unknown task type"):
+        for_task("ranking")
+
+
+@pytest.mark.parametrize("name, params, message", [
+    ("split", {"test_size": 0.2, "shuffle": False}, "Extra inputs"),            # unknown name
+    ("split", {"test_size": "0.2"}, "valid number"),                             # text, not a number
+    ("split", {"test_size": 0.9}, "less than or equal to 0.5"),                  # out of range
+    ("split", {"test_size": 0.05}, "greater than or equal to 0.1"),
+    ("random_forest", {"n_estimators": True}, "valid integer"),                  # a bool is not an int
+    ("random_forest", {"n_estimators": 5}, "greater than or equal to 10"),
+    ("random_forest", {"n_estimators": 100.0}, "valid integer"),
+    ("random_forest", {"class_weight": "heavy"}, "class_weight"),
+    ("logistic_regression", {"C": 0}, "greater than or equal to 0.001"),
+    ("impute", {"columns": ["height"], "strategy": "zero"}, "strategy"),
+    ("impute", {"columns": [], "strategy": "mean"}, "at least 1 item"),
+    ("impute", {"columns": "height", "strategy": "mean"}, "valid list"),
+    ("impute", {"columns": ["height", "height"], "strategy": "mean"}, "listed twice"),
+    ("impute", {"columns": ["height"], "strategy": "constant"}, "fill_value is required"),
+    ("impute", {"columns": ["height"], "strategy": "mean", "fill_value": 0}, "fill_value is required"),
+    ("clip_outliers", {"columns": ["height"], "factor": 0.1}, "greater than or equal to 0.5"),
+    ("clip_outliers", {"columns": ["height"], "upper_quantile": 0.5}, "greater than or equal to 0.75"),
+    ("encode", {"columns": ["color"]}, "method"),                                 # required
+    ("scale", {"columns": ["height"], "method": "robust"}, "method"),
+    ("drop_missing_target", {}, "target"),
+])
+def test_bad_parameters_are_refused_with_the_reason(name, params, message):
+    with pytest.raises(CatalogError, match=message):
+        validate(name, params)
+
+
+def test_good_parameters_pass_and_cannot_be_changed_afterwards():
+    p = validate("logistic_regression", {"C": 2, "class_weight": "balanced"})   # an int is a valid float
+    assert p.C == 2 and p.class_weight == "balanced" and p.max_iter == 1000
+    with pytest.raises(Exception):
+        p.C = 5
+    assert validate("split").test_size == 0.2
+
+
+def test_a_model_of_another_task_type_is_refused():
+    with pytest.raises(CatalogError, match="does not apply to a binary task"):
+        validate("ridge", {}, task_type="binary")
+    with pytest.raises(CatalogError, match="does not apply to a regression task"):
+        build_model("logistic_regression", {}, task_type="regression")
+    with pytest.raises(CatalogError, match="not a model"):
+        build_model("impute", {"columns": ["a"], "strategy": "mean"})
+
+
+# --- checks against the profile ----------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def profile():
+    return profile_of(table())
+
+
+@pytest.mark.parametrize("name, params, message", [
+    ("impute", {"columns": ["color"], "strategy": "mean"}, r"works only on numeric columns, not \['color \(categorical\)'\]"),
+    ("impute", {"columns": ["nope"], "strategy": "median"}, "unknown columns"),
+    ("impute", {"columns": ["y"], "strategy": "most_frequent"}, "y is the target"),
+    ("impute", {"columns": ["height"], "strategy": "constant", "fill_value": "zero"}, "need a number"),
+    ("impute", {"columns": ["color"], "strategy": "constant", "fill_value": 0}, "need a text fill_value"),
+    ("impute", {"columns": ["height", "color"], "strategy": "constant", "fill_value": 0}, "two impute steps"),
+    ("clip_outliers", {"columns": ["color"]}, "works only on numeric"),
+    ("scale", {"columns": ["word"], "method": "standard"}, "works only on numeric"),
+    ("encode", {"columns": ["height"], "method": "onehot"}, "works only on boolean/categorical"),
+    ("encode", {"columns": ["word"], "method": "onehot"}, "works only on boolean/categorical"),  # too many values
+    ("drop_columns", {"columns": ["y"]}, "y is the target"),
+    ("drop_missing_target", {"target": "nope"}, "unknown column"),
+])
+def test_parameters_are_checked_against_the_data(profile, name, params, message):
+    validate(name, params)  # valid on their own
+    with pytest.raises(CatalogError, match=message):
+        validate(name, params, profile=profile)
+
+
+def test_parameters_that_fit_the_data_pass(profile):
+    validate("encode", {"columns": ["word"], "method": "ordinal"}, profile=profile)
+    validate("impute", {"columns": ["color"], "strategy": "constant", "fill_value": "unknown"}, profile=profile)
+    validate("impute", {"columns": ["height"], "strategy": "constant", "fill_value": 0}, profile=profile)
+    validate("split", {"test_size": 0.3}, profile=profile)
+
+
+def test_a_split_needs_enough_rows():
+    with pytest.raises(CatalogError, match="too few"):
+        validate("split", {"test_size": 0.1}, profile={"dataset": {"rows": 12}, "columns": []})
+
+
+# --- row operations and split ------------------------------------------------------------------
+
+def test_drop_duplicates_keeps_the_first_copy():
+    frame = pd.DataFrame({"a": ["1", "2", "1", "3", "2"], "y": ["x", "y", "x", "z", "q"]})
+    out, report = apply("drop_duplicates", {}, frame)
+    assert out.to_dict("list") == {"a": ["1", "2", "3", "2"], "y": ["x", "y", "z", "q"]}
+    assert report == {"tool": "drop_duplicates", "params": {}, "rows_before": 5, "rows_after": 4, "rows_removed": 1}
+
+
+def test_drop_missing_target_removes_only_those_rows():
+    frame = pd.DataFrame({"a": ["1", None, "3", "4"], "y": ["x", "y", None, "z"]})
+    out, report = apply("drop_missing_target", {"target": "y"}, frame)
+    assert out["y"].tolist() == ["x", "y", "z"] and out["a"].isna().sum() == 1 and report["rows_removed"] == 1
+    with pytest.raises(CatalogError, match="unknown column"):
+        apply("drop_missing_target", {"target": "label"}, frame)
+    with pytest.raises(CatalogError, match="not a row operation"):
+        apply("split", {}, frame)
+
+
+def test_split_is_stratified_and_repeatable():
+    frame = table(500)
+    train, test, report = split(frame, target="y", task_type="binary", test_size=0.2)
+    assert report == {"tool": "split", "params": {"test_size": 0.2}, "seed": 2026, "stratified": True,
+                      "train_rows": 400, "test_rows": 100}
+    share = frame["y"].value_counts(normalize=True)["yes"]
+    assert abs(train["y"].value_counts(normalize=True)["yes"] - share) < 0.01
+    assert abs(test["y"].value_counts(normalize=True)["yes"] - share) < 0.01
+    again, _, _ = split(frame, target="y", task_type="binary", test_size=0.2)
+    assert again.equals(train)
+    _, _, report = split(table(100, task="regression"), target="y", task_type="regression", test_size=0.25)
+    assert report["stratified"] is False and report["test_rows"] == 25
+
+
+def test_split_refuses_a_missing_target_or_a_single_row_class():
+    frame = pd.DataFrame({"a": [str(i) for i in range(20)], "y": ["p"] * 10 + ["q"] * 9 + [None]})
+    with pytest.raises(CatalogError, match="drop_missing_target"):
+        split(frame, target="y", task_type="binary")
+    frame.loc[19, "y"] = "r"
+    with pytest.raises(CatalogError, match="single row"):
+        split(frame, target="y", task_type="multiclass")
+
+
+# --- the cleaning plan -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("plan, message", [
+    (FULL_PLAN[:5], r"word \(text\) must be encoded or dropped"),
+    ([p for p in FULL_PLAN if p["tool"] != "encode"], r"color \(categorical\) must be encoded or dropped"),
+    (FULL_PLAN + [{"tool": "scale", "params": {"columns": ["height"], "method": "minmax"}}], "height is given scale twice"),
+    (FULL_PLAN + [{"tool": "drop_columns", "params": {"columns": ["height"]}}], "height is dropped and also given"),
+    ([{"tool": "drop_columns", "params": {"columns": ["height", "color", "word"]}}], "nothing left to learn"),
+    (FULL_PLAN + [{"tool": "split", "params": {}}], "'split' is not a fitted transform"),
+    (FULL_PLAN + [{"tool": "random_forest", "params": {}}], "'random_forest' is not a fitted transform"),
+    (FULL_PLAN + [{"tool": "rm -rf", "params": {}}], "not a fitted transform"),
+])
+def test_a_plan_that_cannot_work_is_refused(profile, plan, message):
+    with pytest.raises(CatalogError, match=message):
+        plan_columns(profile, plan)
+
+
+def test_id_date_and_constant_columns_must_be_dropped():
+    frame = table(120)
+    frame["row_id"] = [str(i) for i in range(120)]
+    frame["day"] = [f"2026-01-{1 + i % 28:02d}" for i in range(120)]
+    frame["origin"] = "lab"
+    profile = profile_of(frame)
+    with pytest.raises(CatalogError) as refused:
+        plan_columns(profile, FULL_PLAN)
+    for text in ["row_id (id) must be dropped", "day (datetime) must be dropped", "origin (constant) must be dropped"]:
+        assert text in str(refused.value)
+    plan_columns(profile, FULL_PLAN + [{"tool": "drop_columns", "params": {"columns": ["row_id", "day", "origin"]}}])
+
+
+def test_a_plan_needs_a_chosen_target():
+    with pytest.raises(CatalogError, match="choose the target"):
+        plan_columns(build_profile(table()), FULL_PLAN)
+
+
+def test_transforms_run_in_a_fixed_order_whatever_the_plan_order(profile):
+    _, chains = plan_columns(profile, list(reversed(FULL_PLAN)))
+    assert [t for t, _ in chains["height"]] == ["impute", "clip_outliers", "scale"]
+    assert [t for t, _ in chains["color"]] == ["impute", "encode"]
+    assert "word" not in chains and "y" not in chains
+
+
+def test_columns_with_the_same_chain_share_one_group():
+    frame = table(200)
+    frame["weight"] = frame["height"]
+    profile = profile_of(frame)
+    plan = [dict(p) for p in FULL_PLAN]
+    for p in plan[:3]:
+        p["params"] = {**p["params"], "columns": ["height", "weight"]}
+    caster, prep, _ = build_preprocessor(profile, plan)
+    assert caster.numeric == ("height", "weight") and caster.categorical == ("color",)
+    assert [cols for _, _, cols in prep.transformers] == [["height", "weight"], ["color"]]
+
+
+# --- the two model steps the catalog adds (tools/model_file.py) ---------------------------------
+
+def test_type_caster_reads_numbers_and_text_and_keeps_the_feature_order():
+    raw = pd.DataFrame({"extra": ["x", "y", "z"], "b": ["u", None, 7], "a": ["1.5", "oops", "inf"]})
+    out = TypeCaster(numeric=("a",), categorical=("b",)).fit(raw).transform(raw)
+    assert list(out.columns) == ["a", "b"]
+    assert out["a"].iloc[0] == 1.5 and out["a"].iloc[1:].isna().all()     # text and infinity become missing
+    assert out["b"].tolist()[0] == "u" and pd.isna(out["b"].iloc[1]) and out["b"].iloc[2] == "7"
+    with pytest.raises(ValueError, match=r"missing feature columns \['a'\]"):
+        TypeCaster(numeric=("a",)).fit(raw).transform(raw.drop(columns="a"))
+
+
+def test_outlier_clipper_learns_bounds_in_fit_only():
+    train = np.array([[1.0], [2.0], [3.0], [4.0], [np.nan], [100.0]])
+    clip = OutlierClipper().fit(train)
+    q1, q3 = np.nanquantile(train, [0.25, 0.75])
+    assert clip.lower_[0] == q1 - 1.5 * (q3 - q1) and clip.upper_[0] == q3 + 1.5 * (q3 - q1)
+    out = clip.transform(np.array([[1000.0], [-1000.0], [np.nan], [2.5]]))
+    assert out[0, 0] == clip.upper_[0] and out[1, 0] == clip.lower_[0] and np.isnan(out[2, 0]) and out[3, 0] == 2.5
+    q = OutlierClipper(method="quantiles", lower_quantile=0.1, upper_quantile=0.9).fit(train)
+    assert np.allclose([q.lower_[0], q.upper_[0]], np.nanquantile(train, [0.1, 0.9]))
+    with pytest.raises(ValueError, match="unknown clipping method"):
+        OutlierClipper(method="zscore").fit(train)
+
+
+# --- models and the whole pipeline -------------------------------------------------------------
+
+def _fitted_group(pipe, column):
+    for _, fitted, columns in pipe.named_steps["prep"].transformers_:
+        if column in columns:
+            return fitted
+    raise AssertionError(column)
+
+
+def test_every_fitted_step_learns_from_the_training_rows_only():
+    # Test rows come from another population (taller, a colour never seen in training): any
+    # value learned from them would differ from the training rows' statistics.
+    train = table(300, seed=1)
+    test = table(100, seed=2, shift=100.0, colors=("purple", "red"))
+    full = pd.concat([train, test], ignore_index=True)
+    pipe = build_pipeline(profile_of(full), FULL_PLAN, {"tool": "logistic_regression", "params": {}})
+    X_train, y_train = train.drop(columns="y"), prepare_target(train["y"], "binary")
+    pipe.fit(X_train, y_train)
+
+    heights = pd.to_numeric(train["height"])
+    numeric = _fitted_group(pipe, "height")
+    median = heights.median()
+    assert numeric.named_steps["impute"].statistics_[0] == median
+    assert median != pd.to_numeric(full["height"]).median()
+    filled = heights.fillna(median).to_numpy()
+    q1, q3 = np.quantile(filled, [0.25, 0.75])
+    clip = numeric.named_steps["clip_outliers"]
+    assert np.isclose(clip.lower_[0], q1 - 1.5 * (q3 - q1)) and np.isclose(clip.upper_[0], q3 + 1.5 * (q3 - q1))
+    assert np.isclose(numeric.named_steps["scale"].mean_[0], np.clip(filled, clip.lower_[0], clip.upper_[0]).mean())
+
+    labels = _fitted_group(pipe, "color")
+    common = train["color"].mode()[0]
+    assert labels.named_steps["impute"].statistics_[0] == common
+    assert list(labels.named_steps["encode"].categories_[0]) == ["blue", "green", "red"]   # no purple
+    # Serving gets the same transforms: an unseen colour is all zeros, a tall person is clipped.
+    out = pipe[:-1].transform(test.drop(columns="y"))
+    purple = (test["color"] == "purple").to_numpy()
+    assert (out[purple][:, 1:] == 0).all() and np.isclose(out[:, 0].max(), (clip.upper_[0] - numeric.named_steps["scale"].mean_[0]) / numeric.named_steps["scale"].scale_[0])
+    assert pipe.predict_proba(test.drop(columns="y")).shape == (100, 2)
+    assert features_of(pipe) == ["height", "color"]
+
+
+def test_a_model_that_cannot_take_missing_values_needs_an_imputer(profile):
+    no_impute = [p for p in FULL_PLAN if not (p["tool"] == "impute" and p["params"]["columns"] == ["height"])]
+    with pytest.raises(CatalogError, match=r"logistic_regression cannot handle missing values.*\['height'\]"):
+        build_pipeline(profile, no_impute, {"tool": "logistic_regression", "params": {}})
+    build_pipeline(profile, no_impute, {"tool": "random_forest", "params": {}})          # trees take them
+    # an encoded column is covered: both encoders turn a missing category into a number
+    no_color_impute = [p for p in FULL_PLAN if not (p["tool"] == "impute" and p["params"]["columns"] == ["color"])]
+    build_pipeline(profile, no_color_impute, {"tool": "logistic_regression", "params": {}})
+
+
+def test_build_pipeline_refuses_a_wrong_model_or_task(profile):
+    with pytest.raises(CatalogError, match="does not apply to a binary task"):
+        build_pipeline(profile, FULL_PLAN, {"tool": "ridge", "params": {}})
+    with pytest.raises(CatalogError, match="not a model"):
+        build_pipeline(profile, FULL_PLAN, {"tool": "scale", "params": {}})
+    with pytest.raises(CatalogError, match="unsupported request"):
+        build_pipeline(profile, FULL_PLAN, {"tool": "xgboost", "params": {}})
+    with pytest.raises(CatalogError, match="Extra inputs"):
+        build_pipeline(profile, FULL_PLAN, {"tool": "random_forest", "params": {"n_jobs": -1}})
+
+
+def test_models_use_the_seed_and_their_parameters():
+    rf = build_model("random_forest", {"n_estimators": 50, "class_weight": "balanced"})
+    assert rf.random_state == 2026 and rf.n_estimators == 50 and rf.class_weight == "balanced"
+    assert build_model("hist_gradient_boosting_regressor", {}).random_state == 2026
+    assert build_model("ridge", {"alpha": 3.0}).alpha == 3.0
+    assert build_model("dummy_classifier").strategy == "most_frequent"
+    assert build_model("dummy_regressor").strategy == "mean"
+
+
+def test_prepare_target():
+    assert prepare_target(pd.Series(["1.5", "2", "-3e2"]), "regression").tolist() == [1.5, 2.0, -300.0]
+    assert prepare_target(pd.Series(["0", "1"]), "binary").tolist() == ["0", "1"]
+    with pytest.raises(CatalogError, match="1 values are not, e.g. 'n/a'"):
+        prepare_target(pd.Series(["1", "n/a", "3"]), "regression")
+    with pytest.raises(CatalogError, match="drop_missing_target"):
+        prepare_target(pd.Series(["a", None]), "binary")
+
+
+PLANS = [
+    FULL_PLAN,
+    [{"tool": "impute", "params": {"columns": ["height"], "strategy": "constant", "fill_value": 0}},
+     {"tool": "clip_outliers", "params": {"columns": ["height"], "method": "quantiles"}},
+     {"tool": "scale", "params": {"columns": ["height"], "method": "minmax"}},
+     {"tool": "encode", "params": {"columns": ["color", "word"], "method": "ordinal"}}],
+    [{"tool": "impute", "params": {"columns": ["height"], "strategy": "mean"}},
+     {"tool": "scale", "params": {"columns": ["height"], "method": "none"}},
+     {"tool": "impute", "params": {"columns": ["color"], "strategy": "constant", "fill_value": "none"}},
+     {"tool": "encode", "params": {"columns": ["color"], "method": "onehot"}},
+     {"tool": "drop_columns", "params": {"columns": ["word"]}}],
+]
+
+
+def test_every_catalog_model_round_trips_through_a_model_file():
+    """Every model with every plan, for each task type: saved with skops, loaded with
+    load_model (the allow-list), same predictions. The types they need are exactly the
+    catalog part of TRUSTED_TYPES."""
+    needed = set()
+    for task in ("binary", "multiclass", "regression"):
+        frame = table(200, seed=3, task=task)
+        profile = profile_of(frame)
+        assert profile["target"]["task_type"] == task
+        X, y = frame.drop(columns="y"), prepare_target(frame["y"], task)
+        for model in for_task(task, kind="model"):
+            for plan in PLANS:
+                params = {"n_estimators": 20} if "forest" in model else {}
+                pipe = build_pipeline(profile, plan, {"tool": model, "params": params})
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")   # convergence warnings of the linear models
+                    pipe.fit(X, y)
+                data = dump_model(pipe)
+                needed |= set(sio.get_untrusted_types(data=data))
+                loaded = load_model(data)
+                assert np.array_equal(loaded.predict(X), pipe.predict(X)), (task, model)
+                if task != "regression":
+                    assert np.array_equal(loaded.predict_proba(X), pipe.predict_proba(X))
+    assert needed == {"numpy.dtype", "sklearn.tree._tree.Tree",
+                      "sklearn.ensemble._hist_gradient_boosting.predictor.TreePredictor",
+                      "tools.model_file.OutlierClipper", "tools.model_file.TypeCaster"}
+    assert needed <= TRUSTED_TYPES
+
+
+# --- metrics -----------------------------------------------------------------------------------
+
+class Fixed:
+    """A stand-in model with fixed outputs, to check the metrics by hand."""
+
+    def __init__(self, pred, proba=None, classes=None):
+        self.pred, self.proba, self.classes_ = np.asarray(pred), proba, classes
+
+    def predict(self, X):
+        return self.pred[:len(X)]
+
+    def predict_proba(self, X):
+        return np.asarray(self.proba)[:len(X)]
+
+
+def test_binary_metrics_match_scikit_learn():
+    y = np.array(["no", "no", "yes", "yes", "no", "yes"])
+    proba = np.array([[0.9, 0.1], [0.6, 0.4], [0.3, 0.7], [0.55, 0.45], [0.2, 0.8], [0.1, 0.9]])
+    pred = np.where(proba[:, 1] > 0.5, "yes", "no")
+    scores = evaluate(Fixed(pred, proba, ["no", "yes"]), pd.DataFrame(index=range(6)), y, "binary")
+    assert scores == {"roc_auc": round(roc_auc_score(y == "yes", proba[:, 1]), 6),
+                      "f1_macro": round(f1_score(y, pred, average="macro"), 6),
+                      "balanced_accuracy": round(balanced_accuracy_score(y, pred), 6)}
+    assert higher_is_better("roc_auc") and not higher_is_better("rmse")
+
+
+def test_a_dummy_baseline_scores_chance():
+    frame = table(300)
+    profile = profile_of(frame)
+    pipe = build_pipeline(profile, FULL_PLAN, {"tool": "dummy_classifier", "params": {}})
+    X, y = frame.drop(columns="y"), prepare_target(frame["y"], "binary")
+    scores = evaluate(pipe.fit(X, y), X, y, "binary")
+    assert scores["roc_auc"] == 0.5 and scores["balanced_accuracy"] == 0.5
+    real = build_pipeline(profile, FULL_PLAN, {"tool": "hist_gradient_boosting", "params": {}}).fit(X, y)
+    assert evaluate(real, X, y, "binary")["roc_auc"] > 0.8
+
+
+def test_multiclass_metrics_and_a_metric_that_cannot_be_computed():
+    y = np.array(["a", "b", "c", "a", "b", "c"])
+    proba = np.array([[0.8, 0.1, 0.1], [0.2, 0.7, 0.1], [0.1, 0.2, 0.7], [0.5, 0.4, 0.1], [0.3, 0.3, 0.4], [0.2, 0.2, 0.6]])
+    pred = np.array(["a", "b", "c", "a", "c", "c"])
+    model = Fixed(pred, proba, ["a", "b", "c"])
+    scores = evaluate(model, pd.DataFrame(index=range(6)), y, "multiclass")
+    assert scores["roc_auc_macro"] == round(roc_auc_score(y, proba, multi_class="ovr", average="macro"), 6)
+    assert scores["f1_macro"] == round(f1_score(y, pred, average="macro"), 6)
+    single = evaluate(model, pd.DataFrame(index=range(2)), np.array(["a", "a"]), "multiclass")
+    assert single["roc_auc_macro"] is None and single["notes"] == ["roc_auc_macro: these rows hold a single class"]
+
+
+def test_regression_metrics_by_hand():
+    y, pred = np.array([1.0, 2.0, 3.0, 4.0]), np.array([1.0, 3.0, 3.0, 2.0])
+    scores = evaluate(Fixed(pred), pd.DataFrame(index=range(4)), y, "regression")
+    assert scores["mae"] == 0.75 and scores["rmse"] == round(np.sqrt(5 / 4), 6)
+    assert scores["r2"] == round(1 - 5 / 5, 6)
+    with pytest.raises(CatalogError, match="unknown task type"):
+        evaluate(Fixed(pred), pd.DataFrame(index=range(4)), y, "ranking")
+
+
+def test_group_metrics_and_the_gap():
+    n = 60
+    y = np.array(["no", "yes"] * (n // 2))
+    proba = np.column_stack([np.where(y == "yes", 0.2, 0.8), np.where(y == "yes", 0.8, 0.2)])
+    pred = y.copy()
+    pred[:20] = "no"                                       # group A: half its "yes" rows wrong
+    groups = pd.Series(["A"] * 20 + ["B"] * 34 + ["C"] * 4 + [None] * 2)
+    result = group_metrics(Fixed(pred, proba, ["no", "yes"]), pd.DataFrame(index=range(n)), y, "binary", groups)
+    assert set(result["groups"]) == {"A", "B", "C", "(missing)"}
+    assert result["groups"]["A"]["balanced_accuracy"] == 0.5 and result["groups"]["B"]["balanced_accuracy"] == 1.0
+    assert result["groups"]["C"] == {"rows": 4, "notes": ["fewer than 10 test rows: no metrics"]}
+    assert result["gap"]["balanced_accuracy"] == 0.5 and result["gap"]["roc_auc"] == 0.0

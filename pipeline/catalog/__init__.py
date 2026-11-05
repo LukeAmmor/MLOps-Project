@@ -1,0 +1,148 @@
+"""The tool catalog: everything the pipeline may execute (EXECUTE stage). An agent may only
+recommend tools from here, with typed parameters; a person approves; the code below
+validates the parameters again and runs the tool. Nothing outside the catalog runs.
+
+    from pipeline import catalog
+    catalog.describe("impute")                       # name, plain description, parameter schema
+    params = catalog.validate("impute", {"strategy": "median", "columns": ["age"]}, profile=profile)
+    catalog.for_task("regression", kind="model")     # the tools that apply
+
+Kinds of tools (files):
+  row_operation  (row_ops.py)     applied to the full table before the split
+  split          (row_ops.py)     train/test split, stratified for classification, seed 2026
+  transform      (transforms.py)  fitted steps inside the scikit-learn Pipeline (train rows only)
+  model          (models.py)      the estimators per task type, and the Dummy baselines
+  metric         (metrics.py)     the scores per task type
+
+Each tool has a name, a plain-language description (the agent reads it), parameters as a
+pydantic model with types and allowed ranges (strict: a wrong type, an unknown name or a
+value out of range is refused), and, when a profile is given, checks against the data
+(the columns exist, have the right kind, are not the target).
+"""
+from dataclasses import dataclass, field
+from typing import Callable
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+TASKS = frozenset({"binary", "multiclass", "regression"})
+TOOL_KINDS = ("row_operation", "split", "transform", "model", "metric")
+
+
+class CatalogError(ValueError):
+    """A tool name or its parameters were refused. The message says why, in plain words."""
+
+
+class Params(BaseModel):
+    """Base of every tool's parameters: no unknown names, no type coercion, immutable."""
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    kind: str
+    description: str
+    params: type[Params]
+    tasks: frozenset = TASKS
+    check: Callable | None = None   # check(params, profile) -> list of problems, with the data
+    extra: dict = field(default_factory=dict)
+
+
+CATALOG: dict[str, Tool] = {}
+
+
+def register(tool: Tool) -> Tool:
+    if tool.name in CATALOG:
+        raise ValueError(f"tool {tool.name} registered twice")
+    if tool.kind not in TOOL_KINDS or not tool.tasks <= TASKS:
+        raise ValueError(f"tool {tool.name}: bad kind or tasks")
+    CATALOG[tool.name] = tool
+    return tool
+
+
+def get(name: str) -> Tool:
+    try:
+        return CATALOG[name]
+    except (KeyError, TypeError):
+        raise CatalogError(f"{name!r} is not a tool of the catalog (unsupported request)") from None
+
+
+def _plain(error: ValidationError) -> str:
+    parts = []
+    for e in error.errors():
+        where = ".".join(str(x) for x in e["loc"]) or "parameters"
+        parts.append(f"{where}: {e['msg']}")
+    return "; ".join(parts)
+
+
+def validate(name: str, params: dict | None = None, *, profile: dict | None = None,
+             task_type: str | None = None) -> Params:
+    """The tool's parameters, validated (types, ranges, then the data if a profile is
+    given, then the task type if given). Raises CatalogError with every problem found."""
+    tool = get(name)
+    try:
+        validated = tool.params.model_validate(params or {})
+    except ValidationError as e:
+        raise CatalogError(f"{name}: {_plain(e)}") from None
+    if task_type is not None and task_type not in tool.tasks:
+        raise CatalogError(f"{name} does not apply to a {task_type} task (it applies to {sorted(tool.tasks)})")
+    if profile is not None and tool.check is not None:
+        problems = tool.check(validated, profile)
+        if problems:
+            raise CatalogError(f"{name}: " + "; ".join(problems))
+    return validated
+
+
+def _schema(params: type[Params]) -> dict:
+    """The parameters as the agent sees them: type, allowed values or range, default, meaning."""
+    schema = params.model_json_schema()
+    properties = {}
+    for pname, prop in schema.get("properties", {}).items():
+        entry = {k: prop[k] for k in ("type", "enum", "minimum", "maximum", "exclusiveMinimum", "default",
+                                       "description", "items", "anyOf", "minItems", "const") if k in prop}
+        properties[pname] = entry
+    return {"type": "object", "properties": properties, "required": schema.get("required", []),
+            "additionalProperties": False}
+
+
+def describe(name: str) -> dict:
+    tool = get(name)
+    return {"name": tool.name, "kind": tool.kind, "description": tool.description, "tasks": sorted(tool.tasks),
+            "parameters": _schema(tool.params)}
+
+
+def for_task(task_type: str, kind: str | None = None) -> list[str]:
+    """Names of the tools that apply to a task type (optionally of one kind), in catalog order."""
+    if task_type not in TASKS:
+        raise CatalogError(f"unknown task type {task_type!r}")
+    return [t.name for t in CATALOG.values() if task_type in t.tasks and (kind is None or t.kind == kind)]
+
+
+# --- checks against the profile, shared by the tools -------------------------------------------
+
+def columns_of(profile: dict) -> dict[str, dict]:
+    return {c["name"]: c for c in profile["columns"]}
+
+
+def target_of(profile: dict) -> str | None:
+    return (profile.get("target") or {}).get("column")
+
+
+def check_columns(columns, profile: dict, kinds: set[str] | None = None, what: str = "") -> list[str]:
+    """Problems with a list of column names: unknown, the target, or of a kind not allowed."""
+    known = columns_of(profile)
+    problems = []
+    unknown = [c for c in columns if c not in known]
+    if unknown:
+        problems.append(f"unknown columns {unknown}")
+    if target_of(profile) in columns:
+        problems.append(f"{target_of(profile)} is the target, not a feature")
+    if kinds is not None:
+        wrong = [f"{c} ({known[c]['kind']})" for c in columns if c in known and known[c]["kind"] not in kinds]
+        if wrong:
+            problems.append(f"{what or 'this step'} works only on {'/'.join(sorted(kinds))} columns, not {wrong}")
+    return problems
+
+
+# Registration: importing the modules adds their tools, in this order.
+from pipeline.catalog import row_ops, transforms, models, metrics  # noqa: E402,F401
