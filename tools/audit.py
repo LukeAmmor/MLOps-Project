@@ -20,7 +20,7 @@ which load applies.
 The format check is standard library only, so the host can import it as well.
 
 Fields (validate() enforces them):
-  schema_version    SCHEMA_VERSION (1: Block K; 2: is_test added; 3: Block L agents)
+  schema_version    SCHEMA_VERSION (1: Block K; 2: is_test added; 3: Block L agents; 4: first_ranking)
   run_id, seq       the run, and 1, 2, ... in the order of the run's decisions
   is_test           true for a test run (from the run's trigger)
   step, identity    the step (ingest ... release) and the identity that ran it
@@ -44,6 +44,8 @@ Fields (validate() enforces them):
                     maps to no catalog option (in rejected), which is never executed
   chosen_rank       the chosen option's place in that ranking (1, 2, 3) or None
   ranking_source    "recommendation" | "chat" (the last chat answer with options) | None
+  first_ranking     {"followed_agent", "chosen_rank"}: the same comparison against the agent's first
+                    ranking (the recommendation, before any chat), with the same values
   chat              [{"question", "answer", "options", "dropped", "number_flags", "error", "agent",
                     "step", "decision_id", "at", "by"}]: the person's chat with the agent at this pause
   rejected          [{"at", "by", "option", "errors", "followed_agent": "custom" or None}]: decisions
@@ -56,7 +58,7 @@ import json
 import re
 import sys
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 BUCKET = "reports"
 EXPERIMENT = "pipeline-audit"
 STEPS = ("ingest", "cleaning", "split", "model", "train", "gate", "registry", "release")
@@ -67,8 +69,8 @@ RESULT_STATUSES = ("completed", "stopped")
 RUN_ID = re.compile(r"^agentic-\d{8}T\d{6}Z-[0-9a-f]{6}$")
 TEST_MARKER = "test_run.json"
 FIELDS = {"schema_version", "run_id", "is_test", "seq", "step", "identity", "profile", "options", "recommendation",
-          "agent", "decision", "followed_agent", "chosen_rank", "ranking_source", "chat", "rejected", "result",
-          "times"}
+          "agent", "decision", "followed_agent", "chosen_rank", "ranking_source", "first_ranking", "chat",
+          "rejected", "result", "times"}
 RECOMMENDATION = {"source", "mode", "analysis", "ranked", "dropped", "number_flags", "fallback_reason", "note"}
 MODES = ("rank", "explain")
 
@@ -137,6 +139,16 @@ def validate(record: dict) -> dict:
     _require(rank is None or (isinstance(rank, int) and not isinstance(rank, bool) and 1 <= rank <= 3),
              "chosen_rank: 1 to 3 or None")
     _require(record["agent"] is None or isinstance(record["agent"], dict), "agent: an object or None")
+    first = record["first_ranking"]
+    _require(isinstance(first, dict) and set(first) == {"followed_agent", "chosen_rank"}, "first_ranking fields")
+    ranked_first = rec["source"] == "agent" and bool(rec["ranked"])
+    _require(first["followed_agent"] in (("yes", "edited", "no") if ranked_first else ("no_recommendation",)),
+             "first_ranking: yes, edited or no when the agent ranked options, else no_recommendation")
+    _require(first["chosen_rank"] is None or (ranked_first and first["chosen_rank"] in range(1, len(rec["ranked"]) + 1)),
+             "first_ranking chosen_rank: a place in the recommendation or None")
+    if record["ranking_source"] == "recommendation":
+        _require(first == {"followed_agent": record["followed_agent"], "chosen_rank": record["chosen_rank"]},
+                 "without a chat ranking, first_ranking equals followed_agent and chosen_rank")
     decision = record["decision"]
     _require(isinstance(decision, dict) and set(decision) == {"decision_id", "option", "params", "by", "at", "note"},
              "decision fields")

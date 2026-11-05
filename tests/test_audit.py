@@ -18,7 +18,7 @@ RUN = "agentic-20261106T090000Z-a1a1a1"
 def record(**changes) -> dict:
     facts = {"rows": 10}
     base = {
-        "schema_version": 3, "run_id": RUN, "is_test": True, "seq": 1, "step": "ingest", "identity": "data",
+        "schema_version": 4, "run_id": RUN, "is_test": True, "seq": 1, "step": "ingest", "identity": "data",
         "profile": {"ref": None, "sha256": audit.facts_sha256(facts), "facts": facts},
         "options": [{"option": "choose_target", "kind": "action", "description": "d"},
                     {"option": "stop_run", "kind": "action", "description": "d"}],
@@ -27,7 +27,8 @@ def record(**changes) -> dict:
         "agent": None,
         "decision": {"decision_id": "i1", "option": "choose_target", "params": {"target": "y"}, "by": "Amine Ammor",
                      "at": "2026-11-06T09:00:00Z", "note": None},
-        "followed_agent": "no_recommendation", "chosen_rank": None, "ranking_source": None, "chat": [], "rejected": [],
+        "followed_agent": "no_recommendation", "chosen_rank": None, "ranking_source": None,
+        "first_ranking": {"followed_agent": "no_recommendation", "chosen_rank": None}, "chat": [], "rejected": [],
         "result": {"status": "completed", "summary": {}, "artifacts": []},
         "times": {"profiled_at": "a", "decided_at": "b", "recorded_at": "c"},
     }
@@ -48,14 +49,20 @@ def agent_record(**changes) -> dict:
     return record(**{"recommendation.source": "agent", "recommendation.analysis": "a",
                      "recommendation.ranked": RANKED, "recommendation.fallback_reason": None,
                      "agent": {"model": "qwen3.5:9b"}, "followed_agent": "yes", "chosen_rank": 1,
-                     "ranking_source": "recommendation"} | changes)
+                     "ranking_source": "recommendation",
+                     "first_ranking": {"followed_agent": "yes", "chosen_rank": 1}} | changes)
 
 
 def test_a_good_record_validates():
     assert audit.validate(record()) and audit.key(record()) == f"runs/{RUN}/audit/01-ingest.json"
     assert audit.validate(agent_record())
-    assert audit.validate(agent_record(followed_agent="no", chosen_rank=2))
-    assert audit.validate(agent_record(followed_agent="edited", chosen_rank=None))
+    assert audit.validate(agent_record(followed_agent="no", chosen_rank=2, first_ranking={"followed_agent": "no",
+                                                                                          "chosen_rank": 2}))
+    assert audit.validate(agent_record(followed_agent="edited", chosen_rank=None,
+                                       first_ranking={"followed_agent": "edited", "chosen_rank": None}))
+    # the person took the chat's option: followed against the chat, not against the first ranking
+    assert audit.validate(agent_record(ranking_source="chat", followed_agent="yes", chosen_rank=1,
+                                       first_ranking={"followed_agent": "no", "chosen_rank": None}))
     custom = {"at": "t", "by": "A", "option": None, "request": "x", "errors": ["unsupported"], "followed_agent": "custom"}
     assert audit.validate(agent_record(rejected=[custom]))
 
@@ -90,6 +97,9 @@ def test_bad_records_are_refused(changes, message):
     ({"chosen_rank": 4}, "chosen_rank"),
     ({"chosen_rank": True}, "chosen_rank"),
     ({"ranking_source": "guess"}, "ranking_source"),
+    ({"first_ranking": {"followed_agent": "no", "chosen_rank": None}}, "first_ranking equals followed_agent"),
+    ({"first_ranking": {"followed_agent": "no_recommendation", "chosen_rank": None}}, "first_ranking: yes, edited"),
+    ({"first_ranking": {"followed_agent": "yes", "chosen_rank": 3}}, "a place in the recommendation"),
     ({"recommendation.ranked": [RANKED[0] | {"option": "deploy"}]}, "not shown"),
 ])
 def test_bad_agent_records_are_refused(changes, message):

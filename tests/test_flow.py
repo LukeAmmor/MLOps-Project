@@ -643,6 +643,10 @@ def test_agents_recommend_and_the_record_says_whether_the_person_followed(setup)
                         ("train", "no_recommendation", None, None), ("gate", "no_recommendation", None, None),
                         ("registry", "no_recommendation", None, None), ("release", "no_recommendation", None, None)]
     by_step = {r["step"]: r for r in records}
+    # against the first ranking (before the chat): the model step's random forest was not in it
+    assert [r["first_ranking"] for r in records[:4]] == [
+        {"followed_agent": "yes", "chosen_rank": 1}, {"followed_agent": "edited", "chosen_rank": None},
+        {"followed_agent": "no", "chosen_rank": 2}, {"followed_agent": "no", "chosen_rank": None}]
     assert by_step["split"]["rejected"][0]["followed_agent"] == "custom"
     assert by_step["split"]["rejected"][0]["request"] == "Use a time-based split on signup"
     assert by_step["model"]["chat"][0]["question"] == "Is there a non-linear option?"

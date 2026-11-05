@@ -482,7 +482,8 @@ SHA-256, the model and its digest, the raw response and the latency go into the 
   tool), `edited` (the top option's tool with other parameters), `no_recommendation` (nothing ranked: an
   explaining step or the fail-safe path). `custom` marks a request that maps to no catalog option
   (`host.decide --custom`): logged with the pause's record, never executed. `chosen_rank` keeps the
-  chosen option's place in the ranking.
+  chosen option's place in the ranking. `first_ranking` repeats the comparison against the agent's first
+  ranking (before any chat), so a choice the chat changed stays visible.
 - **Chat** (`host.chat`, Streamlit in Block M): the question goes to the paused step's container with the
   pause's facts, catalog and the chat so far; the agent answers and may return a new or re-ranked list,
   validated the same way. It runs nothing. The transcript goes into the pause's audit record.

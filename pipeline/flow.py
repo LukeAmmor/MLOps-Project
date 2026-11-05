@@ -233,6 +233,7 @@ def _record(step, ctx):
         decision = current["decision"]
         chat = list(decision.get("chat") or [])
         followed, rank, source = followed_agent(current["recommendation"], chat, decision)
+        first, first_rank, _ = followed_agent(current["recommendation"], [], decision)   # before any chat
         record = {
             "schema_version": audit.SCHEMA_VERSION, "run_id": state["run_id"], "is_test": steps.is_test(state),
             "seq": len(records) + 1,
@@ -243,6 +244,7 @@ def _record(step, ctx):
             "recommendation": current["recommendation"],
             "decision": {k: decision[k] for k in ("decision_id", "option", "params", "by", "at", "note")},
             "followed_agent": followed, "chosen_rank": rank, "ranking_source": source,
+            "first_ranking": {"followed_agent": first, "chosen_rank": first_rank},
             "agent": current.get("agent"),
             "chat": chat, "rejected": decision.get("rejected", []),
             "result": current["result"],
