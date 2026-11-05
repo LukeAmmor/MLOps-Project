@@ -259,7 +259,8 @@ shown beside its options.
 
 1. A run is a LangGraph thread whose id is the run id. After every stage, LangGraph saves the run's
    state (a checkpoint) in one SQLite file on the Docker volume `mlops-graph-state`. The state holds
-   only references (bucket, key, SHA-256 of the data and model files), the decisions and small facts.
+   references and small text, never data or model files: references (bucket, key, SHA-256) to the data
+   and model files, the decisions, small facts, and the agent's text (its raw response, the chat).
 2. At a DECIDE stage the graph calls `interrupt()`: the checkpoint records the question (the facts and
    the options), and the container exits. The run can wait for hours, or across a reboot.
 3. The person reads the pause (`host.runs show`) and decides (`host.decide`). The decision is checked
