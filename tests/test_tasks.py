@@ -89,7 +89,7 @@ def test_tasks_check_the_run_id_except_release_tasks(s3):
 
 def test_every_task_has_a_step():
     assert set(tasks.TASKS) == set(tasks.STEP_OF)
-    assert set(tasks.STEP_OF.values()) == {"registry", "release"}
+    assert set(tasks.STEP_OF.values()) == {"data", "registry", "release"}
 
 
 @pytest.mark.parametrize("step, task", [("data", "approve"), ("qa", "release_deploy"), (None, "register")])

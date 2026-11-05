@@ -10,9 +10,12 @@ for release_deploy).
 
 Phase 6 Block 1: moved from pipeline_classic/steps.py, without the credit-specific
 stages (data, training, qa: kept at tag classic-final) and without decision layers.
-Phase 7 adds the new steps' tasks.
+Phase 7 adds the new steps' tasks (Block I: ingest, profile).
 
     task                  step      reads                              writes
+    ingest                data      the CSV file (in its inputs)       raw-data/datasets/<sha256>/<name>,
+                                                                       processed-data/profiles/<run>/profile.json
+    profile               data      raw-data/datasets/<sha256>/<name>  processed-data/profiles/<run>/target/<col>-<hash>.json
     register              registry  MLflow run                         models/candidates/<run>/model, metadata
     record_gate_decision  registry  reports/qa/<run>/                  models/candidates/<run>/gate_decision.json
     approve               registry  registry                           approval.json, production.json
@@ -46,6 +49,8 @@ from tools.storage import get_json, s3_client, sha256_bytes  # noqa: E402
 
 CONFIGS = GATE_PATH.parent
 STEP_OF = {
+    "ingest": "data",
+    "profile": "data",
     "register": "registry",
     "record_gate_decision": "registry",
     "approve": "registry",
@@ -69,6 +74,66 @@ def load_gate_ref(ref: dict) -> dict:
         raise ValueError(f"{ref['path']}: sha256 in the image {gate['sha256']} != expected {ref['sha256']}"
                          " (image built from different files?)")
     return gate
+
+
+# --- data: ingest and profile (Block I) -------------------------------------------------------
+
+PROFILE_BUCKET = "processed-data"
+
+
+def profile_key(run_id: str, target: str | None = None) -> str:
+    from pipeline.ingest import safe_name
+
+    base = f"profiles/{check_run_id(run_id)}/"
+    if target is None:
+        return base + "profile.json"
+    return base + f"target/{safe_name(target)[:60]}-{sha256_bytes(target.encode())[:8]}.json"  # names may clash once cleaned
+
+
+def _store_profile(s3, run_id: str, profile: dict, target: str | None = None) -> dict:
+    """Write-once next to the run; the same target analysed twice in a run is read back."""
+    from tools.storage import exists, put_json
+
+    key = profile_key(run_id, target)
+    if exists(s3, PROFILE_BUCKET, key):
+        stored, info = get_json(s3, PROFILE_BUCKET, key)
+        if stored != profile:
+            raise ValueError(f"s3://{PROFILE_BUCKET}/{key} holds another profile")
+        return {"bucket": PROFILE_BUCKET, "key": key, "sha256": info["sha256"], "version_id": info["version_id"]}
+    ref = put_json(s3, PROFILE_BUCKET, key, profile, new=True)
+    return {k: ref[k] for k in ("bucket", "key", "sha256", "version_id")}
+
+
+def task_ingest(inp: dict) -> dict:
+    """{"run_id", "file": {"name", "data_b64"}} -> the stored raw file and its profile. The
+    file comes in the inputs: the host or the interface reads it, the data step stores it."""
+    import base64
+
+    from pipeline.ingest import load_csv, store_raw
+    from pipeline.profiling import build_profile
+
+    data = base64.b64decode(inp["file"]["data_b64"], validate=True)
+    frame, info = load_csv(data, inp["file"]["name"])
+    s3 = s3_client()
+    raw = store_raw(s3, data, info)
+    profile = build_profile(frame, info)
+    ref = _store_profile(s3, inp["run_id"], profile)
+    return {"outputs": {"dataset": {k: raw[k] for k in ("bucket", "key", "sha256", "version_id")} | {"info": info},
+                        "profile_ref": ref, "profile": profile},
+            "artifacts": [ref | {"kind": "profile"}]}
+
+
+def task_profile(inp: dict) -> dict:
+    """{"run_id", "dataset": stored raw file ref, "target"} -> the profile with the target's
+    analysis (task type, class balance or distribution, suspected leakage)."""
+    from pipeline.ingest import load_raw
+    from pipeline.profiling import build_profile
+
+    s3 = s3_client()
+    frame, info = load_raw(s3, inp["dataset"])
+    profile = build_profile(frame, info, target=inp["target"])
+    ref = _store_profile(s3, inp["run_id"], profile, inp["target"])
+    return {"outputs": {"profile_ref": ref, "profile": profile}, "artifacts": [ref | {"kind": "target_profile"}]}
 
 
 # --- registry -------------------------------------------------------------------------------
@@ -202,6 +267,8 @@ def task_release_status(inp: dict) -> dict:
 
 
 TASKS = {
+    "ingest": task_ingest,
+    "profile": task_profile,
     "register": task_register,
     "record_gate_decision": task_record_gate_decision,
     "approve": task_approve,

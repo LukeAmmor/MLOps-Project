@@ -1,0 +1,307 @@
+"""Unit tests (no network) for the deterministic profile (pipeline/profiling.py) on small
+synthetic messy CSV files: column kinds, missing values, mixed types, IDs, constants,
+duplicates, binary / multiclass / regression targets, leakage, target candidates, the
+issue ranking and the agent summary's size budget. Also: the credit dataset goes through
+with no credit-specific code, and the data-step tasks store the profile with the run."""
+import base64
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from pipeline import profiling, tasks
+from pipeline.ingest import load_csv
+from pipeline.profiling import build_profile, detect_task, summarize
+from tests.fakes import MemoryS3, credit_table
+from tests.scenarios import CANONICAL_COLUMNS
+
+ROOT = Path(__file__).resolve().parent.parent
+RUN_ID = "agentic-20261105T120000Z-a1b2c3"
+
+
+def messy_csv(n: int = 240, seed: int = 0, sep: str = ";", encoding: str = "latin-1") -> bytes:
+    """Every kind of column, with the usual problems."""
+    rng = np.random.default_rng(seed)
+    df = pd.DataFrame({
+        "Client ID": [f"C{i:05d}" for i in range(n)],
+        "âge": rng.integers(18, 80, n).astype(str),
+        "revenu": [f"{x:.2f}".replace(".", ",") for x in rng.normal(3000, 800, n)],
+        "ville": rng.choice(["Rabat", "Casablanca", "Fès"], n),
+        "commentaire": [f"client numéro {i} très content" for i in range(n)],
+        "inscription": [f"2024-{1 + i % 12:02d}-{1 + i % 28:02d}" for i in range(n)],
+        "actif": rng.choice(["yes", "no"], n),
+        "pays": ["MA"] * n,
+        "code_postal": [str(10000 + i % 7) if i % 25 else "inconnu" for i in range(n)],
+        "segment": rng.choice(["A", "B", "C", "D"], n),
+        "prix": [f"{x:.2f}".replace(".", ",") for x in rng.gamma(2, 50, n)],
+    })
+    df.loc[::12, "revenu"] = ""
+    df.loc[::40, "ville"] = "?"
+    df = pd.concat([df, df.iloc[:5]], ignore_index=True)  # 5 duplicate rows
+    return df.to_csv(index=False, sep=sep).encode(encoding)
+
+
+@pytest.fixture(scope="module")
+def messy():
+    frame, info = load_csv(messy_csv(), "clients.csv")
+    return frame, info
+
+
+def kinds(profile: dict) -> dict:
+    return {c["name"]: c["kind"] for c in profile["columns"]}
+
+
+def test_column_kinds_of_a_messy_file(messy):
+    profile = build_profile(*messy)
+    assert kinds(profile) == {"Client ID": "id", "âge": "numeric", "revenu": "numeric", "ville": "categorical",
+                              "commentaire": "text", "inscription": "datetime", "actif": "boolean",
+                              "pays": "constant", "code_postal": "numeric", "segment": "categorical",
+                              "prix": "numeric"}
+    columns = {c["name"]: c for c in profile["columns"]}
+    assert columns["revenu"]["missing"] == 20 + 1 and "some_missing" in columns["revenu"]["flags"]
+    assert columns["code_postal"]["non_numeric"]["examples"] == ["inconnu"] and "mixed_types" in columns["code_postal"]["flags"]
+    assert columns["Client ID"]["id_reason"] == "name"
+    assert columns["ville"]["missing"] == 7 and columns["ville"]["top_values"][0]["value"] in ("Rabat", "Casablanca", "Fès")
+    s = columns["prix"]["numeric"]
+    assert s["min"] > 0 and s["q1"] <= s["median"] <= s["q3"] and 0 <= s["outlier_share"] < 0.2
+    assert profile["load"]["decimal_comma_columns"] == ["revenu", "prix"] and profile["load"]["question_marks_as_missing"] == 7
+
+
+def test_dataset_level_facts(messy):
+    data = build_profile(*messy)["dataset"]
+    assert data["rows"] == 245 and data["columns"] == 11 and data["duplicate_rows"] == 5
+    assert data["name"] == "clients.csv" and len(data["sha256"]) == 64
+    assert data["kinds"]["numeric"] == 4 and sum(data["kinds"].values()) == 11
+    # revenu: every 12th of 240 rows (20) and ville: every 40th (6), plus row 0 duplicated
+    assert data["missing_cells"] == 21 + 7 and data["rows_with_missing"] == 20 + 6 - 2 + 1
+
+
+def test_profile_is_strict_json_with_a_schema_version(messy):
+    profile = build_profile(*messy, target="prix")
+    assert profile["schema_version"] == profiling.SCHEMA_VERSION == 1
+    assert json.loads(json.dumps(profile, allow_nan=False)) == profile
+
+
+def frame_of(**columns) -> pd.DataFrame:
+    return pd.DataFrame({k: pd.Series(v, dtype="str") for k, v in columns.items()})
+
+
+@pytest.mark.parametrize("values, kind", [
+    (["1", "0", "1", "0"], "boolean"),
+    (["True", "false", "TRUE"], "boolean"),
+    (["1", "2", "1", "2"], "numeric"),            # two codes that are not yes/no
+    (["M", "F", "M"], "categorical"),
+    (["x", None, "x"], "constant"),
+    ([None, None], "constant"),
+    (["1.5", "2", "-3e2", "4"], "numeric"),
+    ([str(i) for i in range(1, 31)], "id"),        # consecutive whole numbers, all distinct
+    ([str(i * 7) for i in range(1, 31)], "numeric"),  # distinct but with gaps: amounts, not an ID
+    ([f"{i / 3:.3f}" for i in range(1, 31)], "numeric"),
+    ([f"k{i}x" for i in range(30)], "id"),         # text codes, no spaces, all distinct
+    ([f"word {i}" for i in range(60)], "text"),
+    ([f"cat{i % 40}" for i in range(80)], "categorical"),
+    ([f"cat{i % 60}" for i in range(120)], "text"),  # more than 50 labels
+    (["2024-01-31", "2023-12-01 10:30", "31/01/2024", "01.02.2024"], "datetime"),
+])
+def test_kind_rules(values, kind):
+    assert profiling.infer_kind("col", pd.Series(values, dtype="str"))[0] == kind
+
+
+def test_values_that_differ_only_in_case_are_flagged():
+    profile = build_profile(frame_of(flag=["True", "TRUE", "false", "True"] * 5, x=[str(i % 4) for i in range(20)]))
+    column = profile["columns"][0]
+    assert column["kind"] == "boolean" and "mixed_case" in column["flags"]
+    assert any(i["code"] == "mixed_case" and i["column"] == "flag" for i in profile["issues"])
+
+
+def test_a_name_marks_an_id_only_when_values_are_mostly_distinct():
+    assert profiling.infer_kind("customer_id", pd.Series([str(i * 13) for i in range(50)], dtype="str"))[0] == "id"
+    assert profiling.infer_kind("CustomerID", pd.Series([str(i % 5) for i in range(50)], dtype="str"))[0] == "numeric"
+    assert profiling.name_words("CustomerID") == ["customer", "id"]
+
+
+@pytest.mark.parametrize("values, task, alternatives", [
+    (["0", "1", "1"], "binary", []),
+    (["yes", "no", None], "binary", []),
+    (["a", "b", "c"], "multiclass", []),
+    ([str(i % 5 + 1) for i in range(50)], "multiclass", ["regression"]),      # ratings 1-5
+    ([str(i % 15) for i in range(50)], "regression", ["multiclass"]),         # 15 whole values
+    ([str(i) for i in range(100)], "regression", []),
+    ([f"{i / 7:.2f}" for i in range(30)], "regression", []),
+    ([f"label{i}" for i in range(30)], "unusable", []),
+    (["only"], "unusable", []),
+])
+def test_task_type_rules(values, task, alternatives):
+    detected = detect_task(pd.Series(values, dtype="str"))
+    assert (detected["task_type"], detected["alternatives"]) == (task, alternatives)
+    assert detected["rule"]
+
+
+def test_multiclass_target_balance_and_rare_class():
+    y = ["a"] * 60 + ["b"] * 35 + ["c"] * 4 + ["d"]
+    frame = frame_of(x=[str(i % 3) for i in range(100)], y=y)
+    profile = build_profile(frame, target="y")
+    target = profile["target"]
+    assert target["task_type"] == "multiclass" and target["classes"] == 4
+    assert [c["value"] for c in target["class_counts"]] == ["a", "b", "c", "d"]
+    assert target["minority_share"] == 0.01 and target["imbalance_ratio"] == 60 and target["smallest_class"] == 1
+    codes = [i["code"] for i in profile["issues"]]
+    assert codes[0] == "rare_class" and "imbalance" in codes
+
+
+def test_regression_target_distribution(messy):
+    target = build_profile(*messy, target="prix")["target"]
+    assert target["task_type"] == "regression" and target["missing"] == 0
+    assert set(target["distribution"]) >= {"min", "max", "mean", "median", "std", "skew"}
+    assert target["distribution"]["skew"] > 0  # gamma prices: long right tail
+
+
+def test_missing_target_values_are_a_high_issue():
+    frame = frame_of(x=[str(i) for i in range(40)], y=["0", "1"] * 18 + [None] * 4)
+    issues = build_profile(frame, target="y")["issues"]
+    assert issues[0] == {"severity": "high", "code": "target_missing", "column": "y",
+                         "message": "4 rows have no target value"}
+
+
+def test_leakage_copy_correlated_and_predictive_columns():
+    rng = np.random.default_rng(1)
+    n = 400
+    y = rng.choice(["0", "1"], n, p=[0.7, 0.3])
+    score = y.astype(float) * 10 + rng.normal(0, 0.3, n)
+    frame = frame_of(
+        y=y,
+        outcome_text=np.where(y == "1", "defaulted", "paid"),           # the target under another name
+        score=[f"{v:.3f}" for v in score],                               # almost perfectly correlated
+        status=np.where(y == "1", "late", rng.choice(["ok", "fine"], n)),  # determines the class
+        noise=[f"{v:.3f}" for v in rng.normal(0, 1, n)],
+        group=rng.choice(["a", "b", "c"], n),
+        y_previous=rng.choice(["0", "1"], n),                            # only the name resembles
+    )
+    leaks = {f["column"]: f["code"] for f in build_profile(frame, target="y")["target"]["leakage"]}
+    # y_previous is not flagged by name: a one-letter target name is too short to compare
+    assert leaks == {"outcome_text": "copy_of_target", "score": "correlated_with_target", "status": "predicts_target"}
+
+
+def test_regression_leakage_is_a_rescaled_copy():
+    rng = np.random.default_rng(2)
+    price = rng.gamma(2, 50, 300)
+    frame = frame_of(price=[f"{v:.2f}" for v in price], price_cents=[f"{v * 100:.0f}" for v in price],
+                     rooms=[str(v) for v in rng.integers(1, 6, 300)])
+    leaks = build_profile(frame, target="price")["target"]["leakage"]
+    assert [(f["column"], f["severity"]) for f in leaks if f["severity"] == "high"] == [("price_cents", "high")]
+
+
+def test_no_leakage_on_an_honest_imbalanced_target():
+    rng = np.random.default_rng(3)
+    n = 1000
+    frame = frame_of(y=rng.choice(["0", "1"], n, p=[0.995, 0.005]), city=rng.choice(["a", "b"], n))
+    # Always guessing "0" is already 99.5% right: a column that does no better is no leak.
+    assert build_profile(frame, target="y")["target"]["leakage"] == []
+
+
+def test_target_candidates_rank_names_and_the_last_column(messy):
+    candidates = build_profile(*messy)["target_candidates"]
+    assert candidates[0]["column"] == "prix" and "last column" in candidates[0]["signals"]
+    assert all(c["column"] not in ("Client ID", "commentaire", "pays", "inscription") for c in candidates)
+    frame = frame_of(label=["a", "b"] * 20, f1=[str(i % 7) for i in range(40)], f2=[str(i % 3) for i in range(40)])
+    first = build_profile(frame)["target_candidates"][0]
+    assert first["column"] == "label" and "name suggests a target" in first["signals"]
+
+
+def test_issues_come_most_important_first(messy):
+    issues = build_profile(*messy, target="prix")["issues"]
+    order = [profiling.SEVERITY_ORDER[i["severity"]] for i in issues]
+    assert order == sorted(order)
+    codes = {i["code"] for i in issues}
+    assert {"duplicates", "id_column", "constant", "mixed_types", "high_cardinality", "datetime",
+            "some_missing", "question_marks", "decimal_comma"} <= codes
+
+
+def test_summary_keeps_the_important_parts_within_its_budget(messy):
+    profile = build_profile(*messy, target="prix")
+    text = summarize(profile)
+    assert len(text) <= profiling.SUMMARY_MAX_CHARS
+    assert text.index("Target prix: regression") < text.index("Issues") < text.index("Columns")
+    assert "Client ID: looks like an identifier" in text and "Not shown" not in text
+
+
+def test_summary_of_a_wide_dataset_is_cut_with_a_count():
+    rng = np.random.default_rng(4)
+    frame = frame_of(**{f"feature_{i:03d}_with_a_long_name": [f"{v:.2f}" for v in rng.normal(0, 1, 50)]
+                        for i in range(300)}, target=rng.choice(["a", "b"], 50))
+    profile = build_profile(frame, target="target")
+    text = summarize(profile, max_chars=3000)
+    assert len(text) <= 3000 and text.endswith(".")
+    assert "Not shown (size limit):" in text and "more columns" in text
+    assert text.startswith("Dataset (unnamed): 50 rows, 301 columns")
+    full = summarize(profile)
+    assert len(full) <= profiling.SUMMARY_MAX_CHARS
+    # agents/llm.py counts 3 characters per token: the summary leaves most of num_ctx 8192
+    assert len(full) / 3 < (8192 - 1024) / 2
+
+
+def test_summary_before_a_target_lists_candidates(messy):
+    text = summarize(build_profile(*messy))
+    assert "Target candidates:" in text and "- prix (regression)" in text
+
+
+# --- the credit dataset, with no credit-specific code ----------------------------------------------
+
+def test_the_credit_dataset_goes_through_with_no_credit_specific_code():
+    table = credit_table(3000, seed=5)
+    assert list(table.columns) == CANONICAL_COLUMNS
+    frame, info = load_csv(table.to_csv(index=False).encode(), "credit.csv")
+    profile = build_profile(frame, info)
+    assert profile["target_candidates"][0]["column"] == "default_next_month"
+    profile = build_profile(frame, info, target="default_next_month")
+    target = profile["target"]
+    assert target["task_type"] == "binary" and target["leakage"] == []
+    assert kinds(profile)["id"] == "id" and kinds(profile)["sex"] == "numeric"
+    assert {k for c, k in kinds(profile).items() if c not in ("id", "default_next_month")} == {"numeric"}
+    assert profile["issues"][0]["code"] == "id_column"
+    # No credit name anywhere in the ingest and profiling code.
+    code = (ROOT / "pipeline" / "ingest.py").read_text() + (ROOT / "pipeline" / "profiling.py").read_text()
+    for word in ["credit", '"sex"'] + [c for c in CANONICAL_COLUMNS if len(c) > 3]:
+        assert word not in code.lower(), word
+
+
+# --- the data-step tasks ------------------------------------------------------------------------
+
+@pytest.fixture
+def s3(monkeypatch):
+    store = MemoryS3()
+    monkeypatch.setattr(tasks, "s3_client", lambda: store)
+    return store
+
+
+def test_ingest_task_stores_the_file_and_the_profile_with_the_run(s3):
+    data = messy_csv(60)
+    result = tasks.run("ingest", {"run_id": RUN_ID,
+                                  "file": {"name": "clients.csv", "data_b64": base64.b64encode(data).decode()}})
+    out = result["outputs"]
+    assert out["dataset"]["key"].startswith("datasets/") and out["dataset"]["info"]["encoding"] == "latin-1"
+    assert out["profile_ref"]["key"] == f"profiles/{RUN_ID}/profile.json"
+    assert s3.keys("processed-data") == [f"profiles/{RUN_ID}/profile.json"]
+    assert out["profile"]["target"] is None and out["profile"]["schema_version"] == 1
+    assert result["artifacts"] == [out["profile_ref"] | {"kind": "profile"}]
+    json.dumps(result, allow_nan=False)
+
+    target = tasks.run("profile", {"run_id": RUN_ID, "dataset": out["dataset"], "target": "prix"})["outputs"]
+    assert target["profile"]["target"]["task_type"] == "regression"
+    assert target["profile_ref"]["key"].startswith(f"profiles/{RUN_ID}/target/prix-")
+    again = tasks.run("profile", {"run_id": RUN_ID, "dataset": out["dataset"], "target": "prix"})["outputs"]
+    assert again["profile_ref"] == target["profile_ref"]  # same analysis: read back, not rewritten
+
+
+def test_ingest_refusal_stores_nothing(s3):
+    from pipeline.ingest import IngestError
+
+    with pytest.raises(IngestError, match="only one column"):
+        tasks.run("ingest", {"run_id": RUN_ID, "file": {"name": "x.csv", "data_b64": base64.b64encode(b"a\n1\n").decode()}})
+    assert s3.versions == {}
+
+
+def test_ingest_runs_in_the_data_step():
+    assert tasks.STEP_OF["ingest"] == tasks.STEP_OF["profile"] == "data"
