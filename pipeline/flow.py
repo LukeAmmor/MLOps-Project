@@ -4,8 +4,11 @@ so a run can wait for a person for hours without any process running.
 Each of the eight steps (pipeline/steps.py) is five nodes, always in this order:
 
     <step>_profile    PROFILE    deterministic facts (pandas); stored where the step may write
-    <step>_recommend  RECOMMEND  the options: catalog tools only. Block K: the fail-safe path, the
-                                 step's full catalog unranked, no LLM (agents come in Block L)
+    <step>_recommend  RECOMMEND  the agent (agents/recommend.py): 2 to 3 ranked catalog options with
+                                 reasons (ingest, cleaning, split, model), or an explanation (train,
+                                 gate, registry, release); every option validated against the catalog
+                                 and the data. If the agent fails: the fail-safe path, the step's full
+                                 catalog unranked. The full catalog is always offered.
     <step>_decide     DECIDE     interrupt(): the run stops here and waits for a person's decision
     <step>_execute    EXECUTE    the chosen tool, with validated parameters
     <step>_record     RECORD     the audit record of this decision (tools/audit.py)
@@ -50,8 +53,6 @@ ORDER = list(STEPS)                          # ingest, cleaning, split, model, t
 IDENTITY = {name: step.identity for name, step in STEPS.items()}
 DB_PATH = Path(os.environ.get("GRAPH_DB", "/state/graph.sqlite"))
 LOCK_WAIT_S = 1800  # the host's container time limit (host/containers.py TASK_TIMEOUT_S)
-FAIL_SAFE_NOTE = ("No agent recommendation (Block K: fail-safe path): the step's full catalog is shown unranked; "
-                  "the person decides.")
 
 
 class FlowError(RuntimeError):
@@ -59,9 +60,11 @@ class FlowError(RuntimeError):
 
 
 class DecisionRejected(ValueError):
-    def __init__(self, errors: list[str]):
+    """unsupported: the request maps to no option of the step (logged as followed_agent "custom")."""
+
+    def __init__(self, errors: list[str], unsupported: bool = False):
         super().__init__("; ".join(errors))
-        self.errors = errors
+        self.errors, self.unsupported = errors, unsupported
 
 
 class State(TypedDict, total=False):
@@ -97,6 +100,7 @@ class Ctx:
     mlflow: Callable[[], Any]
     db_path: Path = DB_PATH
     now: Callable[[], str] = utc_now
+    llm: Callable[[], Any] | None = None   # the agents' LLM client, or None (fail-safe path)
     _cache: dict = field(default_factory=dict)
 
     def require(self, step: str) -> None:
@@ -113,7 +117,12 @@ def default_ctx(identity: str) -> Ctx:
         from mlflow import MlflowClient
         return MlflowClient()
 
-    return Ctx(identity=identity, s3=s3, mlflow=mlflow)
+    def llm():
+        from agents.llm import OllamaChat
+        from agents.recommend import NUM_CTX
+        return OllamaChat.from_env(num_ctx=NUM_CTX)
+
+    return Ctx(identity=identity, s3=s3, mlflow=mlflow, llm=llm)
 
 
 # --- nodes -------------------------------------------------------------------------------------
@@ -140,14 +149,47 @@ def _profile(step, ctx):
     return node
 
 
+def validator(step: str, state: dict, ctx: Ctx, names: list[str]):
+    """Checks an agent's option like a person's decision: shown at this step, parameters valid
+    for the catalog, and fitting the data (the step's check)."""
+    def validate(option, params):
+        if option not in names:
+            return None, [f"{option!r} is not an option of this step"]
+        try:
+            checked = catalog.validate(option, params)
+        except catalog.CatalogError as e:
+            return None, [str(e)]
+        if option != "stop_run":
+            problems = STEPS[step].check(state, option, checked, ctx)
+            if problems:
+                return None, problems
+        return checked.model_dump(), []
+    return validate
+
+
+# Steps whose facts are the compact profile text: the facts as data would repeat it, larger.
+SUMMARY_ONLY = {"ingest", "cleaning"}
+
+
+def agent_context(step: str, state: dict, current: dict) -> dict:
+    """What the agent reads: the compact facts, the step's catalog, the earlier decisions."""
+    return {"summary": current["summary"], "facts": None if step in SUMMARY_ONLY else current["facts"],
+            "earlier": [{"step": r["step"], "option": r["decision"]["option"], "params": r["decision"]["params"]}
+                        for r in state.get("audit") or []],
+            "options": [catalog.describe(o["option"]) for o in current["options"]], "tools": current["tools"]}
+
+
 def _recommend(step, ctx):
+    from agents.recommend import recommend
+
     def node(state):
         ctx.require(step)
         current = state["current"]
-        options = [_shown(name) for name in options_for(step, state)]
-        tools = [catalog.describe(name) for name in STEPS[step].tools(state)]
-        recommendation = {"source": "fail_safe", "ranked": [], "reasons": {}, "note": FAIL_SAFE_NOTE}
-        return {"current": current | {"options": options, "tools": tools, "recommendation": recommendation}}
+        names = options_for(step, state)
+        current = current | {"options": [_shown(name) for name in names],
+                             "tools": [catalog.describe(name) for name in STEPS[step].tools(state)]}
+        result = recommend(step, agent_context(step, state, current), ctx.llm, validator(step, state, ctx, names))
+        return {"current": current | result}
     return node
 
 
@@ -160,6 +202,7 @@ def _decide(step, ctx):
             "run_id": state["run_id"], "step": step, "identity": IDENTITY[step], "facts": current["facts"],
             "summary": current["summary"], "profile_ref": current["profile_ref"], "options": current["options"],
             "tools": current["tools"], "recommendation": current["recommendation"],
+            "agent": {k: (current.get("agent") or {}).get(k) for k in ("model", "latency_s", "error")},
             "parameters": {o["option"]: catalog.describe(o["option"])["parameters"] for o in current["options"]},
         })
         # Already checked by advance() before the graph received it: nothing here can fail.
@@ -188,6 +231,8 @@ def _record(step, ctx):
         ctx.require(step)
         current, records = state["current"], list(state.get("audit") or [])
         decision = current["decision"]
+        chat = list(decision.get("chat") or [])
+        followed, rank, source = followed_agent(current["recommendation"], chat, decision)
         record = {
             "schema_version": audit.SCHEMA_VERSION, "run_id": state["run_id"], "is_test": steps.is_test(state),
             "seq": len(records) + 1,
@@ -197,14 +242,42 @@ def _record(step, ctx):
             "options": [{k: o[k] for k in ("option", "kind", "description")} for o in current["options"]],
             "recommendation": current["recommendation"],
             "decision": {k: decision[k] for k in ("decision_id", "option", "params", "by", "at", "note")},
-            "followed_agent": "no_recommendation",
-            "chat": [], "rejected": decision.get("rejected", []),
+            "followed_agent": followed, "chosen_rank": rank, "ranking_source": source,
+            "agent": current.get("agent"),
+            "chat": chat, "rejected": decision.get("rejected", []),
             "result": current["result"],
             "times": {"profiled_at": current["profiled_at"], "decided_at": decision["at"], "recorded_at": ctx.now()},
         }
         audit.validate(record)
         return {"audit": records + [record], "current": None}
     return node
+
+
+def followed_agent(recommendation: dict, chat: list[dict], decision: dict) -> tuple:
+    """(followed_agent, chosen_rank, ranking_source), against the agent's latest ranking: the
+    last chat answer that returned options, else the recommendation. "yes": the top option
+    with the same parameters; "no": another ranked option exactly (chosen_rank 2 or 3), or a
+    tool other than the top one's; "edited": the top option's tool with parameters that match
+    no ranked option; "no_recommendation": no ranking (fail-safe path, or an explaining step).
+    ("custom", an unsupported request, is logged on the refused attempt: it never executes.)
+    Ingest, cleaning and split offer one tool, so their ranked options differ by parameters
+    only: picking the second one exactly is "no" with chosen_rank 2, not "edited"."""
+    ranking, source = None, None
+    for turn in reversed(chat):
+        if turn.get("options"):
+            ranking, source = turn["options"], "chat"
+            break
+    if ranking is None and recommendation.get("source") == "agent" and recommendation.get("ranked"):
+        ranking, source = recommendation["ranked"], "recommendation"
+    if not ranking:
+        return "no_recommendation", None, None
+    rank = next((i for i, o in enumerate(ranking, 1)
+                 if o["option"] == decision["option"] and o["params"] == decision["params"]), None)
+    if rank == 1:
+        return "yes", rank, source
+    if rank is None and ranking[0]["option"] == decision["option"]:
+        return "edited", rank, source
+    return "no", rank, source
 
 
 def _after_record(step):
@@ -298,13 +371,14 @@ def validate_decision(ctx: Ctx, state: dict, pending: dict, decision: dict) -> d
     if not isinstance(by, str) or not by.strip():
         errors.append("by: the name of the person deciding is required")
     option, shown = decision.get("option"), [o["option"] for o in payload["options"]]
-    if option not in shown:
+    unsupported = option not in shown
+    if unsupported:
         errors.append(f"unsupported request: {option!r} is not one of this step's options {shown}")
     note = decision.get("note")
     if note is not None and not isinstance(note, str):
         errors.append("note: text or nothing")
     if errors:
-        raise DecisionRejected(errors)
+        raise DecisionRejected(errors, unsupported=unsupported)
     try:
         params = catalog.validate(option, decision.get("params") or {})
     except catalog.CatalogError as e:
@@ -315,7 +389,7 @@ def validate_decision(ctx: Ctx, state: dict, pending: dict, decision: dict) -> d
             raise DecisionRejected(problems)
     return {"decision_id": pending["decision_id"], "option": option, "params": params.model_dump(),
             "by": by.strip(), "at": decision.get("at") or ctx.now(), "note": note,
-            "rejected": list(decision.get("rejected") or [])}
+            "rejected": list(decision.get("rejected") or []), "chat": list(decision.get("chat") or [])}
 
 
 # --- entry points (pipeline/tasks.py) ----------------------------------------------------------
@@ -363,7 +437,7 @@ def advance(ctx: Ctx, inputs: dict) -> dict:
             try:
                 decision = validate_decision(ctx, graph.get_state(config).values, pending, decision)
             except DecisionRejected as e:
-                return {"status": "rejected", "run": view, "errors": e.errors}
+                return {"status": "rejected", "run": view, "errors": e.errors, "unsupported": e.unsupported}
             graph.invoke(Command(resume=decision), config, durability="sync")
         elif view["status"] == "ready" and view["identity"] == ctx.identity:
             graph.invoke(None, config, durability="sync")
@@ -389,8 +463,28 @@ def check_decision(ctx: Ctx, inputs: dict) -> dict:
         try:
             decision = validate_decision(ctx, snapshot.values, view["pending"], inputs["decision"])
         except DecisionRejected as e:
-            return {"status": "rejected", "errors": e.errors, "step": view["step"]}
+            return {"status": "rejected", "errors": e.errors, "step": view["step"], "unsupported": e.unsupported}
         return {"status": "valid", "decision": decision, "step": view["step"]}
+
+
+def chat(ctx: Ctx, inputs: dict) -> dict:
+    """{"run_id", "question", "history": earlier turns} -> one chat turn with the agent at the
+    run's pause (agents/recommend.py chat). Reads the run; changes nothing and runs nothing."""
+    from agents.recommend import chat as chat_turn
+
+    run_id = inputs["run_id"]
+    with opened(ctx, exclusive=False) as (graph, _):
+        snapshot = graph.get_state(_config(run_id))
+        view = describe(snapshot, run_id)
+        if view["status"] != "waiting_decision":
+            raise FlowError(f"run {run_id} is not waiting for a decision ({view['status']})")
+        _owner_check(ctx, view)
+        state, step = snapshot.values, view["step"]
+        current = state["current"]
+        names = [o["option"] for o in current["options"]]
+        turn = chat_turn(step, agent_context(step, state, current), inputs["question"],
+                         list(inputs.get("history") or []), ctx.llm, validator(step, state, ctx, names))
+    return turn | {"step": step, "decision_id": view["pending"]["decision_id"], "at": ctx.now()}
 
 
 def status(ctx: Ctx, run_ids: list[str] | None = None) -> dict:

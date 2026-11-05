@@ -16,6 +16,7 @@ Phase 7 adds the new steps' tasks (Block I: ingest, profile; Block K: the graph)
     advance               any step  the run's checkpoint (/state)      the checkpoint; what the run's nodes of
                                                                        this identity write (pipeline/steps.py)
     check_decision        any step  the run's checkpoint, the data     -
+    chat                  any step  the run's checkpoint, the data     - (asks the agent, Ollama)
     ingest                data      the CSV file (in its inputs)       raw-data/datasets/<sha256>/<name>,
                                                                        processed-data/profiles/<run>/profile.json
     profile               data      raw-data/datasets/<sha256>/<name>  processed-data/profiles/<run>/choices-<hash>.json
@@ -58,6 +59,7 @@ STEP_OF = {
     # refuses to run a node of another identity.
     "advance": GRAPH_STEPS,
     "check_decision": GRAPH_STEPS,
+    "chat": GRAPH_STEPS,
     "ingest": "data",
     "profile": "data",
     "register": "registry",
@@ -152,6 +154,14 @@ def task_check_decision(inp: dict, ctx=None) -> dict:
     from pipeline.flow import check_decision, default_ctx
 
     return {"outputs": check_decision(ctx or default_ctx(os.environ["PIPELINE_STEP"]), inp)}
+
+
+def task_chat(inp: dict, ctx=None) -> dict:
+    """{"run_id", "question", "history"} -> one chat turn with the agent at the run's pause;
+    the run is not changed and nothing is executed (flow.chat)."""
+    from pipeline.flow import chat, default_ctx
+
+    return {"outputs": chat(ctx or default_ctx(os.environ["PIPELINE_STEP"]), inp)}
 
 
 def task_ingest(inp: dict) -> dict:
@@ -317,6 +327,7 @@ def task_release_status(inp: dict) -> dict:
 TASKS = {
     "advance": task_advance,
     "check_decision": task_check_decision,
+    "chat": task_chat,
     "ingest": task_ingest,
     "profile": task_profile,
     "register": task_register,

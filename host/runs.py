@@ -15,7 +15,9 @@ file on the graph-state volume, which only containers open:
     view.json         where the run stands, as the last container left it (status, step, the
                       pending decision with its facts and options)
     decision.json     a decision filed by host/decide.py, waiting for the watcher
-    rejected.json     decisions refused for the current pause (they go into its audit record)
+    rejected.json     decisions refused for the current pause, and requests no catalog option does
+                      (they go into its audit record)
+    chat.json         the chat with the agent at the current pause (host/chat.py; into the record)
     decisions/        every decision handled: <n>-<step>-applied|rejected|stale.json
     audit_stored.json the audit records the recorder has stored (their seq numbers)
     failed.json       a failure: the watcher leaves the run alone until `retry`
@@ -92,6 +94,9 @@ class DockerRunner:
 
     def check_decision(self, identity: str, inputs: dict) -> dict:
         return containers.run_task("check_decision", identity, inputs, timeout=600)
+
+    def chat(self, identity: str, inputs: dict) -> dict:
+        return containers.run_task("chat", identity, inputs, timeout=600)
 
     def status(self) -> dict:
         cmd = ["docker", "run", "--rm", "-i", "--network", "none", "-v", f"{GRAPH_VOLUME}:/state", containers.IMAGE,
@@ -175,8 +180,21 @@ def show(run: RunDir) -> str:
     if not view or view["status"] != "waiting_decision":
         return "\n".join(lines)
     payload = view["pending"]["payload"]
-    lines += ["", f"Step {payload['step']}: facts", payload["summary"], "",
-              f"Recommendation: {payload['recommendation']['note']}", "", "Options (catalog tools):"]
+    rec = payload["recommendation"]
+    lines += ["", f"Step {payload['step']}: facts", payload["summary"], ""]
+    agent = payload.get("agent") or {}
+    if rec["source"] == "agent":
+        lines.append(f"Agent ({agent.get('model')}, {agent.get('latency_s')} s): "
+                     + ("explanation" if rec["mode"] == "explain" else "analysis"))
+        lines.append(f"  {rec['analysis']}")
+        for i, option in enumerate(rec["ranked"], 1):
+            lines.append(f"  {i}. {option['option']} {json.dumps(option['params'], ensure_ascii=False)}")
+            lines.append(f"     {option['reason']}")
+        for d in rec["dropped"]:
+            lines.append(f"  (an invalid option was dropped: {d.get('option')} - {'; '.join(d['errors'])[:300]})")
+        for flag in rec["number_flags"]:
+            lines.append(f"  ! {flag['number']} ({flag['where']}) is not in the facts: check it")
+    lines += [f"Recommendation: {rec['note']}", "", "Options (catalog tools):"]
     for option in payload["options"]:
         schema = payload["parameters"][option["option"]]
         params = ", ".join(f"{name}{'' if name in schema['required'] else '?'}"
@@ -187,7 +205,10 @@ def show(run: RunDir) -> str:
         lines.append(f"      tool {tool['name']} ({params}): {tool['description']}")
     for attempt in run.read("rejected.json", []):
         lines.append(f"Refused earlier ({attempt['at']}, {attempt['by']}): {'; '.join(attempt['errors'])}")
-    lines += ["", f"Decide with: python -m host.decide {run.run_id} <option> '<JSON parameters>' --by \"Your Name\""]
+    for turn in run.read("chat.json", []):
+        lines.append(f"Chat ({turn.get('by')}): {turn['question']} -> {turn.get('answer') or turn.get('error')}")
+    lines += ["", f"Decide with: python -m host.decide {run.run_id} <option> '<JSON parameters>' --by \"Your Name\"",
+              f"Ask the agent: python -m host.chat {run.run_id} \"your question\""]
     return "\n".join(lines)
 
 

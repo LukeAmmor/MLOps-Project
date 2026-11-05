@@ -18,14 +18,16 @@ RUN = "agentic-20261106T090000Z-a1a1a1"
 def record(**changes) -> dict:
     facts = {"rows": 10}
     base = {
-        "schema_version": 2, "run_id": RUN, "is_test": True, "seq": 1, "step": "ingest", "identity": "data",
+        "schema_version": 3, "run_id": RUN, "is_test": True, "seq": 1, "step": "ingest", "identity": "data",
         "profile": {"ref": None, "sha256": audit.facts_sha256(facts), "facts": facts},
         "options": [{"option": "choose_target", "kind": "action", "description": "d"},
                     {"option": "stop_run", "kind": "action", "description": "d"}],
-        "recommendation": {"source": "fail_safe", "ranked": [], "reasons": {}, "note": "n"},
+        "recommendation": {"source": "fail_safe", "mode": "rank", "analysis": None, "ranked": [], "dropped": [],
+                           "number_flags": [], "fallback_reason": "LLM failed: timed out", "note": "n"},
+        "agent": None,
         "decision": {"decision_id": "i1", "option": "choose_target", "params": {"target": "y"}, "by": "Amine Ammor",
                      "at": "2026-11-06T09:00:00Z", "note": None},
-        "followed_agent": "no_recommendation", "chat": [], "rejected": [],
+        "followed_agent": "no_recommendation", "chosen_rank": None, "ranking_source": None, "chat": [], "rejected": [],
         "result": {"status": "completed", "summary": {}, "artifacts": []},
         "times": {"profiled_at": "a", "decided_at": "b", "recorded_at": "c"},
     }
@@ -38,16 +40,39 @@ def record(**changes) -> dict:
     return base
 
 
+RANKED = [{"option": "choose_target", "params": {"target": "y"}, "reason": "y is the outcome."},
+          {"option": "choose_target", "params": {"target": "z"}, "reason": "z could be."}]
+
+
+def agent_record(**changes) -> dict:
+    return record(**{"recommendation.source": "agent", "recommendation.analysis": "a",
+                     "recommendation.ranked": RANKED, "recommendation.fallback_reason": None,
+                     "agent": {"model": "qwen3.5:9b"}, "followed_agent": "yes", "chosen_rank": 1,
+                     "ranking_source": "recommendation"} | changes)
+
+
 def test_a_good_record_validates():
     assert audit.validate(record()) and audit.key(record()) == f"runs/{RUN}/audit/01-ingest.json"
+    assert audit.validate(agent_record())
+    assert audit.validate(agent_record(followed_agent="no", chosen_rank=2))
+    assert audit.validate(agent_record(followed_agent="edited", chosen_rank=None))
+    custom = {"at": "t", "by": "A", "option": None, "request": "x", "errors": ["unsupported"], "followed_agent": "custom"}
+    assert audit.validate(agent_record(rejected=[custom]))
 
 
 @pytest.mark.parametrize("changes, message", [
     ({"seq": 0}, "seq"),
     ({"step": "deploy"}, "step"),
     ({"run_id": "classic-20261024T162052Z-f2f41d"}, "run_id"),
-    ({"followed_agent": "yes"}, "fail_safe: nothing ranked"),        # no agent, so nothing to follow
-    ({"recommendation.ranked": ["choose_target"]}, "fail_safe: nothing ranked"),
+    ({"followed_agent": "yes"}, "no ranking: followed_agent no_recommendation"),   # nothing to follow
+    ({"recommendation.ranked": RANKED}, "fail_safe: nothing ranked"),
+    ({"recommendation.fallback_reason": None}, "a fallback reason"),
+    ({"ranking_source": "recommendation", "followed_agent": "yes", "chosen_rank": 1}, "nothing was ranked"),
+    ({"recommendation.ranked": [{"option": "choose_target"}]}, "ranked entries"),
+    ({"recommendation.mode": "explain", "recommendation.source": "agent", "recommendation.ranked": RANKED},
+     "an explaining step ranks nothing"),
+    ({"rejected": [{"option": "x", "errors": [], "followed_agent": "yes"}]}, "custom or None"),
+    ({"chat": [{"text": "hi"}]}, "chat turns"),
     ({"decision.option": "delete_everything"}, "not shown"),
     ({"decision.by": " "}, "decision by"),
     ({"profile.facts": {"rows": 11}}, "does not match its facts"),
@@ -58,6 +83,18 @@ def test_a_good_record_validates():
 def test_bad_records_are_refused(changes, message):
     with pytest.raises(audit.AuditError, match=message):
         audit.validate(record(**changes))
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"followed_agent": "no_recommendation"}, "yes, edited or no"),
+    ({"chosen_rank": 4}, "chosen_rank"),
+    ({"chosen_rank": True}, "chosen_rank"),
+    ({"ranking_source": "guess"}, "ranking_source"),
+    ({"recommendation.ranked": [RANKED[0] | {"option": "deploy"}]}, "not shown"),
+])
+def test_bad_agent_records_are_refused(changes, message):
+    with pytest.raises(audit.AuditError, match=message):
+        audit.validate(agent_record(**changes))
 
 
 def test_an_extra_or_missing_field_is_refused():
@@ -144,7 +181,13 @@ def test_only_the_recorder_identity_stores(monkeypatch):
 # --- host commands -----------------------------------------------------------------------------
 
 PAYLOAD = {"step": "split", "summary": "300 rows after cleaning.",
-           "recommendation": {"note": "No agent recommendation."},
+           "recommendation": {"source": "agent", "mode": "rank", "analysis": "300 rows are enough.",
+                              "ranked": [{"option": "split", "params": {"test_size": 0.2}, "reason": "The default."}],
+                              "dropped": [{"option": "split", "params": {"test_size": 0.9}, "reason": "r",
+                                           "errors": ["test_size: at most 0.5"]}],
+                              "number_flags": [{"number": "0.9", "where": "reason 1 (split)"}],
+                              "fallback_reason": None, "note": "The agent's options, best first."},
+           "agent": {"model": "qwen3.5:9b", "latency_s": 4.2, "error": None},
            "options": [{"option": "split", "description": "Split the rows."},
                        {"option": "stop_run", "description": "Stop."}],
            "parameters": {"split": {"properties": {"test_size": {}}, "required": []},
@@ -192,5 +235,21 @@ def test_show_prints_the_pause_for_a_person(tmp_path):
     assert "waiting for a decision at step split" in text and "300 rows after cleaning." in text
     assert "  - split (test_size?): Split the rows." in text and "  - stop_run (reason): Stop." in text
     assert "Refused earlier (t, A): test_size: too large" in text and f"python -m host.decide {RUN}" in text
+    assert "Agent (qwen3.5:9b, 4.2 s): analysis\n  300 rows are enough." in text
+    assert '  1. split {"test_size": 0.2}\n     The default.' in text
+    assert "(an invalid option was dropped: split - test_size: at most 0.5)" in text
+    assert "! 0.9 (reason 1 (split)) is not in the facts: check it" in text and f"python -m host.chat {RUN}" in text
     assert copy.deepcopy(VIEW) == run.read("view.json")
     assert json.loads((run.path / "view.json").read_text())["step"] == "split"
+
+
+def test_a_custom_request_is_logged_not_executed(tmp_path):
+    run = RunDir(tmp_path, RUN)
+    with pytest.raises(decide_cmd.DecideError, match="not waiting"):
+        decide_cmd.log_custom(run, "use a time split", "A")
+    run.write("view.json", VIEW)
+    with pytest.raises(decide_cmd.DecideError, match="request text"):
+        decide_cmd.log_custom(run, " ", "A")
+    attempt = decide_cmd.log_custom(run, "use a time split", "A")
+    assert attempt["followed_agent"] == "custom" and attempt["option"] is None
+    assert run.read("rejected.json") == [attempt] and not run.read("decision.json")     # nothing filed to run

@@ -68,6 +68,7 @@ class Watcher:
         if decision.get("decision_id") in applied:
             run.archive_decision(decision, applied[decision["decision_id"]], "applied")
             run.remove("rejected.json")
+            run.remove("chat.json")
             return
         pending = (view.get("pending") or {}).get("decision_id")
         if view["status"] == "waiting_decision" and decision.get("decision_id") == pending:
@@ -136,8 +137,8 @@ class Watcher:
                 return run, view["identity"], {"run_id": run.run_id}, None, view["step"]
             decision = run.read("decision.json")
             if view["status"] == "waiting_decision" and decision:
-                rejected = run.read("rejected.json", [])
-                inputs = {"run_id": run.run_id, "decision": decision | {"rejected": rejected}}
+                extra = {"rejected": run.read("rejected.json", []), "chat": run.read("chat.json", [])}
+                inputs = {"run_id": run.run_id, "decision": decision | extra}
                 return run, view["identity"], inputs, decision, view["step"]
         return None
 
@@ -171,7 +172,8 @@ class Watcher:
             else:
                 attempts = run.read("rejected.json", [])
                 attempts.append({"at": rr.utc_now(), "by": decision.get("by"), "option": decision.get("option"),
-                                 "errors": view["errors"]})
+                                 "errors": view["errors"],
+                                 "followed_agent": "custom" if view.get("unsupported") else None})
                 run.write("rejected.json", attempts)
                 run.archive_decision(decision, step, "rejected")
                 self.say(run, f"decision refused, the run stays paused at {step}: {'; '.join(view['errors'])}")

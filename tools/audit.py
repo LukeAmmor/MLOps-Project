@@ -20,19 +20,34 @@ which load applies.
 The format check is standard library only, so the host can import it as well.
 
 Fields (validate() enforces them):
-  schema_version    SCHEMA_VERSION (1: before is_test)
+  schema_version    SCHEMA_VERSION (1: Block K; 2: is_test added; 3: Block L agents)
   run_id, seq       the run, and 1, 2, ... in the order of the run's decisions
   is_test           true for a test run (from the run's trigger)
   step, identity    the step (ingest ... release) and the identity that ran it
   profile           {"ref": the stored profile (bucket, key, sha256) or None, "sha256": hash of the
                     facts, "facts": the deterministic facts the person saw (small)}
   options           [{"option", "kind", "description"}]: the catalog tools offered, in the order shown
-  recommendation    {"source": "fail_safe" | "agent", "ranked": [option names, best first] (empty
-                    for fail_safe), "reasons": {option: reason}, "note"}
+  recommendation    {"source": "agent" | "fail_safe", "mode": "rank" | "explain", "analysis": the
+                    agent's analysis or explanation, "ranked": [{"option", "params", "reason"}] best
+                    first (empty when explaining or on the fail-safe path), "dropped": the agent's
+                    invalid options with their errors, "number_flags": [{"number", "where"}] numbers
+                    of the agent's text found in nothing it was given, "fallback_reason": why the
+                    fail-safe path was taken, "note"}
+  agent             the LLM call (agents/recommend.py): model, model_digest, ollama_version,
+                    settings, prompt {sha256, files, versions}, latency_s, load_s, tokens,
+                    raw_response, error; None when no call was made
   decision          {"decision_id", "option", "params", "by", "at", "note"}
-  followed_agent    "yes" | "no" | "edited" | "custom" | "no_recommendation"
-  chat              [{"role", "text", "at"}]: the person's chat with the agent (Block M)
-  rejected          [{"at", "by", "option", "errors"}]: decisions refused before this one
+  followed_agent    against the agent's latest ranking (ranking_source): "yes" (its top option, same
+                    parameters), "edited" (the top option's tool, parameters matching no ranked
+                    option), "no" (another ranked option exactly, or another tool),
+                    "no_recommendation" (nothing ranked); "custom" marks a refused attempt that
+                    maps to no catalog option (in rejected), which is never executed
+  chosen_rank       the chosen option's place in that ranking (1, 2, 3) or None
+  ranking_source    "recommendation" | "chat" (the last chat answer with options) | None
+  chat              [{"question", "answer", "options", "dropped", "number_flags", "error", "agent",
+                    "step", "decision_id", "at", "by"}]: the person's chat with the agent at this pause
+  rejected          [{"at", "by", "option", "errors", "followed_agent": "custom" or None}]: decisions
+                    refused before this one
   result            {"status": "completed" | "stopped", "summary": {...}, "artifacts": [refs]}
   times             {"profiled_at", "decided_at", "recorded_at"}
 """
@@ -41,7 +56,7 @@ import json
 import re
 import sys
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 BUCKET = "reports"
 EXPERIMENT = "pipeline-audit"
 STEPS = ("ingest", "cleaning", "split", "model", "train", "gate", "registry", "release")
@@ -51,8 +66,11 @@ SOURCES = ("fail_safe", "agent")
 RESULT_STATUSES = ("completed", "stopped")
 RUN_ID = re.compile(r"^agentic-\d{8}T\d{6}Z-[0-9a-f]{6}$")
 TEST_MARKER = "test_run.json"
-FIELDS = {"schema_version", "run_id", "is_test", "seq", "step", "identity", "profile", "options", "recommendation", "decision",
-          "followed_agent", "chat", "rejected", "result", "times"}
+FIELDS = {"schema_version", "run_id", "is_test", "seq", "step", "identity", "profile", "options", "recommendation",
+          "agent", "decision", "followed_agent", "chosen_rank", "ranking_source", "chat", "rejected", "result",
+          "times"}
+RECOMMENDATION = {"source", "mode", "analysis", "ranked", "dropped", "number_flags", "fallback_reason", "note"}
+MODES = ("rank", "explain")
 
 
 class AuditError(ValueError):
@@ -96,12 +114,29 @@ def validate(record: dict) -> dict:
     _require(all(isinstance(o, dict) and set(o) == {"option", "kind", "description"} for o in options),
              "option fields")
     rec = record["recommendation"]
-    _require(isinstance(rec, dict) and set(rec) == {"source", "ranked", "reasons", "note"}, "recommendation fields")
-    _require(rec["source"] in SOURCES, "recommendation source")
-    _require(set(rec["ranked"]) <= set(names), "a ranked option was not shown")
+    _require(isinstance(rec, dict) and set(rec) == RECOMMENDATION, "recommendation fields")
+    _require(rec["source"] in SOURCES and rec["mode"] in MODES, "recommendation source, mode")
+    _require(isinstance(rec["ranked"], list) and all(
+        isinstance(o, dict) and set(o) == {"option", "params", "reason"} for o in rec["ranked"]), "ranked entries")
+    _require({o["option"] for o in rec["ranked"]} <= set(names), "a ranked option was not shown")
+    _require(isinstance(rec["dropped"], list) and isinstance(rec["number_flags"], list), "dropped, number_flags")
     if rec["source"] == "fail_safe":
-        _require(rec["ranked"] == [] and record["followed_agent"] == "no_recommendation",
-                 "fail_safe: nothing ranked, followed_agent no_recommendation")
+        _require(rec["ranked"] == [] and isinstance(rec["fallback_reason"], str),
+                 "fail_safe: nothing ranked, a fallback reason")
+    if rec["mode"] == "explain":
+        _require(rec["ranked"] == [], "an explaining step ranks nothing")
+    _require(record["ranking_source"] in (None, "recommendation", "chat"), "ranking_source")
+    if record["ranking_source"] == "recommendation":
+        _require(rec["source"] == "agent" and rec["ranked"], "ranking_source recommendation: nothing was ranked")
+    if record["ranking_source"] is None:
+        _require(record["followed_agent"] == "no_recommendation" and record["chosen_rank"] is None,
+                 "no ranking: followed_agent no_recommendation, no rank")
+    else:
+        _require(record["followed_agent"] in ("yes", "edited", "no"), "a ranking was shown: yes, edited or no")
+    rank = record["chosen_rank"]
+    _require(rank is None or (isinstance(rank, int) and not isinstance(rank, bool) and 1 <= rank <= 3),
+             "chosen_rank: 1 to 3 or None")
+    _require(record["agent"] is None or isinstance(record["agent"], dict), "agent: an object or None")
     decision = record["decision"]
     _require(isinstance(decision, dict) and set(decision) == {"decision_id", "option", "params", "by", "at", "note"},
              "decision fields")
@@ -109,6 +144,9 @@ def validate(record: dict) -> dict:
     _require(isinstance(decision["by"], str) and decision["by"].strip(), "decision by")
     _require(record["followed_agent"] in FOLLOWED, "followed_agent")
     _require(isinstance(record["chat"], list) and isinstance(record["rejected"], list), "chat, rejected")
+    _require(all(isinstance(t, dict) and "question" in t and "answer" in t for t in record["chat"]), "chat turns")
+    _require(all(isinstance(a, dict) and a.get("followed_agent") in (None, "custom") for a in record["rejected"]),
+             "rejected attempts: followed_agent custom or None")
     result = record["result"]
     _require(isinstance(result, dict) and set(result) == {"status", "summary", "artifacts"}, "result fields")
     _require(result["status"] in RESULT_STATUSES, "result status")

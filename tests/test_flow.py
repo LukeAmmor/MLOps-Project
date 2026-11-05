@@ -70,13 +70,14 @@ SCRIPT = [  # (step, option, parameters): the person's decisions, in order
 class InProcess:
     """Runs the containers' tasks in this process; records which identity ran what."""
 
-    def __init__(self, tmp_path, mlflow_client):
-        self.s3, self.mlflow = MemoryS3(), mlflow_client
+    def __init__(self, tmp_path, mlflow_client, llm=None):
+        self.s3, self.mlflow, self.llm = MemoryS3(), mlflow_client, llm
         self.db = tmp_path / "state" / "graph.sqlite"
         self.calls = []
 
     def ctx(self, identity):
-        return flow.Ctx(identity=identity, s3=lambda: self.s3, mlflow=lambda: self.mlflow, db_path=self.db)
+        return flow.Ctx(identity=identity, s3=lambda: self.s3, mlflow=lambda: self.mlflow, db_path=self.db,
+                        llm=(lambda: self.llm) if self.llm else None)
 
     def _container(self, fn, identity, inputs):
         inputs = json.loads(json.dumps(inputs))
@@ -96,6 +97,10 @@ class InProcess:
     def check_decision(self, identity, inputs):
         self.calls.append(("check_decision", identity))
         return self._container(tasks.task_check_decision, identity, inputs)
+
+    def chat(self, identity, inputs):
+        self.calls.append(("chat", identity))
+        return self._container(tasks.task_chat, identity, inputs)
 
     def status(self):
         return json.loads(json.dumps(flow.status(self.ctx("status"))))
@@ -354,6 +359,7 @@ def test_an_invalid_decision_is_refused_and_the_run_stays_paused(setup):
     drain(watcher)
     assert run.read("decision.json") is None
     assert "unsupported request: 'delete_everything'" in run.read("rejected.json")[-1]["errors"][0]
+    assert run.read("rejected.json")[-1]["followed_agent"] == "custom"           # maps to no catalog option
     run.write("decision.json", {"decision_id": "an-old-pause", "option": "choose_target",
                                 "params": {"target": "churn"}, "by": "Someone", "at": "now", "note": None})
     drain(watcher)
@@ -533,3 +539,139 @@ def test_a_regression_dataset_goes_through_the_same_graph(setup):
     summary = {r["step"]: r["result"]["summary"] for r in view["audit"]}
     assert summary["cleaning"]["row_operations"][0]["removed_by_reason"] == {"missing": 0, "not_a_number": 1}
     assert summary["train"]["metrics"]["r2"] > 0.8 and summary["split"]["stratified"] is False
+
+
+# --- Block L: the agents in the graph --------------------------------------------------------------
+
+AGENT_PLAN = {"row_operations": [{"tool": "drop_duplicates", "params": {}},
+                                 {"tool": "drop_missing_target", "params": {"target": "churn"}}],
+              "transforms": [{"tool": "impute", "params": {"columns": ["age"], "strategy": "median"}},
+                             {"tool": "scale", "params": {"columns": ["age", "income"], "method": "standard"}},
+                             {"tool": "impute", "params": {"columns": ["city"], "strategy": "most_frequent"}},
+                             {"tool": "encode", "params": {"columns": ["city", "plan_code", "group"],
+                                                           "method": "onehot"}}]}
+AGENT_SCRIPT = {
+    "ingest": {"analysis": "churn is the outcome; plan_code looks like a code with 4 distinct values.", "options": [
+        {"option": "choose_target", "params": {"target": "churn", "kinds": {"plan_code": "categorical"},
+                                               "drop": ["signup", "source"], "sensitive": "group"},
+         "reason": "plan_code is a code, signup and source carry nothing usable."},
+        {"option": "choose_target", "params": {"target": "churn", "drop": ["signup", "source"]},
+         "reason": "Keeps the inferred kinds."},
+        {"option": "choose_target", "params": {"target": "nope"}, "reason": "An invented column."}]},
+    "cleaning": {"analysis": "4 duplicate rows and 2 rows without a target.", "options": [
+        {"option": "cleaning_plan", "params": AGENT_PLAN, "reason": "Median is robust."},
+        {"option": "cleaning_plan", "params": {**AGENT_PLAN, "transforms": AGENT_PLAN["transforms"][2:]},
+         "reason": "Fewer steps."}]},
+    "split": {"analysis": "Enough rows for a fifth to be kept apart.", "options": [
+        {"option": "split", "params": {"test_size": 0.2}, "reason": "The default."},
+        {"option": "split", "params": {"test_size": 0.25}, "reason": "More test rows."}]},
+    "model": {"analysis": "A balanced weight helps the smaller class.", "options": [
+        {"option": "logistic_regression", "params": {"class_weight": "balanced"}, "reason": "Easy to explain."},
+        {"option": "hist_gradient_boosting", "params": {}, "reason": "Often the most accurate."}]},
+    ("model", "chat"): {"answer": "A random forest also handles non-linear effects.", "options": [
+        {"option": "random_forest", "params": {"class_weight": "balanced"}, "reason": "Non-linear, robust."}]},
+    "train": {"explanation": "The model is trained on the training rows and compared with a dummy baseline."},
+    "gate": {"explanation": "The gate passed; the model scores 0.999 on the main metric."},   # invented
+    "registry": {"explanation": "Registering does not put the model in production."},
+    "release": {"explanation": "The run ends here without a release."},
+}
+
+
+class ScriptedLLM:
+    """A fake Ollama: answers each step's call from AGENT_SCRIPT (the step is read from the
+    message the flow builds), and remembers the calls."""
+
+    def __init__(self, script=AGENT_SCRIPT):
+        self.script, self.calls = script, []
+
+    def runtime(self):
+        return {"ollama_version": "test", "model": "qwen3.5:9b", "model_digest": "d" * 64, "think": False,
+                "options": {"temperature": 0, "seed": 2026, "num_ctx": 8192}}
+
+    def __call__(self, messages, tools, timeout):
+        step = messages[1]["content"].split("\n", 1)[0].removeprefix("Step: ")
+        tool = tools[0]["function"]["name"]
+        key = (step, "chat") if tool == "submit_answer" else step
+        self.calls.append(key)
+        return {"message": {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": tool, "arguments": self.script[key]}}]},
+            "prompt_tokens": 1000, "output_tokens": 100, "done_reason": "stop", "load_s": 0.0}
+
+
+def test_agents_recommend_and_the_record_says_whether_the_person_followed(setup):
+    from host.chat import ask
+    from host.decide import log_custom
+
+    runner, runs, tmp_path = setup
+    runner.llm = ScriptedLLM()
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+
+    def pause(step):
+        drain(watcher)
+        view = run.read("view.json")
+        assert view["status"] == "waiting_decision" and view["step"] == step, (step, view["status"])
+        return view["pending"]["payload"]["recommendation"]
+
+    rec = pause("ingest")                                       # follows the top option
+    assert rec["source"] == "agent" and len(rec["ranked"]) == 2 and rec["dropped"][0]["option"] == "choose_target"
+    assert "no column named 'nope'" in rec["dropped"][0]["errors"][0]
+    assert decide_as(run, runner, "choose_target", rec["ranked"][0]["params"])["status"] == "valid"
+    rec = pause("cleaning")                                     # edits the top plan
+    edited = {**AGENT_PLAN, "transforms": [dict(t) for t in AGENT_PLAN["transforms"]]}
+    edited["transforms"][1] = {"tool": "scale", "params": {"columns": ["age", "income"], "method": "minmax"}}
+    assert decide_as(run, runner, "cleaning_plan", edited)["status"] == "valid"
+    rec = pause("split")                                        # a custom request, then the second option
+    log_custom(run, "Use a time-based split on signup", "Amine Ammor")
+    assert decide_as(run, runner, "split", {"test_size": 0.25})["status"] == "valid"
+    pause("model")                                              # asks, then takes the chat's option
+    turn = ask(run, "Is there a non-linear option?", "Amine Ammor", runner)
+    assert turn["answer"].startswith("A random forest") and turn["options"][0]["option"] == "random_forest"
+    assert decide_as(run, runner, "random_forest", {"class_weight": "balanced"})["status"] == "valid"
+    for step, option, _ in SCRIPT[4:]:
+        rec = pause(step)
+        assert rec["mode"] == "explain" and rec["ranked"] == []
+        assert decide_as(run, runner, option, {})["status"] == "valid"
+    drain(watcher)
+
+    records = run.read("view.json")["audit"]
+    assert run.read("view.json")["status"] == "finished"
+    followed = [(r["step"], r["followed_agent"], r["chosen_rank"], r["ranking_source"]) for r in records]
+    assert followed == [("ingest", "yes", 1, "recommendation"), ("cleaning", "edited", None, "recommendation"),
+                        ("split", "no", 2, "recommendation"), ("model", "yes", 1, "chat"),
+                        ("train", "no_recommendation", None, None), ("gate", "no_recommendation", None, None),
+                        ("registry", "no_recommendation", None, None), ("release", "no_recommendation", None, None)]
+    by_step = {r["step"]: r for r in records}
+    assert by_step["split"]["rejected"][0]["followed_agent"] == "custom"
+    assert by_step["split"]["rejected"][0]["request"] == "Use a time-based split on signup"
+    assert by_step["model"]["chat"][0]["question"] == "Is there a non-linear option?"
+    assert by_step["gate"]["recommendation"]["number_flags"] == [{"number": "0.999", "where": "explanation"}]
+    for record in records:
+        audit.validate(record)
+        agent = record["agent"]
+        assert agent["model"] == "qwen3.5:9b" and agent["model_digest"] == "d" * 64 and agent["error"] is None
+        assert agent["prompt"]["files"].keys() == {"common.md", f"{record['step']}.md"}
+        assert agent["raw_response"]["tool_calls"] and agent["latency_s"] is not None
+    # the ingest decision retyped plan_code and left signup and source out of the model
+    assert by_step["cleaning"]["result"]["summary"]["features"] == 5
+    assert runner.llm.calls == ["ingest", "cleaning", "split", "model", ("model", "chat"), "train", "gate",
+                                "registry", "release"]
+
+
+def test_a_failing_agent_never_blocks_the_run(setup):
+    class Broken(ScriptedLLM):
+        def __call__(self, messages, tools, timeout):
+            raise __import__("agents.llm", fromlist=["LLMError"]).LLMError("Ollama /api/chat: TimeoutError: timed out")
+
+    runner, runs, tmp_path = setup
+    runner.llm = Broken()
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, SCRIPT[:2])
+    records = run.read("view.json")["audit"]
+    assert [r["recommendation"]["source"] for r in records] == ["fail_safe", "fail_safe"]
+    assert "TimeoutError" in records[0]["recommendation"]["fallback_reason"]
+    assert records[0]["agent"]["error"].startswith("LLM failed") and records[0]["followed_agent"] == "no_recommendation"
+    assert run.read("view.json")["step"] == "split"
