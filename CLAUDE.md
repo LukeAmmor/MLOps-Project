@@ -77,8 +77,8 @@ Phase 10, Delivery (Dec 11 to 24)
 - Phases 1 to 5 (old direction): closed, see History. Phase 6 Block 0 (inventory): done, docs/phase6_block0_inventory.md.
 - Phase 6 Block 1: done (2026-11-05). Old pipelines, v1 agents, experiment scripts, Pipeline/Experiment workflows deleted (kept at tags); host side in host/, container tasks in pipeline/tasks.py, agents/llm.py + agents/loop.py kept; one fixed canary rule; owner-only guard on every workflow job. Decisions under "Decisions of the new direction".
 - Tests: all green locally on 2026-11-05 (unit 299 + ui 8; access tests in every container); CI green for both Block 1 pushes (checked by the owner).
-- Left: Phases 7 to 10; promotion approval at release deferred to Block N.
-- Next step: Phase 7 Block I (ingest and profiling), then Block J (tool catalog); stop before Block K (architecture needs the owner's approval).
+- Phase 7 Block I (ingest and profiling): done (2026-11-05), pipeline/ingest.py, pipeline/profiling.py, data-step tasks ingest and profile; rules and choices in the Block I report (to review). Left: Blocks J to O, Phases 8 to 10; promotion approval at release (Block N).
+- Next step: Block J (tool catalog); stop before Block K (architecture needs the owner's approval).
 
 ## Environment
 - Windows with WSL2 Ubuntu. All work happens in ~/MLOps-Project inside Ubuntu.
