@@ -13,6 +13,8 @@ Kinds of tools (files):
   transform      (transforms.py)  fitted steps inside the scikit-learn Pipeline (train rows only)
   model          (models.py)      the estimators per task type, and the Dummy baselines
   metric         (metrics.py)     the scores per task type
+  action         (actions.py)     step choices: the target, the cleaning plan, train, approve, register,
+                                  finish, stop
 
 Each tool has a name, a plain-language description (the agent reads it), parameters as a
 pydantic model with types and allowed ranges (strict: a wrong type, an unknown name or a
@@ -28,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from pipeline.profiling import MAX_CATEGORIES
 
 TASKS = frozenset({"binary", "multiclass", "regression"})
-TOOL_KINDS = ("row_operation", "split", "transform", "model", "metric")
+TOOL_KINDS = ("row_operation", "split", "transform", "model", "metric", "action")
 
 
 class CatalogError(ValueError):
@@ -167,4 +169,4 @@ def check_columns(columns, profile: dict, kinds: set[str] | None = None, what: s
 
 
 # Registration: importing the modules adds their tools, in this order.
-from pipeline.catalog import row_ops, transforms, models, metrics  # noqa: E402,F401
+from pipeline.catalog import row_ops, transforms, models, metrics, actions  # noqa: E402,F401

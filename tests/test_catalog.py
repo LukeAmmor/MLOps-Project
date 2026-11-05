@@ -23,6 +23,8 @@ ROW_OPS = {"drop_duplicates", "drop_missing_target"}
 TRANSFORMS = {"impute", "clip_outliers", "encode", "scale", "drop_columns"}
 CLASSIFIERS = {"logistic_regression", "random_forest", "hist_gradient_boosting"}
 REGRESSORS = {"ridge", "random_forest_regressor", "hist_gradient_boosting_regressor"}
+ACTIONS = {"choose_target", "cleaning_plan", "train_and_evaluate", "approve_registration", "register_candidate",
+           "finish_without_release", "stop_run"}
 METRICS = {"binary": {"roc_auc", "f1_macro", "balanced_accuracy"},
            "multiclass": {"roc_auc_macro", "f1_macro", "balanced_accuracy"},
            "regression": {"rmse", "mae", "r2"}}
@@ -69,7 +71,9 @@ FULL_PLAN = [
 def test_the_catalog_holds_the_planned_tools():
     names = set(catalog.CATALOG)
     assert names == ROW_OPS | {"split"} | TRANSFORMS | CLASSIFIERS | REGRESSORS | \
-        {"dummy_classifier", "dummy_regressor"} | METRICS["binary"] | METRICS["multiclass"] | METRICS["regression"]
+        {"dummy_classifier", "dummy_regressor"} | METRICS["binary"] | METRICS["multiclass"] | METRICS["regression"] | \
+        ACTIONS
+    assert set(for_task("binary", kind="action")) == ACTIONS
     for task in ("binary", "multiclass"):
         assert set(for_task(task, kind="model")) == CLASSIFIERS | {"dummy_classifier"}
         assert set(for_task(task, kind="metric")) == METRICS[task]
@@ -117,6 +121,12 @@ def test_an_unknown_tool_is_an_unsupported_request():
     ("encode", {"columns": ["color"]}, "method"),                                 # required
     ("scale", {"columns": ["height"], "method": "robust"}, "method"),
     ("drop_missing_target", {}, "target"),
+    ("choose_target", {"target": "y", "kinds": {"x": "date"}}, "kinds.x"),
+    ("choose_target", {"target": "y", "task_type": "ranking"}, "task_type"),
+    ("cleaning_plan", {"transforms": [{"tool": "impute"}], "extra": []}, "Extra inputs"),
+    ("cleaning_plan", {"transforms": [{"params": {}}]}, "transforms.0.tool"),
+    ("stop_run", {"reason": "no"}, "at least 3 characters"),
+    ("stop_run", {}, "reason"),
 ])
 def test_bad_parameters_are_refused_with_the_reason(name, params, message):
     with pytest.raises(CatalogError, match=message):
