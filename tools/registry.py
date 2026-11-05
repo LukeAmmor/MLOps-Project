@@ -4,7 +4,7 @@ step writes it; QA and release read it.
     candidates/<run_id>/model.skops         the trained model (skops, SHA-256 in metadata)
     candidates/<run_id>/metadata.json       dataset hashes, git commit, MLflow run, training
                                             metrics, author, registration time
-    candidates/<run_id>/gate_decision.json  QA gate result, holdout metrics, the decision
+    candidates/<run_id>/gate_decision.json  gate result, test metrics (any task type), the gate decision
     candidates/<run_id>/approval.json       the human decision (approve / reject)
     candidates/<run_id>/approval_correction.json  correction of a recorded approval
                                             (operator only, setup credentials)
@@ -27,7 +27,7 @@ import sys
 
 from tools.run_record import SCHEMA_VERSION, check_run_id, utc_now
 from tools.storage import AlreadyExistsError, exists, get_json, get_verified, put_json, put_versioned
-from tools.training import MODEL_FORMAT, load_model
+from tools.model_file import MODEL_FORMAT, load_model
 
 BUCKET = "models"
 PRODUCTION_KEY = "production.json"
@@ -50,28 +50,6 @@ def _put_once(s3, key: str, document: dict, run_id: str, bucket: str = BUCKET) -
     except AlreadyExistsError:
         raise RegistryError(f"s3://{bucket}/{key} already exists: registry facts are written once") from None
     return {"bucket": bucket, "key": key, "version_id": stored["version_id"], "sha256": stored["sha256"]}
-
-
-# --- MLflow (read-only for the registry identity) ----------------------------------------
-
-def fetch_mlflow_run(mlflow_run_id: str) -> dict:
-    from mlflow.tracking import MlflowClient
-
-    run = MlflowClient().get_run(mlflow_run_id)
-    return {"experiment_id": run.info.experiment_id, "params": dict(run.data.params),
-            "metrics": dict(run.data.metrics), "tags": {k: v for k, v in run.data.tags.items()
-                                                        if not k.startswith("mlflow.")}}
-
-
-def download_mlflow_artifact(mlflow_run_id: str, artifact: str) -> bytes:
-    import tempfile
-    from pathlib import Path
-
-    import mlflow
-
-    with tempfile.TemporaryDirectory() as tmp:
-        return Path(mlflow.artifacts.download_artifacts(run_id=mlflow_run_id, artifact_path=artifact,
-                                                        dst_path=tmp)).read_bytes()
 
 
 # --- candidates ----------------------------------------------------------------------------
@@ -98,21 +76,36 @@ def load_candidate(s3, run_id: str) -> tuple[dict, object]:
     return metadata, load_model(data)
 
 
-def record_gate_decision(s3, run_id: str, *, gate_result: dict, decision: dict, holdout: dict,
-                         reports: list[dict]) -> dict:
-    """The QA gate result and what the decision layer made of it."""
+GATE_TASKS = ("binary", "multiclass", "regression")
+
+
+def record_gate_decision(s3, run_id: str, *, gate_result: dict, decision: dict, metrics: dict,
+                         is_test: bool = False) -> dict:
+    """The quality gate result (pipeline/gate.py), the person's decision at the gate, and the
+    test metrics of the model and of its Dummy baseline, for any task type:
+    metrics = {"task_type", "primary_metric", "model": {...}, "baseline": {...}, "groups"}.
+    awaiting_approval when the gate passed and the person approved registration."""
     if not exists(s3, BUCKET, candidate_key(run_id, "metadata.json")):
         raise RegistryError(f"run {run_id} has no registered candidate")
-    if gate_result.get("stage") != "qa":
-        raise RegistryError("gate_result is not a QA gate result")
-    awaiting = gate_result["passed"] and decision["decision"] == "request_approval"
+    if not isinstance(gate_result.get("passed"), bool) or not isinstance(gate_result.get("rules"), list) \
+            or not {"path", "sha256"} <= set(gate_result.get("gate") or {}):
+        raise RegistryError("gate_result is not a gate result (passed, rules, gate file)")
+    if metrics.get("task_type") not in GATE_TASKS:
+        raise RegistryError(f"metrics.task_type must be one of {GATE_TASKS}")
+    primary = metrics.get("primary_metric")
+    for side in ("model", "baseline"):
+        if not isinstance(metrics.get(side), dict) or primary not in metrics[side]:
+            raise RegistryError(f"metrics.{side} must hold the primary metric {primary!r}")
+    if not decision.get("option") or not str(decision.get("by") or "").strip():
+        raise RegistryError("the gate decision needs the option chosen and who chose it")
+    awaiting = gate_result["passed"] and decision["option"] == "approve_registration"
     document = {
         "run_id": run_id,
         "status": "awaiting_approval" if awaiting else "rejected_by_gate",
         "gate": gate_result,
         "decision": decision,
-        "holdout": holdout,
-        "reports": reports,
+        "metrics": metrics,
+        "is_test": bool(is_test),
         "recorded_at": utc_now(),
     }
     return _put_once(s3, candidate_key(run_id, "gate_decision.json"), document, run_id)
@@ -159,7 +152,8 @@ def status(s3, run_id: str) -> str:
 def record_approval(s3, run_id: str, *, decision: str, approver: str, reason: str) -> dict:
     """Record a human decision on a candidate awaiting approval; on approve, point
     production at it. There is no other way into production: a candidate that failed
-    the gate, or was never judged by it, cannot be approved."""
+    the gate, or was never judged by it, cannot be approved, and neither can a test run
+    (is_test in its metadata)."""
     if decision not in ("approve", "reject"):
         raise RegistryError(f"decision must be approve or reject, got {decision!r}")
     if not approver.strip() or not reason.strip():
@@ -167,12 +161,16 @@ def record_approval(s3, run_id: str, *, decision: str, approver: str, reason: st
     current = status(s3, run_id)
     if current != "awaiting_approval":
         raise RegistryError(f"run {run_id} is {current}, not awaiting_approval")
+    metadata = None
+    if decision == "approve":   # a test run may be rejected (cleared), never approved into production
+        metadata, _ = get_json(s3, BUCKET, candidate_key(run_id, "metadata.json"))
+        if metadata.get("is_test"):
+            raise RegistryError(f"run {run_id} is a test run: it cannot be approved into production")
     at = utc_now()
     approval = {"run_id": run_id, "decision": decision, "approver": approver, "reason": reason, "at": at}
     result = {"approval": _put_once(s3, candidate_key(run_id, "approval.json"), approval, run_id) | approval,
               "production": None}
     if decision == "approve":
-        metadata, _ = get_json(s3, BUCKET, candidate_key(run_id, "metadata.json"))
         previous = get_production(s3)
         pointer = {
             "run_id": run_id,

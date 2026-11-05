@@ -12,17 +12,16 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer
 
 from serving import app as serving_app
-from tests.fakes import credit_table
+from tests.fakes import credit_model
 from tools.model_file import FEATURES, UntrustedModelError, dump_model, predict_scores
 from tools.release import SMOKE_ROWS, smoke_frame
-from tools.training import train
 
 RUN = "classic-20261024T100000Z-aaaaaa"
 
 
 @pytest.fixture(scope="module")
 def model_file(tmp_path_factory):
-    model = train(credit_table(1500))[0]
+    model = credit_model(1500)
     data = dump_model(model)
     path = tmp_path_factory.mktemp("model") / "model.skops"
     path.write_bytes(data)

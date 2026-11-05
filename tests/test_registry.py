@@ -3,10 +3,10 @@ gate decisions, the human approval and the production pointer."""
 import numpy as np
 import pytest
 
-from tests.fakes import MemoryS3, credit_table
+from tests.fakes import MemoryS3, credit_model_bytes, credit_table, gate_decision, gate_metrics, gate_result
 from tools import registry
 from tools.storage import IntegrityError, get_json, put_json
-from tools.training import dump_model, predict_scores, train
+from tools.model_file import predict_scores
 
 RUN_A = "classic-20261024T100000Z-aaaaaa"
 RUN_B = "classic-20261024T110000Z-bbbbbb"
@@ -14,7 +14,7 @@ RUN_B = "classic-20261024T110000Z-bbbbbb"
 
 @pytest.fixture(scope="module")
 def model_bytes():
-    return dump_model(train(credit_table(1500))[0])
+    return credit_model_bytes(1500)
 
 
 def metadata(run_id: str) -> dict:
@@ -23,20 +23,17 @@ def metadata(run_id: str) -> dict:
             "mlflow": {"run_id": "m"}, "training": {"metrics": {"cv_roc_auc_mean": 0.8}}}
 
 
-def gate(passed: bool) -> dict:
-    return {"stage": "qa", "passed": passed, "gate_sha256": "g" * 64,
-            "rules": [{"rule": "min_roc_auc", "status": "pass" if passed else "fail"}]}
+def record_gate(s3, run_id, passed=True, option=None, metrics=None, **kwargs):
+    return registry.record_gate_decision(
+        s3, run_id, gate_result=gate_result(passed),
+        decision=gate_decision(option or ("approve_registration" if passed else "stop")),
+        metrics=metrics or gate_metrics(), **kwargs)
 
 
-def decision(passed: bool) -> dict:
-    return {"decision": "request_approval" if passed else "stop", "reason": "r", "decided_by": "fixed_rules",
-            "details": {}}
-
-
-def candidate(s3, run_id, model_bytes, passed=True):
-    registry.register_candidate(s3, run_id=run_id, model_bytes=model_bytes, metadata=metadata(run_id))
-    registry.record_gate_decision(s3, run_id, gate_result=gate(passed), decision=decision(passed),
-                                  holdout={"roc_auc": 0.8}, reports=[])
+def candidate(s3, run_id, model_bytes, passed=True, is_test=False):
+    registry.register_candidate(s3, run_id=run_id, model_bytes=model_bytes,
+                                metadata=metadata(run_id) | {"is_test": is_test})
+    record_gate(s3, run_id, passed, is_test=is_test)
 
 
 def test_register_and_load_candidate(model_bytes):
@@ -93,8 +90,29 @@ def test_no_path_to_production_without_a_passed_gate(model_bytes):
 def test_gate_pass_without_an_approval_request_is_not_approvable(model_bytes):
     s3 = MemoryS3()  # e.g. an agent stops a run whose gate passed
     registry.register_candidate(s3, run_id=RUN_A, model_bytes=model_bytes, metadata=metadata(RUN_A))
-    registry.record_gate_decision(s3, RUN_A, gate_result=gate(True), decision=decision(False), holdout={}, reports=[])
+    record_gate(s3, RUN_A, True, option="stop")
     assert registry.status(s3, RUN_A) == "rejected_by_gate"
+
+
+@pytest.mark.parametrize("task_type", ["binary", "multiclass", "regression"])
+def test_gate_decision_for_every_task_type(model_bytes, task_type):
+    s3 = MemoryS3()
+    registry.register_candidate(s3, run_id=RUN_A, model_bytes=model_bytes, metadata=metadata(RUN_A))
+    ref = record_gate(s3, RUN_A, metrics=gate_metrics(task_type), is_test=True)
+    stored, _ = get_json(s3, "models", ref["key"])
+    assert stored["metrics"]["task_type"] == task_type and stored["status"] == "awaiting_approval"
+    assert stored["decision"]["by"] == "Owner" and stored["is_test"] is True
+    assert registry.status(s3, RUN_A) == "awaiting_approval"
+
+
+def test_a_test_run_cannot_be_approved_into_production(model_bytes):
+    s3 = MemoryS3()
+    candidate(s3, RUN_A, model_bytes, is_test=True)
+    with pytest.raises(registry.RegistryError, match="test run"):
+        registry.record_approval(s3, RUN_A, decision="approve", approver="A. Person", reason="r")
+    assert registry.get_production(s3) is None and registry.status(s3, RUN_A) == "awaiting_approval"
+    registry.record_approval(s3, RUN_A, decision="reject", approver="A. Person", reason="test run")
+    assert registry.status(s3, RUN_A) == "rejected"   # a test run can be cleared
 
 
 def test_reject_and_double_decisions(model_bytes):
@@ -106,8 +124,7 @@ def test_reject_and_double_decisions(model_bytes):
     with pytest.raises(registry.RegistryError, match="rejected, not awaiting_approval"):
         registry.record_approval(s3, RUN_A, decision="approve", approver="A. Person", reason="changed my mind")
     with pytest.raises(registry.RegistryError, match="written once"):
-        registry.record_gate_decision(s3, RUN_A, gate_result=gate(True), decision=decision(True), holdout={},
-                                      reports=[])
+        record_gate(s3, RUN_A)
 
 
 @pytest.mark.parametrize("kwargs, message", [
@@ -122,15 +139,20 @@ def test_approval_needs_a_decision_a_name_and_a_reason(model_bytes, kwargs, mess
         registry.record_approval(s3, RUN_A, **kwargs)
 
 
-def test_gate_decision_needs_a_candidate_and_a_qa_result(model_bytes):
+def test_gate_decision_needs_a_candidate_a_gate_result_metrics_and_a_person(model_bytes):
     s3 = MemoryS3()
     with pytest.raises(registry.RegistryError, match="no registered candidate"):
-        registry.record_gate_decision(s3, RUN_A, gate_result=gate(True), decision=decision(True), holdout={},
-                                      reports=[])
+        record_gate(s3, RUN_A)
     registry.register_candidate(s3, run_id=RUN_A, model_bytes=model_bytes, metadata=metadata(RUN_A))
-    with pytest.raises(registry.RegistryError, match="not a QA gate result"):
-        registry.record_gate_decision(s3, RUN_A, gate_result=gate(True) | {"stage": "data"},
-                                      decision=decision(True), holdout={}, reports=[])
+    bad = [({"gate_result": {"passed": True, "rules": []}}, "not a gate result"),
+           ({"metrics": gate_metrics() | {"task_type": "ranking"}}, "task_type"),
+           ({"metrics": gate_metrics() | {"baseline": {}}}, "baseline must hold the primary metric"),
+           ({"decision": gate_decision(by=" ")}, "who chose it")]
+    for change, message in bad:
+        args = {"gate_result": gate_result(), "decision": gate_decision(), "metrics": gate_metrics()} | change
+        with pytest.raises(registry.RegistryError, match=message):
+            registry.record_gate_decision(s3, RUN_A, **args)
+    assert registry.status(s3, RUN_A) == "candidate"
 
 
 def approved_with_record(s3, model_bytes, approver="Elmine Sidi Mohamed"):

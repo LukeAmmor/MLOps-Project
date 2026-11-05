@@ -236,6 +236,15 @@ def test_a_full_run_driven_by_scripted_decisions(setup):
     assert metadata["schema"]["features"] == ["age", "income", "plan_code", "city", "group"]
     raw = pd.read_csv(tmp_path / f"{RUN_A}.csv", dtype=str).head(5)
     assert model.predict_proba(raw.drop(columns="churn")).shape == (5, 2)   # raw rows, same transforms
+    # the gate result and the person's decision at the gate, next to the candidate
+    gate_decision = json.loads(runner.s3.get_object(Bucket="models", Key=f"candidates/{RUN_A}/gate_decision.json")
+                               ["Body"].read())
+    gate_record = next(r for r in records if r["step"] == "gate")
+    assert gate_decision["status"] == "awaiting_approval" and gate_decision["gate"]["passed"] is True
+    assert gate_decision["decision"]["decision_id"] == gate_record["decision"]["decision_id"]
+    assert gate_decision["decision"]["option"] == "approve_registration"
+    assert gate_decision["metrics"]["primary_metric"] == "roc_auc" and gate_decision["metrics"]["model"] == metrics
+    assert gate_decision["is_test"] == metadata["is_test"]
 
 
 def test_the_saved_state_holds_references_only(setup):
@@ -250,7 +259,8 @@ def test_the_saved_state_holds_references_only(setup):
     assert "data_b64" not in text and len(text) < 120_000
     for name in ("dataset", "clean", "train", "test", "profile_ref"):
         assert len(values[name]["sha256"]) == 64 and values[name]["key"]
-    assert set(values["candidate"]) == {"model", "metadata"} and len(values["training"]["model_sha256"]) == 64
+    assert set(values["candidate"]) == {"model", "metadata", "gate_decision"}
+    assert len(values["training"]["model_sha256"]) == 64
 
 
 # --- stopping the watcher --------------------------------------------------------------------------

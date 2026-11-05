@@ -17,7 +17,6 @@ stage sequence (execute, run) was deleted then (kept at tag classic-final).
 Secrets come from MLOPS_ENV_FILE (default: the repository's .env), so the CI runner's
 checkout uses the one .env in ~/MLOps-Project without copying it.
 """
-import hashlib
 import json
 import os
 import subprocess
@@ -81,16 +80,6 @@ def trigger(by: str | None = None, is_test: bool = False) -> dict:
 def announce(content: str, enabled: bool = True) -> None:
     if enabled:
         notify.announce(content, env_file=ENV_FILE)
-
-
-def gate_ref(path: str) -> dict:
-    """A gate config as a task will receive it: a path under configs/ and its SHA-256.
-    The task recomputes the hash inside the image and refuses a mismatch
-    (pipeline/tasks.py load_gate_ref)."""
-    full = (ROOT / path).resolve()
-    if (ROOT / "configs") not in full.parents or not full.is_file():
-        raise PipelineError(f"the gate must be a file under configs/: {path!r}")
-    return {"path": full.relative_to(ROOT).as_posix(), "sha256": hashlib.sha256(full.read_bytes()).hexdigest()}
 
 
 def build_image(commit: str) -> str:

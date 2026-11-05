@@ -588,8 +588,9 @@ class Registry(Step):
         import tempfile
         from pathlib import Path
 
+        from pipeline.gate import PRIMARY
         from tools.model_file import load_model
-        from tools.registry import BUCKET, RegistryError, candidate_key, register_candidate
+        from tools.registry import BUCKET, RegistryError, candidate_key, record_gate_decision, register_candidate
 
         s3, training = ctx.s3(), state["training"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -612,9 +613,24 @@ class Registry(Step):
                 raise
             model, metadata = stored["model"], {"bucket": BUCKET, "key": metadata_key, "sha256": info["sha256"],
                                                 "version_id": info["version_id"]}
-        candidate = {"model": model, "metadata": metadata}
-        return {"candidate": metadata["key"], "model_sha256": model["sha256"]}, [
-            metadata | {"kind": "candidate"}], {"candidate": candidate}
+        # the gate result and the person's decision at the gate, next to the candidate (any task type)
+        gate_record = next(r for r in reversed(state.get("audit") or []) if r["step"] == "gate")
+        decision = {k: gate_record["decision"][k] for k in ("decision_id", "option", "by", "at", "note")}
+        metrics = {"task_type": state["task_type"], "primary_metric": PRIMARY[state["task_type"]],
+                   "model": training["metrics"], "baseline": training["baseline"], "groups": training.get("groups")}
+        gate_key = candidate_key(state["run_id"], "gate_decision.json")
+        try:
+            gate_decision = record_gate_decision(s3, state["run_id"], gate_result=state["gate"],
+                                                 decision=decision, metrics=metrics, is_test=is_test(state))
+        except RegistryError:
+            stored, info = get_json(s3, BUCKET, gate_key)  # an earlier attempt of this step recorded it
+            if stored["decision"]["decision_id"] != decision["decision_id"]:
+                raise
+            gate_decision = {"bucket": BUCKET, "key": gate_key, "sha256": info["sha256"],
+                             "version_id": info["version_id"]}
+        candidate = {"model": model, "metadata": metadata, "gate_decision": gate_decision}
+        return {"candidate": metadata["key"], "model_sha256": model["sha256"], "gate_decision": gate_key}, [
+            metadata | {"kind": "candidate"}, gate_decision | {"kind": "gate_decision"}], {"candidate": candidate}
 
 
 # --- 8. release --------------------------------------------------------------------------------

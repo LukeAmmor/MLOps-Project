@@ -10,7 +10,9 @@ for release_deploy).
 
 Phase 6 Block 1: moved from pipeline_classic/steps.py, without the credit-specific
 stages (data, training, qa: kept at tag classic-final) and without decision layers.
-Phase 7 adds the new steps' tasks (Block I: ingest, profile; Block K: the graph).
+Phase 7 adds the new steps' tasks (Block I: ingest, profile; Block K: the graph). The old
+registry write path (tasks register and record_gate_decision) was superseded by the graph's
+registry step (pipeline/steps.py Registry) and deleted at the Block L review.
 
     task                  step      reads                              writes
     advance               any step  the run's checkpoint (/state)      the checkpoint; what the run's nodes of
@@ -20,8 +22,6 @@ Phase 7 adds the new steps' tasks (Block I: ingest, profile; Block K: the graph)
     ingest                data      the CSV file (in its inputs)       raw-data/datasets/<sha256>/<name>,
                                                                        processed-data/profiles/<run>/profile.json
     profile               data      raw-data/datasets/<sha256>/<name>  processed-data/profiles/<run>/choices-<hash>.json
-    register              registry  MLflow run                         models/candidates/<run>/model, metadata
-    record_gate_decision  registry  reports/qa/<run>/                  models/candidates/<run>/gate_decision.json
     approve               registry  registry                           approval.json, production.json
     release_prepare       release   registry (approval, model file)    (refusal report)
     release_deploy        release   registry, cluster                  cluster, reports/deployments/<id>/
@@ -46,13 +46,10 @@ import json  # noqa: E402
 import os  # noqa: E402
 import resource  # noqa: E402
 import sys  # noqa: E402
-from pathlib import Path  # noqa: E402
 
-from tools.quality_gate import GATE_PATH, load_gate  # noqa: E402
 from tools.run_record import check_run_id  # noqa: E402
 from tools.storage import get_json, s3_client, sha256_bytes  # noqa: E402
 
-CONFIGS = Path(__file__).resolve().parent.parent / "configs"
 GRAPH_STEPS = frozenset({"data", "training", "qa", "registry", "release"})
 STEP_OF = {
     # The graph tasks run in whichever step container owns the run's next node; pipeline/flow.py
@@ -62,8 +59,6 @@ STEP_OF = {
     "chat": GRAPH_STEPS,
     "ingest": "data",
     "profile": "data",
-    "register": "registry",
-    "record_gate_decision": "registry",
     "approve": "registry",
     "release_prepare": "release",
     "release_deploy": "release",
@@ -77,19 +72,6 @@ RELEASE_TASKS = {task for task, step in STEP_OF.items() if step == "release"}
 def runs_in(task: str, step: str | None) -> bool:
     allowed = STEP_OF[task]
     return step in allowed if isinstance(allowed, frozenset) else step == allowed
-
-
-def load_gate_ref(ref: dict) -> dict:
-    """The gate named by the host, refused unless it is a file under configs/ whose
-    SHA-256 matches what the host hashed (host/containers.py gate_ref)."""
-    path = (CONFIGS.parent / ref["path"]).resolve()
-    if CONFIGS not in path.parents:
-        raise ValueError(f"gate config must be under configs/: {ref['path']!r}")
-    gate = load_gate(path)
-    if gate["sha256"] != ref["sha256"]:
-        raise ValueError(f"{ref['path']}: sha256 in the image {gate['sha256']} != expected {ref['sha256']}"
-                         " (image built from different files?)")
-    return gate
 
 
 # --- data: ingest and profile (Block I) -------------------------------------------------------
@@ -196,62 +178,6 @@ def task_profile(inp: dict) -> dict:
 
 # --- registry -------------------------------------------------------------------------------
 
-def task_register(inp: dict) -> dict:
-    from tools.registry import RegistryError, download_mlflow_artifact, fetch_mlflow_run, register_candidate
-    from tools.training import load_model
-
-    run = fetch_mlflow_run(inp["mlflow"]["run_id"])
-    tags = run["tags"]
-    if tags.get("run_id") != inp["run_id"] or tags.get("model_sha256") != inp["model_sha256"]:
-        raise RegistryError(f"MLflow run {inp['mlflow']['run_id']} does not belong to run {inp['run_id']}"
-                            " or holds a different model")
-    model_bytes = download_mlflow_artifact(inp["mlflow"]["run_id"], inp["mlflow"]["artifact"])
-    if sha256_bytes(model_bytes) != tags["model_sha256"]:
-        raise RegistryError("model file from MLflow does not match the hash training recorded")
-    load_model(model_bytes)  # refuse an untrusted file before it enters the registry
-    metadata = {
-        "pipeline": tags["pipeline"],
-        "author": tags["author"],
-        "git_commit": tags["git_commit"],
-        "dataset": {
-            "id": tags["dataset_id"],
-            "upload_sha256": tags["upload_sha256"],
-            "processed": {"bucket": tags["dataset_bucket"], "key": tags["dataset_key"],
-                          "version_id": tags["dataset_version_id"], "sha256": tags["dataset_sha256"]},
-        },
-        "mlflow": {"experiment_id": run["experiment_id"], "run_id": inp["mlflow"]["run_id"],
-                   "artifact": inp["mlflow"]["artifact"]},
-        "training": {"metrics": run["metrics"], "params": run["params"],
-                     "train_prediction_fingerprint": tags["train_prediction_fingerprint"]},
-    }
-    refs = register_candidate(s3_client(), run_id=inp["run_id"], model_bytes=model_bytes, metadata=metadata)
-    return {"outputs": {"candidate": refs["model"], "metadata": refs["metadata"]}}
-
-
-def task_record_gate_decision(inp: dict) -> dict:
-    from tools.registry import record_gate_decision
-
-    s3 = s3_client()
-    documents = {}
-    for ref in inp["reports"]:
-        if ref["kind"] in ("evaluation", "qa_gate"):
-            document, info = get_json(s3, ref["bucket"], ref["key"])
-            if info["sha256"] != ref["sha256"]:
-                raise ValueError(f"s3://{ref['bucket']}/{ref['key']} changed since QA wrote it")
-            documents[ref["kind"]] = document
-    evaluation = documents["evaluation"]
-    holdout = {
-        "roc_auc": evaluation["performance"]["roc_auc"],
-        "pr_auc": evaluation["performance"]["pr_auc"],
-        "equalized_odds_difference": evaluation["fairness"]["equalized_odds_difference"],
-        "roc_auc_delta_vs_production": (evaluation["comparison"] or {}).get("roc_auc_delta"),
-        "prediction_fingerprint": evaluation["prediction_fingerprint"],
-    }
-    ref = record_gate_decision(s3, inp["run_id"], gate_result=documents["qa_gate"], decision=inp["decision"],
-                               holdout=holdout, reports=inp["reports"])
-    return {"outputs": {"gate_decision": ref, "holdout": holdout}}
-
-
 def task_approve(inp: dict) -> dict:
     from tools.registry import record_approval
 
@@ -330,8 +256,6 @@ TASKS = {
     "chat": task_chat,
     "ingest": task_ingest,
     "profile": task_profile,
-    "register": task_register,
-    "record_gate_decision": task_record_gate_decision,
     "approve": task_approve,
     "release_prepare": task_release_prepare,
     "release_deploy": task_release_deploy,

@@ -99,9 +99,3 @@ def test_trigger_names_the_github_user_and_links_the_ci_run(monkeypatch):
     assert containers.trigger("tester") == {"by": "tester", "via": "manual"}
 
 
-def test_gate_ref_names_a_hashed_file_under_configs():
-    ref = containers.gate_ref("configs/phase5/quality_gate.yaml")
-    assert tasks.load_gate_ref(ref)["sha256"] == ref["sha256"]  # what the task checks in the image
-    for bad in ("../README.md", "configs", "configs/missing.yaml"):
-        with pytest.raises(containers.PipelineError, match="under configs/"):
-            containers.gate_ref(bad)

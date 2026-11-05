@@ -8,10 +8,20 @@ import numpy as np
 import pandas as pd
 from botocore.exceptions import ClientError
 
-from tests.scenarios import CANONICAL_COLUMNS
 from tools import registry, release
-from tools.data import SENSITIVE, TARGET
-from tools.model_file import load_model, predict_scores
+from tools.model_file import CATEGORICAL, dump_model, features, load_model, predict_scores
+
+# The credit-shaped table that serving and the release smoke test still read (tools/model_file.py
+# FEATURES) until serving is made generic in Block N.
+CANONICAL_COLUMNS = (
+    ["id", "limit_bal", "sex", "education", "marriage", "age"]
+    + [f"pay_{i}" for i in range(1, 7)]
+    + [f"bill_amt{i}" for i in range(1, 7)]
+    + [f"pay_amt{i}" for i in range(1, 7)]
+    + ["default_next_month"]
+)
+TARGET = "default_next_month"
+SENSITIVE = "sex"
 
 
 class MemoryS3:
@@ -76,6 +86,20 @@ def credit_table(n: int = 3000, seed: int = 0, male_share: float = 0.4) -> pd.Da
     return df[CANONICAL_COLUMNS].astype("int64")
 
 
+def credit_model(n: int = 1500, seed: int = 0):
+    """A fitted model on credit_table, of the kind serving and the release checks load (the
+    credit training tool it replaces was deleted at the Block L review)."""
+    from sklearn.ensemble import HistGradientBoostingClassifier
+
+    df = credit_table(n, seed=seed)
+    return HistGradientBoostingClassifier(categorical_features=CATEGORICAL, early_stopping=False,
+                                          random_state=2028).fit(features(df), df[TARGET])
+
+
+def credit_model_bytes(n: int = 1500, seed: int = 0) -> bytes:
+    return dump_model(credit_model(n, seed))
+
+
 def as_agentic_run(record: dict, *, concerns: list[tuple[str, str]], summary: str | None,
                    run_id: str = "agentic-20261030T230000Z-def456") -> dict:
     """A recorded classic run record reshaped as an agentic one, for the interface and
@@ -109,15 +133,30 @@ def image(char: str) -> str:
     return f"{release.REPOSITORY}@sha256:{char * 64}"
 
 
+def gate_result(passed: bool = True) -> dict:
+    """A gate result as pipeline/gate.py returns it."""
+    return {"passed": passed, "gate": {"path": "configs/quality_gate.yaml", "sha256": "g" * 64},
+            "rules": [{"rule": "beats_baseline", "enabled": True, "passed": passed, "detail": "d"}]}
+
+
+def gate_decision(option: str = "approve_registration", by: str = "Owner") -> dict:
+    return {"decision_id": "d" * 32, "option": option, "by": by, "at": "2026-11-05T12:00:00Z", "note": None}
+
+
+def gate_metrics(task_type: str = "binary") -> dict:
+    primary = {"binary": "roc_auc", "multiclass": "roc_auc_macro", "regression": "rmse"}[task_type]
+    return {"task_type": task_type, "primary_metric": primary, "model": {primary: 0.8},
+            "baseline": {primary: 0.5}, "groups": None}
+
+
 def candidate(s3, run_id, model_bytes, *, gate_passed=True, decision="approve", approver="Owner", reason="checked"):
     """A registered candidate; gate_passed=False stops it at the gate, decision=None leaves it awaiting."""
     registry.register_candidate(s3, run_id=run_id, model_bytes=model_bytes,
                                 metadata={"pipeline": run_id.split("-")[0], "author": "t", "git_commit": COMMIT,
                                           "dataset": {"id": "upload-01"}})
-    registry.record_gate_decision(
-        s3, run_id, gate_result={"stage": "qa", "passed": gate_passed, "gate_sha256": "g" * 64, "rules": []},
-        decision={"decision": "request_approval" if gate_passed else "stop", "reason": "r", "details": {}},
-        holdout={}, reports=[])
+    registry.record_gate_decision(s3, run_id, gate_result=gate_result(gate_passed),
+                                  decision=gate_decision("approve_registration" if gate_passed else "stop"),
+                                  metrics=gate_metrics())
     if gate_passed and decision:
         registry.record_approval(s3, run_id, decision=decision, approver=approver, reason=reason)
 

@@ -17,11 +17,10 @@ import pytest
 
 from host import release as host_release
 from pipeline import tasks
-from tests.fakes import COMMIT, FakeCluster, MemoryS3, candidate, credit_table, image
+from tests.fakes import COMMIT, FakeCluster, MemoryS3, candidate, credit_model_bytes, image
 from tools import release
 from tools.model_file import load_model, predict_scores
 from tools.storage import get_json
-from tools.training import dump_model, train
 
 RUN_A = "classic-20261024T100000Z-aaaaaa"
 RUN_B = "classic-20261024T110000Z-bbbbbb"
@@ -31,7 +30,7 @@ REQUESTED = {"by": "tester", "via": "manual"}
 
 @pytest.fixture(scope="module")
 def models():
-    return {seed: dump_model(train(credit_table(1200, seed=seed))[0]) for seed in (1, 2)}
+    return {seed: credit_model_bytes(1200, seed=seed) for seed in (1, 2)}
 
 
 @pytest.fixture

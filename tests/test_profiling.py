@@ -14,8 +14,7 @@ import pytest
 from pipeline import profiling, tasks
 from pipeline.ingest import load_csv
 from pipeline.profiling import build_profile, detect_task, summarize
-from tests.fakes import MemoryS3, credit_table
-from tests.scenarios import CANONICAL_COLUMNS
+from tests.fakes import CANONICAL_COLUMNS, MemoryS3, credit_table
 
 ROOT = Path(__file__).resolve().parent.parent
 RUN_ID = "agentic-20261105T120000Z-a1b2c3"
