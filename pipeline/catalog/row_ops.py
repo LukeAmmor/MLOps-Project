@@ -2,9 +2,10 @@
 statistics, so they leak nothing), and the train/test split itself.
 
     frame, report = apply("drop_duplicates", {}, frame)
-    frame, report = apply("drop_missing_target", {"target": "price"}, frame)
+    frame, report = apply("drop_missing_target", {"target": "price"}, frame, task_type="regression")
     train, test, report = split(frame, target="price", task_type="regression", test_size=0.2)
 """
+import numpy as np
 import pandas as pd
 from pydantic import Field
 from sklearn.model_selection import train_test_split
@@ -49,7 +50,8 @@ register(Tool(
 register(Tool(
     "drop_missing_target", "row_operation",
     "Remove the rows whose target value is missing: a row without a target cannot be used to train or to "
-    "evaluate. Needed whenever the profile reports missing target values.",
+    "evaluate. For a regression target, rows whose target is not a number are removed too. Needed whenever "
+    "the profile reports missing target values (or, for regression, a target mixing numbers and text).",
     DropMissingTargetParams, check=_check_target))
 register(Tool(
     "split", "split",
@@ -60,20 +62,36 @@ register(Tool(
     SplitParams, check=_check_split))
 
 
-def apply(name: str, params: dict, frame: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    """Run a row operation on the full table: (new table, what it removed)."""
+def apply(name: str, params: dict, frame: pd.DataFrame, task_type: str | None = None) -> tuple[pd.DataFrame, dict]:
+    """Run a row operation on the full table: (new table, what it removed and why).
+    task_type: the task type chosen at the ingest step (drop_missing_target needs it: for
+    regression it also removes targets that are not numbers). It is a fact of the run, not a
+    parameter the agent or the person sets here."""
     validated = validate(name, params)
+    reasons = {}
     if name == "drop_duplicates":
-        out = frame.drop_duplicates(keep="first")
+        keep = ~frame.duplicated(keep="first")
+        reasons["duplicate"] = int((~keep).sum())
     elif name == "drop_missing_target":
         if validated.target not in frame.columns:
             raise CatalogError(f"{name}: unknown column {validated.target!r}")
-        out = frame[frame[validated.target].notna()]
+        if task_type not in ("binary", "multiclass", "regression"):
+            raise CatalogError(f"{name}: the task type is needed (binary, multiclass or regression)")
+        y = frame[validated.target]
+        missing = y.isna()
+        reasons["missing"] = int(missing.sum())
+        keep = ~missing
+        if task_type == "regression":
+            numbers = pd.to_numeric(y, errors="coerce").astype("float64")
+            not_number = ~missing & ~np.isfinite(numbers)
+            reasons["not_a_number"] = int(not_number.sum())
+            keep &= ~not_number
     else:
         raise CatalogError(f"{name} is not a row operation")
-    out = out.reset_index(drop=True)
+    out = frame[keep].reset_index(drop=True)
     return out, {"tool": name, "params": validated.model_dump(), "rows_before": int(len(frame)),
-                 "rows_after": int(len(out)), "rows_removed": int(len(frame) - len(out))}
+                 "rows_after": int(len(out)), "rows_removed": int(len(frame) - len(out)),
+                 "removed_by_reason": reasons}
 
 
 def split(frame: pd.DataFrame, *, target: str, task_type: str, test_size: float = 0.2):

@@ -17,12 +17,15 @@ Kinds of tools (files):
 Each tool has a name, a plain-language description (the agent reads it), parameters as a
 pydantic model with types and allowed ranges (strict: a wrong type, an unknown name or a
 value out of range is refused), and, when a profile is given, checks against the data
-(the columns exist, have the right kind, are not the target).
+(the columns exist, have the right kind, are not the target). A column's kind is always its
+final_kind in the profile: the inferred kind, or the person's retyping at the ingest step.
 """
 from dataclasses import dataclass, field
 from typing import Callable
 
 from pydantic import BaseModel, ConfigDict, ValidationError
+
+from pipeline.profiling import MAX_CATEGORIES
 
 TASKS = frozenset({"binary", "multiclass", "regression"})
 TOOL_KINDS = ("row_operation", "split", "transform", "model", "metric")
@@ -128,8 +131,26 @@ def target_of(profile: dict) -> str | None:
     return (profile.get("target") or {}).get("column")
 
 
-def check_columns(columns, profile: dict, kinds: set[str] | None = None, what: str = "") -> list[str]:
-    """Problems with a list of column names: unknown, the target, or of a kind not allowed."""
+def kind_of(column: dict) -> str:
+    """The kind every tool works with: the person's retyping if any, else the inferred kind."""
+    return column["final_kind"]
+
+
+MAX_CODES = MAX_CATEGORIES  # as many distinct values as a categorical column may have
+
+
+def is_code_column(column: dict) -> bool:
+    """A numeric column of whole numbers with few distinct values (e.g. 1 to 6 for a level of
+    education): a set of labels written as numbers, which the encoders accept."""
+    stats = column.get("numeric") or {}
+    return kind_of(column) == "numeric" and bool(stats.get("whole_numbers")) and column["unique"] <= MAX_CODES
+
+
+
+def check_columns(columns, profile: dict, kinds: set[str] | None = None, what: str = "",
+                  also=None) -> list[str]:
+    """Problems with a list of column names: unknown, the target, or of a kind not allowed.
+    also(column) -> bool accepts a column of another kind (e.g. numeric codes for encoding)."""
     known = columns_of(profile)
     problems = []
     unknown = [c for c in columns if c not in known]
@@ -138,7 +159,8 @@ def check_columns(columns, profile: dict, kinds: set[str] | None = None, what: s
     if target_of(profile) in columns:
         problems.append(f"{target_of(profile)} is the target, not a feature")
     if kinds is not None:
-        wrong = [f"{c} ({known[c]['kind']})" for c in columns if c in known and known[c]["kind"] not in kinds]
+        wrong = [f"{c} ({kind_of(known[c])})" for c in columns
+                 if c in known and kind_of(known[c]) not in kinds and not (also and also(known[c]))]
         if wrong:
             problems.append(f"{what or 'this step'} works only on {'/'.join(sorted(kinds))} columns, not {wrong}")
     return problems

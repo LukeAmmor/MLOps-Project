@@ -4,15 +4,19 @@ rows only (fit) and the same learned values are applied to the test rows and in 
     prep = build_preprocessor(profile, [{"tool": "impute", "params": {...}}, ...])
 
 How a cleaning plan becomes one preprocessor (build_preprocessor):
+  - Kinds are the profile's final_kind (the person may retype a column at the ingest step).
   - TypeCaster first: the kept feature columns, numeric ones as floats, others as text
-    (tools/model_file.py). Dropped columns (drop_columns) are simply not kept.
+    (tools/model_file.py). Dropped columns (drop_columns) are simply not kept, and ID columns
+    are dropped unless the person retyped them at the ingest step.
   - Each kept column goes through its transforms in a fixed order, whatever order they were
     chosen in: impute, then clip_outliers, then scale, then encode. Columns with the same
     chain share one sub-pipeline of a ColumnTransformer.
+  - Numeric columns of whole numbers with at most 50 distinct values (codes such as 1 to 6)
+    may be encoded: they stay numbers, and the encoder treats each value as a label.
   - The plan is refused (CatalogError) when it cannot work: a column both dropped and
     transformed, a column given the same tool twice, a categorical, boolean or text column
-    kept without encoding (a model needs numbers), an id, date or constant column kept (drop
-    it), or the target among the features.
+    kept without encoding (a model needs numbers), a date or constant column kept (drop it),
+    an encoded column also clipped or scaled, or imputed with a mean or median (not a label).
 """
 from typing import Literal
 
@@ -22,13 +26,24 @@ from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import MinMaxScaler, OneHotEncoder, OrdinalEncoder, StandardScaler
 
-from pipeline.catalog import CatalogError, Params, Tool, check_columns, columns_of, register, target_of, validate
+from pipeline.catalog import (
+    CatalogError,
+    Params,
+    Tool,
+    check_columns,
+    columns_of,
+    is_code_column,
+    kind_of,
+    register,
+    target_of,
+    validate,
+)
 from tools.model_file import OutlierClipper, TypeCaster
 
 NUMERIC = {"numeric"}
 LABELS = {"categorical", "boolean"}
 ORDER = ("impute", "clip_outliers", "scale", "encode")
-MUST_DROP = {"id", "datetime", "constant"}
+MUST_DROP = {"datetime", "constant"}   # kept only if the person drops them explicitly; id: dropped automatically
 
 
 class Columns(Params):
@@ -75,7 +90,7 @@ def _check_impute(p: ImputeParams, profile: dict) -> list[str]:
     allowed = NUMERIC if p.strategy in ("mean", "median") else NUMERIC | LABELS | {"text"}
     problems = check_columns(p.columns, profile, allowed, f"strategy {p.strategy}")
     if p.strategy == "constant" and not problems:
-        kinds = {columns_of(profile)[c]["kind"] for c in p.columns}
+        kinds = {kind_of(columns_of(profile)[c]) for c in p.columns}
         number = isinstance(p.fill_value, (int, float))
         if kinds & NUMERIC and kinds - NUMERIC:
             problems.append("one constant cannot fill both numeric and text columns: use two impute steps")
@@ -101,12 +116,13 @@ register(Tool(
     ClipParams, check=lambda p, profile: check_columns(p.columns, profile, NUMERIC, "clip_outliers")))
 register(Tool(
     "encode", "transform",
-    "Turn categorical, boolean or text columns into numbers. onehot makes one 0/1 column per category "
-    "(categories unseen in training become all zeros); best for few categories. ordinal gives each category "
-    "an integer (unseen ones get -1, missing ones -2); compact, suits tree models and many categories.",
+    "Turn categorical, boolean or text columns, or numeric codes (whole numbers with at most 50 distinct "
+    "values, e.g. 1 to 6 for a level), into numbers a model reads as labels. onehot makes one 0/1 column per "
+    "category (categories unseen in training become all zeros); best for few categories. ordinal gives each "
+    "category an integer (unseen ones get -1, missing ones -2); compact, suits tree models and many categories.",
     EncodeParams, check=lambda p, profile: (
         check_columns(p.columns, profile, LABELS | ({"text"} if p.method == "ordinal" else set()),
-                      f"encode {p.method}"))))
+                      f"encode {p.method}", also=is_code_column))))
 register(Tool(
     "scale", "transform",
     "Rescale numeric columns with values learned from the training rows: standard (mean 0, standard "
@@ -135,9 +151,9 @@ def _step(tool: str, params: Params):
     raise CatalogError(f"{tool} is not a fitted transform")
 
 
-def plan_columns(profile: dict, plan: list[dict]) -> tuple[list[tuple[str, Params]], dict]:
-    """Validate a cleaning plan against the profile: (validated steps, {column: chain}).
-    Every problem is reported at once."""
+def plan_columns(profile: dict, plan: list[dict]) -> tuple[list[tuple[str, Params]], dict, list[str]]:
+    """Validate a cleaning plan against the profile: (validated steps, {column: chain}, ID
+    columns dropped automatically). Every problem is reported at once."""
     target = target_of(profile)
     if target is None:
         raise CatalogError("choose the target before the cleaning plan")
@@ -153,8 +169,10 @@ def plan_columns(profile: dict, plan: list[dict]) -> tuple[list[tuple[str, Param
     if problems:
         raise CatalogError("; ".join(problems))
     dropped = {c for tool, p in steps if tool == "drop_columns" for c in p.columns}
+    ids = [c["name"] for c in profile["columns"]
+           if kind_of(c) == "id" and c["name"] != target and c["name"] not in dropped]
     chains: dict[str, list] = {c["name"]: [] for c in profile["columns"] if c["name"] != target and
-                               c["name"] not in dropped}
+                               c["name"] not in dropped and c["name"] not in ids}
     for tool, p in steps:
         if tool == "drop_columns":
             continue
@@ -165,26 +183,34 @@ def plan_columns(profile: dict, plan: list[dict]) -> tuple[list[tuple[str, Param
                 problems.append(f"{c} is given {tool} twice")
             else:
                 chains[c].append((tool, p))
-    kinds = {c["name"]: c["kind"] for c in profile["columns"]}
+    kinds = {c["name"]: kind_of(c) for c in profile["columns"]}
     for c, chain in chains.items():
-        tools = {t for t, _ in chain}
+        tools = {t: p for t, p in chain}
         if kinds[c] in MUST_DROP:
             problems.append(f"{c} ({kinds[c]}) must be dropped: the models cannot use it as it is")
         elif kinds[c] in LABELS | {"text"} and "encode" not in tools:
             problems.append(f"{c} ({kinds[c]}) must be encoded or dropped: a model needs numbers")
+        if "encode" in tools:
+            numeric_steps = sorted({"clip_outliers", "scale"} & set(tools))
+            if numeric_steps:
+                problems.append(f"{c} is encoded (its values are labels), so it cannot also be given "
+                                f"{' and '.join(numeric_steps)}")
+            if "impute" in tools and tools["impute"].strategy in ("mean", "median"):
+                problems.append(f"{c} is encoded (its values are labels): impute it with most_frequent or "
+                                f"constant, not {tools['impute'].strategy}")
     if not chains:
         problems.append("every feature column is dropped: nothing left to learn from")
     if problems:
         raise CatalogError("cleaning plan refused: " + "; ".join(problems))
     for c in chains:
         chains[c].sort(key=lambda tp: ORDER.index(tp[0]))
-    return steps, chains
+    return steps, chains, ids
 
 
 def build_preprocessor(profile: dict, plan: list[dict]) -> tuple[TypeCaster, ColumnTransformer, dict]:
     """(caster, column transformer, chains) for a validated plan (see the module docstring)."""
-    _, chains = plan_columns(profile, plan)
-    kinds = {c["name"]: c["kind"] for c in profile["columns"]}
+    _, chains, _ = plan_columns(profile, plan)
+    kinds = {c["name"]: kind_of(c) for c in profile["columns"]}
     numeric = tuple(c for c in chains if kinds[c] == "numeric")
     caster = TypeCaster(numeric=numeric, categorical=tuple(c for c in chains if kinds[c] != "numeric"))
     groups: dict[str, tuple[list, list]] = {}

@@ -185,17 +185,31 @@ def test_drop_duplicates_keeps_the_first_copy():
     frame = pd.DataFrame({"a": ["1", "2", "1", "3", "2"], "y": ["x", "y", "x", "z", "q"]})
     out, report = apply("drop_duplicates", {}, frame)
     assert out.to_dict("list") == {"a": ["1", "2", "3", "2"], "y": ["x", "y", "z", "q"]}
-    assert report == {"tool": "drop_duplicates", "params": {}, "rows_before": 5, "rows_after": 4, "rows_removed": 1}
+    assert report == {"tool": "drop_duplicates", "params": {}, "rows_before": 5, "rows_after": 4, "rows_removed": 1,
+                      "removed_by_reason": {"duplicate": 1}}
 
 
 def test_drop_missing_target_removes_only_those_rows():
     frame = pd.DataFrame({"a": ["1", None, "3", "4"], "y": ["x", "y", None, "z"]})
-    out, report = apply("drop_missing_target", {"target": "y"}, frame)
+    out, report = apply("drop_missing_target", {"target": "y"}, frame, task_type="multiclass")
     assert out["y"].tolist() == ["x", "y", "z"] and out["a"].isna().sum() == 1 and report["rows_removed"] == 1
+    assert report["removed_by_reason"] == {"missing": 1}
     with pytest.raises(CatalogError, match="unknown column"):
-        apply("drop_missing_target", {"target": "label"}, frame)
+        apply("drop_missing_target", {"target": "label"}, frame, task_type="binary")
+    with pytest.raises(CatalogError, match="the task type is needed"):
+        apply("drop_missing_target", {"target": "y"}, frame)
     with pytest.raises(CatalogError, match="not a row operation"):
         apply("split", {}, frame)
+
+
+def test_for_regression_drop_missing_target_also_removes_targets_that_are_not_numbers():
+    frame = pd.DataFrame({"a": [str(i) for i in range(7)], "y": ["1.5", None, "n/a", "2", "inf", "-3e1", None]})
+    out, report = apply("drop_missing_target", {"target": "y"}, frame, task_type="regression")
+    assert out["y"].tolist() == ["1.5", "2", "-3e1"] and out["a"].tolist() == ["0", "3", "5"]
+    assert report["rows_removed"] == 4 and report["removed_by_reason"] == {"missing": 2, "not_a_number": 2}
+    assert prepare_target(out["y"], "regression").tolist() == [1.5, 2.0, -30.0]   # now the model can learn it
+    _, report = apply("drop_missing_target", {"target": "y"}, frame, task_type="binary")
+    assert report["removed_by_reason"] == {"missing": 2}   # labels: text is a valid value
 
 
 def test_split_is_stratified_and_repeatable():
@@ -238,7 +252,7 @@ def test_a_plan_that_cannot_work_is_refused(profile, plan, message):
         plan_columns(profile, plan)
 
 
-def test_id_date_and_constant_columns_must_be_dropped():
+def test_date_and_constant_columns_must_be_dropped_and_ids_are_dropped_automatically():
     frame = table(120)
     frame["row_id"] = [str(i) for i in range(120)]
     frame["day"] = [f"2026-01-{1 + i % 28:02d}" for i in range(120)]
@@ -246,9 +260,29 @@ def test_id_date_and_constant_columns_must_be_dropped():
     profile = profile_of(frame)
     with pytest.raises(CatalogError) as refused:
         plan_columns(profile, FULL_PLAN)
-    for text in ["row_id (id) must be dropped", "day (datetime) must be dropped", "origin (constant) must be dropped"]:
-        assert text in str(refused.value)
-    plan_columns(profile, FULL_PLAN + [{"tool": "drop_columns", "params": {"columns": ["row_id", "day", "origin"]}}])
+    assert "day (datetime) must be dropped" in str(refused.value)
+    assert "origin (constant) must be dropped" in str(refused.value) and "row_id" not in str(refused.value)
+    _, chains, ids = plan_columns(profile, FULL_PLAN + [{"tool": "drop_columns", "params": {"columns": ["day", "origin"]}}])
+    assert ids == ["row_id"] and "row_id" not in chains
+    with pytest.raises(CatalogError, match=r"works only on numeric columns, not \['row_id \(id\)'\]"):
+        plan_columns(profile, FULL_PLAN + [{"tool": "scale", "params": {"columns": ["row_id"], "method": "standard"}}])
+
+
+def test_a_retyped_column_follows_its_final_kind():
+    frame = table(120)
+    frame["row_id"] = [str(i) for i in range(120)]
+    # the person keeps the ID as a number, and reads height as labels
+    profile = build_profile(frame, target="y", kinds={"row_id": "numeric"})
+    _, chains, ids = plan_columns(profile, FULL_PLAN)
+    assert ids == [] and chains["row_id"] == []          # kept as a plain number
+    caster, _, _ = build_preprocessor(profile, FULL_PLAN)
+    assert "row_id" in caster.numeric
+    retyped = build_profile(table(120), target="y", kinds={"word": "id"})
+    _, chains, ids = plan_columns(retyped, FULL_PLAN[:5])   # word needs no drop: it is an ID now
+    assert ids == ["word"]
+    with pytest.raises(CatalogError, match=r"works only on numeric columns, not \['color \(text\)'\]"):
+        validate("scale", {"columns": ["color"], "method": "standard"},
+                 profile=build_profile(table(120), target="y", kinds={"color": "text"}))
 
 
 def test_a_plan_needs_a_chosen_target():
@@ -257,7 +291,7 @@ def test_a_plan_needs_a_chosen_target():
 
 
 def test_transforms_run_in_a_fixed_order_whatever_the_plan_order(profile):
-    _, chains = plan_columns(profile, list(reversed(FULL_PLAN)))
+    _, chains, _ = plan_columns(profile, list(reversed(FULL_PLAN)))
     assert [t for t, _ in chains["height"]] == ["impute", "clip_outliers", "scale"]
     assert [t for t, _ in chains["color"]] == ["impute", "encode"]
     assert "word" not in chains and "y" not in chains
@@ -273,6 +307,67 @@ def test_columns_with_the_same_chain_share_one_group():
     caster, prep, _ = build_preprocessor(profile, plan)
     assert caster.numeric == ("height", "weight") and caster.categorical == ("color",)
     assert [cols for _, _, cols in prep.transformers] == [["height", "weight"], ["color"]]
+
+
+def coded_table(n=300, seed=4):
+    """height and level: a code 1 to 6 written as a number, the label that drives y."""
+    frame = table(n, seed=seed)
+    rng = np.random.default_rng(seed)
+    level = rng.integers(1, 7, n)
+    frame["level"] = [None if i % 17 == 0 else str(v) for i, v in enumerate(level)]
+    frame["y"] = np.where(np.isin(level, [2, 5]), "yes", "no")
+    return frame
+
+
+CODE_PLAN = FULL_PLAN + [{"tool": "impute", "params": {"columns": ["level"], "strategy": "most_frequent"}},
+                         {"tool": "encode", "params": {"columns": ["level"], "method": "onehot"}}]
+
+
+def test_numeric_codes_can_be_encoded_as_labels():
+    frame = coded_table()
+    profile = profile_of(frame)
+    level = next(c for c in profile["columns"] if c["name"] == "level")
+    assert level["final_kind"] == "numeric" and level["numeric"]["whole_numbers"] and level["unique"] == 6
+    for method in ("onehot", "ordinal"):
+        validate("encode", {"columns": ["level"], "method": method}, profile=profile)
+    with pytest.raises(CatalogError, match=r"not \['height \(numeric\)'\]"):     # not whole numbers
+        validate("encode", {"columns": ["height"], "method": "onehot"}, profile=profile)
+    many = profile_of(frame.assign(level=[str(i % 60) for i in range(len(frame))]))
+    with pytest.raises(CatalogError, match=r"not \['level \(numeric\)'\]"):      # 60 distinct values
+        validate("encode", {"columns": ["level"], "method": "ordinal"}, profile=many)
+    # the codes stay numbers (so "2" and 2 in a request are the same label) and become one column each
+    pipe = build_pipeline(profile, CODE_PLAN, {"tool": "logistic_regression", "params": {}})
+    assert "level" in pipe.named_steps["cast"].numeric
+    X, y = frame.drop(columns="y"), prepare_target(frame["y"], "binary")
+    pipe.fit(X, y)
+    group = next(cols for _, _, cols in pipe.named_steps["prep"].transformers_ if "level" in cols)
+    assert group == ["color", "level"]      # same chain as color: one shared encoder, one category list each
+    categories = _fitted_group(pipe, "level").named_steps["encode"].categories_
+    assert list(categories[1]) == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] and list(categories[0]) == ["blue", "green", "red"]
+    # y depends on level being 2 or 5: read as labels, a linear model finds it; read as a number, it cannot
+    as_labels = evaluate(pipe, X, y, "binary")["balanced_accuracy"]
+    as_number = build_pipeline(profile, FULL_PLAN + [{"tool": "impute", "params": {"columns": ["level"],
+                                                                                   "strategy": "median"}}],
+                               {"tool": "logistic_regression", "params": {}}).fit(X, y)
+    assert as_labels > 0.95 > 0.7 > evaluate(as_number, X, y, "binary")["balanced_accuracy"]
+    unseen = X.head(2).assign(level=["7", 2])
+    assert pipe.predict_proba(unseen).shape == (2, 2)
+
+
+@pytest.mark.parametrize("extra, message", [
+    ([{"tool": "scale", "params": {"columns": ["level"], "method": "standard"}}], "cannot also be given scale"),
+    ([{"tool": "clip_outliers", "params": {"columns": ["level"]}}], "cannot also be given clip_outliers"),
+])
+def test_an_encoded_column_is_not_also_scaled_or_clipped(extra, message):
+    with pytest.raises(CatalogError, match=message):
+        plan_columns(profile_of(coded_table()), CODE_PLAN + extra)
+
+
+def test_an_encoded_column_is_not_imputed_with_a_mean():
+    plan = FULL_PLAN + [{"tool": "impute", "params": {"columns": ["level"], "strategy": "mean"}},
+                        {"tool": "encode", "params": {"columns": ["level"], "method": "ordinal"}}]
+    with pytest.raises(CatalogError, match="impute it with most_frequent or constant, not mean"):
+        plan_columns(profile_of(coded_table()), plan)
 
 
 # --- the two model steps the catalog adds (tools/model_file.py) ---------------------------------
