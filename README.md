@@ -11,10 +11,10 @@ full catalog. The full brief is [`CLAUDE.md`](CLAUDE.md).
 
 **Where it stands:** Phase 6 restructured the repository (Block 0 inventory:
 [`docs/phase6_block0_inventory.md`](docs/phase6_block0_inventory.md); Block 1: the old pipelines removed,
-the shared infrastructure moved). Phase 7 builds the generic core: ingest and profiling, the tool catalog
-and the LangGraph graph with a human decision at each step are done (Blocks I to K); the step agents come
-in Block L, so today every step shows its full catalog unranked (the fail-safe path) and the person
-decides from the command line (Streamlit in Block M). The shared infrastructure runs as before: storage
+the shared infrastructure moved). Phase 7 built the generic core: ingest and profiling, the tool catalog,
+the LangGraph graph with a human decision at each step (Blocks I to K), and the step agents with the
+generic quality gate (Block L): at each step an agent recommends 2 to 3 catalog options with reasons, or
+explains the results, and the person decides from the command line (Streamlit in Block M). The shared infrastructure runs as before: storage
 with per-step identities, write-once records, registry, human approval, the canary release on
 Kubernetes, CI and notifications.
 
@@ -33,7 +33,7 @@ Demonstration dataset so far: [UCI Default of Credit Card Clients](https://archi
     and Dummy baselines, metrics)
   - [x] Block K: the pipeline as a LangGraph graph that waits for a person in a saved checkpoint, see
     [Pipeline graph](#pipeline-graph)
-  - [ ] Block L: step agents (recommend only), generic quality gate
+  - [x] Block L: step agents (recommend only, validated, fail-safe), number check, chat backend, generic quality gate
 - [ ] Phase 8: interface and serving (M, N); Phase 9: generality and evidence (O); Phase 10: delivery
 
 Old direction (classic vs agentic comparison on the credit dataset), closed on Nov 5, 2026. Its code is
@@ -62,10 +62,10 @@ at tag `classic-final` (agents as frozen for Phase 5: `agents-frozen-v1`); its l
 | Path | Content |
 |---|---|
 | `infra/` | Compose stack, MLflow, pipeline and release images, IAM policies, bootstrap jobs, Kubernetes namespace and release identity (`k8s/`) |
-| `configs/` | Declarative settings: `quality_gate.yaml` (data and QA rules, each switchable; made generic in Block L) |
+| `configs/` | Declarative settings: `quality_gate.yaml` (the generic gate: beats the Dummy baseline by a margin, minimum rows, maximum missing rate, target present, optional group gap); `phase5/quality_gate.yaml` (the Phase 5 study gate, unchanged) |
 | `pipeline/` | Code that runs in the step containers: `tasks.py`, the container entry point (`python -m pipeline.tasks <task>`): the data tasks (ingest, profile), the registry tasks (register, record the gate decision, approve) and the release tasks; `ingest.py` (read any CSV, refuse what cannot be taken, store the file by SHA-256), `profiling.py` (deterministic profile: column kinds, target task type, leakage, issues, compact agent summary); `catalog/`, the tool catalog (everything the pipeline may execute, with typed parameters: row operations, split, fitted transforms, models and Dummy baselines, metrics, and each step's decision options); `steps.py` (the eight steps: facts, options, checks, execution) and `flow.py` (the LangGraph graph, its SQLite checkpoints, the tasks advance and check_decision) |
-| `host/` | Host side, standard library only, no credentials: `containers.py` (starts one-shot step containers, image build, recorder, who started it), `release.py` (release command), `approve.py` (human approval command), `notify.py` (Discord messages and CI job summaries); the graph's host side: `runs.py` (run folders, start, status, show, retry), `watcher.py` (starts the container that continues a run), `decide.py` (a person's decision, checked then filed) |
-| `agents/` | Agent framework: `llm.py` (Ollama client, the fixed LLM settings), `loop.py` (LangGraph tool loop that fails closed). The step agents come in Block L |
+| `host/` | Host side, standard library only, no credentials: `containers.py` (starts one-shot step containers, image build, recorder, who started it), `release.py` (release command), `approve.py` (human approval command), `notify.py` (Discord messages and CI job summaries); the graph's host side: `runs.py` (run folders, start, status, show, retry), `watcher.py` (starts the container that continues a run), `decide.py` (a person's decision, checked then filed; `--custom` logs a request no catalog option does), `chat.py` (a question to the agent at a pause) |
+| `agents/` | `recommend.py` (the step agents: one recommender, step instructions in `prompts/`, validation, fail-safe, chat), `numbers.py` (flags numbers in an agent's text that it was not given), `llm.py` (Ollama client, the fixed LLM settings), `loop.py` (LangGraph tool loop that fails closed; kept, unused by the step agents) |
 | `tools/` | Shared tools: `storage`, `datasets`, `run_record`, `audit` (one record per decision), `registry`, `approval` (the one approval path), `release`, `model_file`; credit-dataset tools made generic in place during Phase 7: `data`, `training`, `evaluation`, `quality_gate` |
 | `serving/` | FastAPI model API (`app.py`), its image (one approved model baked in), and deliberately broken variants for the failing-deployment scenarios (`faults/`) |
 | `approval_ui/` | Streamlit approval interface: `app.py` (the page), `data.py` (what it reads, and the decision through `tools/approval.py`), `text.py` (plain-language statuses and checks) |
@@ -90,8 +90,10 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d --build --wait
 python3 -m host.watcher [--notify]                  # in its own terminal; --once: do what can be done, exit
 python3 -m host.runs start data.csv [--by "Name"]   # builds the images, files the start request
 python3 -m host.runs status                         # every run and where it stands
-python3 -m host.runs show <run_id>                  # the pause: facts, options and their parameters
+python3 -m host.runs show <run_id>                  # the pause: facts, the agent's options, the catalog
+python3 -m host.chat <run_id> "a question"          # ask the agent; it answers, may re-rank, runs nothing
 python3 -m host.decide <run_id> <option> ['<JSON parameters>'] --by "Full Name"
+python3 -m host.decide <run_id> --custom "a request in your own words"   # logged, never executed
 python3 -m host.runs retry <run_id>                 # after a failure has been looked at
 
 # Human approval of a run awaiting it: the only way into production. Same path in the approval
@@ -240,17 +242,18 @@ same five stages: PROFILE, RECOMMEND, DECIDE, EXECUTE, RECORD.
 
 | Step | Identity | The person decides |
 |---|---|---|
-| ingest | data | the target, the task type, columns to retype, an optional sensitive attribute |
+| ingest | data | the target, the task type, columns to retype, columns to leave out, an optional sensitive attribute |
 | cleaning | data | the cleaning plan: row operations (before the split) and fitted transforms (inside the model) |
 | split | data | the test size (stratified for classification, seed 2026) |
 | model | training | the model and its parameters (the task's three models) |
 | train | training | to train and evaluate (model and Dummy baseline, per-group metrics) |
-| gate | qa | to approve registration, offered only when the gate passed (Block L: the generic gate file) |
+| gate | qa | to approve registration, offered only when the gate passed (`configs/quality_gate.yaml`) |
 | registry | registry | to register the model as a candidate (production does not change) |
 | release | release | to finish without a release (the release comes back in Block N) |
 
-`stop_run` (with a reason) is offered at every step. RECOMMEND is the fail-safe path until Block L: the
-step's options and tools from the catalog, unranked, with no LLM.
+`stop_run` (with a reason) is offered at every step. At RECOMMEND the step agent reads the step's facts,
+its catalog options and the run's earlier decisions (see Step agents below); the full catalog is always
+shown beside its options.
 
 **How a paused run is saved and resumed.** Nothing keeps running while a run waits for a person:
 
@@ -454,10 +457,38 @@ The human step between the automatic checks and a release, built for a viewer wh
 - **Trust**: no login. Like the command line, it is for the person at this machine: the port is bound to
   localhost, and every decision records the name typed and is kept for good.
 
+## Step agents
+
+One recommender (`agents/recommend.py`) serves every step; what differs is its instructions, prompt
+files in `agents/prompts/` (`common.md` plus one per step, each with a version line). The system prompt's
+SHA-256, the model and its digest, the raw response and the latency go into the audit record.
+
+- **Recommending steps** (ingest, cleaning, split, model): one tool call, `submit_recommendation`, with a
+  short analysis and 2 to 3 options, best first, each a catalog option, its parameters and a one-sentence
+  reason.
+- **Explaining steps** (train, gate, registry, release): `submit_explanation`, a short explanation of the
+  results; the options stay confirm or stop.
+- **Validation**: each option is checked as a person's decision is (an option of this step, valid
+  catalog parameters, the step's check against the data). Invalid, repeated or extra options are dropped
+  and recorded with the reason. No LLM, an LLM error or timeout (120 s), output that is not the expected
+  tool call, or no valid option left: the fail-safe path (the full catalog, unranked), with the reason.
+  The pipeline never waits on the agent.
+- **Number check** (`agents/numbers.py`): every number in the agent's text must match a number it was
+  given (equal once rounded or cut to the text's decimals, or as a percentage). The others are flagged
+  next to the text and recorded; the check flags, it does not block.
+- **followed_agent**, against the agent's latest ranking (the last chat answer with options, else the
+  recommendation): `yes` (its top option, same parameters), `no` (another ranked option exactly, or another
+  tool), `edited` (the top option's tool with other parameters), `no_recommendation` (nothing ranked: an
+  explaining step or the fail-safe path). `custom` marks a request that maps to no catalog option
+  (`host.decide --custom`): logged with the pause's record, never executed. `chosen_rank` keeps the
+  chosen option's place in the ranking.
+- **Chat** (`host.chat`, Streamlit in Block M): the question goes to the paused step's container with the
+  pause's facts, catalog and the chat so far; the agent answers and may return a new or re-ranked list,
+  validated the same way. It runs nothing. The transcript goes into the pause's audit record.
+
 ## Agent framework
 
-What stays of the Phase 4 agents, for the step agents of Block L (recommend only, structured output,
-validated against the tool catalog, with the fail-safe):
+What stays of the Phase 4 agents:
 
 - **The agent loop** (`agents/loop.py`, LangGraph 1.2.18): `model` sends the conversation to the LLM, `act`
   runs the tools it called and feeds the results back, until a terminal tool succeeds. It fails closed,
