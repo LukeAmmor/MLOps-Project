@@ -9,12 +9,20 @@ pipeline-audit, one MLflow run per pipeline run, where the recorder may write an
 else.
 
     python -m tools.audit store < records.json     (recorder identity only)
+    python -m tools.audit mark-test <run_id> --reason TEXT --by NAME
+                                                   (recorder: marks an earlier run as a test run)
+
+Test runs (scripted tests, live checks) say is_test; analysis leaves them out by default
+(load). Records are never rewritten: a run recorded before the flag existed (schema 1), or
+recorded without it by mistake, is marked by a write-once test_run.json next to its records,
+which load applies.
 
 The format check is standard library only, so the host can import it as well.
 
 Fields (validate() enforces them):
-  schema_version    SCHEMA_VERSION
+  schema_version    SCHEMA_VERSION (1: before is_test)
   run_id, seq       the run, and 1, 2, ... in the order of the run's decisions
+  is_test           true for a test run (from the run's trigger)
   step, identity    the step (ingest ... release) and the identity that ran it
   profile           {"ref": the stored profile (bucket, key, sha256) or None, "sha256": hash of the
                     facts, "facts": the deterministic facts the person saw (small)}
@@ -33,7 +41,7 @@ import json
 import re
 import sys
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 BUCKET = "reports"
 EXPERIMENT = "pipeline-audit"
 STEPS = ("ingest", "cleaning", "split", "model", "train", "gate", "registry", "release")
@@ -42,7 +50,8 @@ FOLLOWED = ("yes", "no", "edited", "custom", "no_recommendation")
 SOURCES = ("fail_safe", "agent")
 RESULT_STATUSES = ("completed", "stopped")
 RUN_ID = re.compile(r"^agentic-\d{8}T\d{6}Z-[0-9a-f]{6}$")
-FIELDS = {"schema_version", "run_id", "seq", "step", "identity", "profile", "options", "recommendation", "decision",
+TEST_MARKER = "test_run.json"
+FIELDS = {"schema_version", "run_id", "is_test", "seq", "step", "identity", "profile", "options", "recommendation", "decision",
           "followed_agent", "chat", "rejected", "result", "times"}
 
 
@@ -74,6 +83,7 @@ def validate(record: dict) -> dict:
                                     f"unexpected {sorted(set(record) - FIELDS)}")
     _require(record["schema_version"] == SCHEMA_VERSION, "schema_version")
     _require(isinstance(record["run_id"], str) and RUN_ID.match(record["run_id"]), "run_id")
+    _require(isinstance(record["is_test"], bool), "is_test: true or false")
     _require(isinstance(record["seq"], int) and not isinstance(record["seq"], bool) and record["seq"] >= 1, "seq")
     _require(record["step"] in STEPS, f"step {record['step']!r}")
     _require(record["identity"] in IDENTITIES, f"identity {record['identity']!r}")
@@ -136,6 +146,7 @@ def store(records: list[dict], s3, client) -> list[dict]:
         mlflow_run = _mlflow_run(client, record["run_id"])
         client.log_text(mlflow_run, json.dumps(record, indent=2, ensure_ascii=False),
                         f"audit/{record['seq']:02d}-{record['step']}.json")
+        client.set_tag(mlflow_run, "is_test", str(record["is_test"]).lower())
         client.set_tag(mlflow_run, f"{record['seq']:02d}_{record['step']}",
                        f"{record['decision']['option']} (followed_agent: {record['followed_agent']})")
         if is_last(record):
@@ -145,25 +156,81 @@ def store(records: list[dict], s3, client) -> list[dict]:
     return out
 
 
-def main() -> int:
-    """python -m tools.audit store < records.json  (prints where each record went)"""
+def marker_key(run_id: str) -> str:
+    return f"runs/{run_id}/audit/{TEST_MARKER}"
+
+
+def mark_test(s3, client, run_id: str, reason: str, by: str, now: str) -> dict:
+    """Mark a run as a test run, once (its records stay as written)."""
+    from tools.storage import json_bytes, put_new
+
+    _require(isinstance(run_id, str) and bool(RUN_ID.match(run_id)), "run_id")
+    _require(bool(reason.strip()) and bool(by.strip()), "a reason and a name are required")
+    document = {"run_id": run_id, "is_test": True, "reason": reason.strip(), "marked_by": by.strip(),
+                "marked_at": now}
+    ref = put_new(s3, BUCKET, marker_key(run_id), json_bytes(document), {"run-id": run_id}, "application/json")
+    client.set_tag(_mlflow_run(client, run_id), "is_test", "true")
+    return ref | {"document": document}
+
+
+# --- readers (analysis): an identity that may read reports/runs/ -----------------------------------
+
+def load(s3, include_tests: bool = False) -> list[dict]:
+    """Every audit record, test runs left out unless include_tests. Applies the test markers;
+    a schema-1 record, written before the flag, is a real run unless marked."""
+    from tools.run_record import RUNS_PREFIX
+    from tools.storage import get_json, iter_objects
+
+    records, marked = [], set()
+    for obj in iter_objects(s3, BUCKET, RUNS_PREFIX):
+        parts = obj["Key"].split("/")
+        if len(parts) != 4 or parts[2] != "audit":
+            continue
+        document, _ = get_json(s3, BUCKET, obj["Key"])
+        if parts[3] == TEST_MARKER:
+            marked.add(document["run_id"])
+        elif re.fullmatch(r"\d{2}-[a-z]+\.json", parts[3]):
+            records.append(document)
+    out = []
+    for record in records:
+        record = record | {"is_test": bool(record.get("is_test")) or record["run_id"] in marked}
+        if include_tests or not record["is_test"]:
+            out.append(record)
+    return sorted(out, key=lambda r: (r["run_id"], r["seq"]))
+
+
+def main(argv=None) -> int:
+    """python -m tools.audit store < records.json            (prints where each record went)
+    python -m tools.audit mark-test <run_id> --reason TEXT --by NAME"""
+    import argparse
+    import contextlib
     import os
 
     if os.environ.get("PIPELINE_STEP") != "recorder":
         print("tools.audit writes only with the recorder identity", file=sys.stderr)
         return 2
-    if sys.argv[1:] != ["store"]:
-        print(main.__doc__, file=sys.stderr)
+    parser = argparse.ArgumentParser(prog="python -m tools.audit")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("store")
+    mark = sub.add_parser("mark-test")
+    mark.add_argument("run_id")
+    mark.add_argument("--reason", required=True)
+    mark.add_argument("--by", required=True)
+    try:
+        args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    except SystemExit:
         return 2
-    import contextlib
-
-    records = json.load(sys.stdin)
+    records = json.load(sys.stdin) if args.command == "store" else None
     with contextlib.redirect_stdout(sys.stderr):   # the host reads the last stdout line: only the result
         from mlflow import MlflowClient
 
+        from tools.run_record import utc_now
         from tools.storage import s3_client
 
-        result = store(records, s3_client(), MlflowClient())
+        if args.command == "store":
+            result = store(records, s3_client(), MlflowClient())
+        else:
+            result = mark_test(s3_client(), MlflowClient(), args.run_id, args.reason, args.by, utc_now())
     print(json.dumps(result))
     return 0
 

@@ -18,7 +18,7 @@ RUN = "agentic-20261106T090000Z-a1a1a1"
 def record(**changes) -> dict:
     facts = {"rows": 10}
     base = {
-        "schema_version": 1, "run_id": RUN, "seq": 1, "step": "ingest", "identity": "data",
+        "schema_version": 2, "run_id": RUN, "is_test": True, "seq": 1, "step": "ingest", "identity": "data",
         "profile": {"ref": None, "sha256": audit.facts_sha256(facts), "facts": facts},
         "options": [{"option": "choose_target", "kind": "action", "description": "d"},
                     {"option": "stop_run", "kind": "action", "description": "d"}],
@@ -52,6 +52,8 @@ def test_a_good_record_validates():
     ({"decision.by": " "}, "decision by"),
     ({"profile.facts": {"rows": 11}}, "does not match its facts"),
     ({"result.status": "maybe"}, "result status"),
+    ({"is_test": "yes"}, "is_test"),
+    ({"is_test": None}, "is_test"),
 ])
 def test_bad_records_are_refused(changes, message):
     with pytest.raises(audit.AuditError, match=message):
@@ -108,6 +110,28 @@ def test_the_recorder_writes_once_and_logs_to_mlflow():
     assert mlflow.ended == ["mlflow-1"]                    # its last record closes the MLflow run
     with pytest.raises(audit.AuditError):
         audit.store([record(seq=-1)], s3, mlflow)
+
+
+def test_analysis_leaves_test_runs_out_unless_asked():
+    s3, mlflow = MemoryS3(), FakeMlflow()
+    real = "agentic-20261106T100000Z-c3c3c3"
+    old = "agentic-20261105T193238Z-238971"
+    audit.store([record(), record(seq=2, step="cleaning")], s3, mlflow)          # a scripted test run
+    audit.store([record(run_id=real, is_test=False)], s3, mlflow)                # a real run
+    v1 = {k: v for k, v in record(run_id=old).items() if k != "is_test"} | {"schema_version": 1}
+    s3.put_object(Bucket="reports", Key=f"runs/{old}/audit/01-ingest.json", Body=json.dumps(v1).encode(),
+                  Metadata={"sha256": __import__("hashlib").sha256(json.dumps(v1).encode()).hexdigest()})
+    assert [r["run_id"] for r in audit.load(s3)] == [old, real]                  # schema 1, not marked: real
+    marked = audit.mark_test(s3, mlflow, old, "Block K live check", "Claude Code", "2026-11-06T10:00:00Z")
+    assert marked["key"] == f"runs/{old}/audit/test_run.json" and mlflow.tags[("mlflow-3", "is_test")] == "true"
+    assert [r["run_id"] for r in audit.load(s3)] == [real]
+    everything = audit.load(s3, include_tests=True)
+    assert [(r["run_id"], r["seq"], r["is_test"]) for r in everything] == [
+        (old, 1, True), (RUN, 1, True), (RUN, 2, True), (real, 1, False)]
+    with pytest.raises(Exception):                                               # write-once
+        audit.mark_test(s3, mlflow, old, "again", "Claude Code", "later")
+    with pytest.raises(audit.AuditError):
+        audit.mark_test(s3, mlflow, old, " ", "Claude Code", "later")
 
 
 def test_only_the_recorder_identity_stores(monkeypatch):

@@ -50,6 +50,12 @@ FACT_COLUMNS = 60       # columns listed in a step's facts
 
 # --- storage helpers -----------------------------------------------------------------------------
 
+def is_test(state: dict) -> bool:
+    """A test run (scripted tests, live checks): its trigger says so. Analysis leaves these
+    out by default (tools/audit.py load)."""
+    return bool((state.get("trigger") or {}).get("is_test"))
+
+
 def ref_of(stored: dict) -> dict:
     return {k: stored.get(k) for k in ("bucket", "key", "sha256", "version_id")}
 
@@ -415,7 +421,8 @@ def _log_training(client, state, model_bytes, model_sha, schema, evaluation) -> 
     experiment = client.get_experiment_by_name(TRAIN_EXPERIMENT)
     if experiment is None:
         raise RuntimeError(f"MLflow experiment {TRAIN_EXPERIMENT!r} is missing (created by mlflow-init)")
-    tags = {"run_id": state["run_id"], "pipeline": "agentic", "task_type": state["task_type"],
+    tags = {"run_id": state["run_id"], "pipeline": "agentic", "is_test": str(is_test(state)).lower(),
+            "task_type": state["task_type"],
             "target": state["target"], "model_sha256": model_sha, "dataset_sha256": state["dataset"]["sha256"],
             "train_sha256": state["train"]["sha256"], "test_sha256": state["test"]["sha256"]}
     run = client.create_run(experiment.experiment_id, run_name=state["run_id"], tags=tags).info.run_id
@@ -517,8 +524,8 @@ class Registry(Step):
         metadata_key = candidate_key(state["run_id"], "metadata.json")
         try:
             refs = register_candidate(s3, run_id=state["run_id"], model_bytes=model_bytes, metadata={
-                "pipeline": "agentic", "task_type": state["task_type"], "target": state["target"],
-                "schema": training["schema"], "metrics": training["metrics"], "baseline": training["baseline"],
+                "pipeline": "agentic", "is_test": is_test(state), "task_type": state["task_type"],
+                "target": state["target"], "schema": training["schema"], "metrics": training["metrics"], "baseline": training["baseline"],
                 "mlflow": training["mlflow"], "dataset": state["dataset"], "train": state["train"],
                 "test": state["test"], "gate": state["gate"]["report"]})
             model, metadata = refs["model"], ref_of(refs["metadata"])

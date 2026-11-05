@@ -131,7 +131,8 @@ def request(runs, tmp_path, run_id, data: bytes) -> RunDir:
     run = RunDir(runs, run_id)
     run.write("start.json", {"run_id": run_id, "csv": str(csv), "name": "churn.csv",
                              "sha256": hashlib.sha256(data).hexdigest(),
-                             "trigger": {"by": "Tester", "via": "manual", "code": {}}, "requested_at": "now"})
+                             "trigger": {"by": "Tester", "via": "manual", "code": {}, "is_test": True},
+                             "requested_at": "now"})
     return run
 
 
@@ -170,6 +171,7 @@ def test_a_full_run_driven_by_scripted_decisions(setup):
         audit.validate(record)
         assert record["decision"]["option"] == option and record["decision"]["by"] == "Amine Ammor"
         assert record["followed_agent"] == "no_recommendation" and record["recommendation"]["source"] == "fail_safe"
+        assert record["is_test"] is True                                     # the trigger says test
         assert record["recommendation"]["ranked"] == [] and record["result"]["status"] == "completed"
         assert [o["option"] for o in record["options"]][-1] == "stop_run"   # offered at every step
     # the fail-safe shows the step's whole catalog: every model of the task, unranked

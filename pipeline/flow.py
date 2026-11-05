@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, TypedDict
 
 from pipeline import catalog
+from pipeline import steps
 from pipeline.steps import STEPS
 from tools import audit
 from tools.run_record import utc_now
@@ -187,7 +188,8 @@ def _record(step, ctx):
         current, records = state["current"], list(state.get("audit") or [])
         decision = current["decision"]
         record = {
-            "schema_version": audit.SCHEMA_VERSION, "run_id": state["run_id"], "seq": len(records) + 1,
+            "schema_version": audit.SCHEMA_VERSION, "run_id": state["run_id"], "is_test": steps.is_test(state),
+            "seq": len(records) + 1,
             "step": step, "identity": IDENTITY[step],
             "profile": {"ref": current["profile_ref"], "sha256": audit.facts_sha256(current["facts"]),
                         "facts": current["facts"]},

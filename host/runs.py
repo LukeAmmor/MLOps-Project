@@ -1,10 +1,12 @@
 """Runs on the host: each run's folder, how the host runs the graph's containers, and the
 commands to start a run and look at it (standard library only).
 
-    python -m host.runs start <file.csv> [--by NAME]   ask the watcher to start a run
+    python -m host.runs start <file.csv> [--by NAME] [--test]   ask the watcher to start a run
     python -m host.runs status                          every run and where it stands
     python -m host.runs show <run_id>                   the decision a run waits for: facts, options
     python -m host.runs retry <run_id>                  let the watcher go on after a failure
+    python -m host.runs mark-test <run_id> --reason TEXT [--by NAME]
+                                                        mark a run recorded without is_test as a test run
 
 A run's folder, runs/<run_id>/ (MLOPS_RUNS_DIR, default <repo>/runs, not in git), is the
 mailbox between people and the watcher; the run itself (its checkpoint) is in the SQLite
@@ -99,6 +101,14 @@ class DockerRunner:
             raise containers.PipelineError(f"could not read the runs' state: {res['error']}")
         return res["result"]
 
+    def mark_test(self, run_id: str, reason: str, by: str) -> dict:
+        cmd = containers.COMPOSE + ["run", "--rm", "--no-deps", "-T", "recorder", "python", "-m", "tools.audit",
+                                    "mark-test", run_id, "--reason", reason, "--by", by]
+        res = containers.run_container(cmd, {}, "recorder", timeout=300)
+        if res["status"] != "completed":
+            raise containers.PipelineError(f"recorder failed: {res['error']}")
+        return res["result"]
+
     def store_audit(self, records: list[dict]) -> list[dict]:
         cmd = containers.COMPOSE + ["run", "--rm", "--no-deps", "-T", "recorder", "python", "-m", "tools.audit", "store"]
         res = containers.run_container(cmd, records, "recorder", timeout=300)
@@ -109,7 +119,8 @@ class DockerRunner:
 
 # --- commands ----------------------------------------------------------------------------------
 
-def request_start(csv: Path, by: str | None = None, root: Path = RUNS_DIR, *, build: bool = True) -> str:
+def request_start(csv: Path, by: str | None = None, root: Path = RUNS_DIR, *, build: bool = True,
+                  is_test: bool = False) -> str:
     """File a start request; the watcher starts the run. Builds the images first (stamped
     with the commit), refusing uncommitted changes to what the images contain."""
     csv = csv.resolve()
@@ -127,8 +138,9 @@ def request_start(csv: Path, by: str | None = None, root: Path = RUNS_DIR, *, bu
     run = RunDir(root, run_id)
     run.write("start.json", {"run_id": run_id, "csv": str(csv), "name": csv.name,
                              "sha256": hashlib.sha256(csv.read_bytes()).hexdigest(),
-                             "trigger": containers.trigger(by) | {"code": code}, "requested_at": rr.utc_now()})
-    run.event(f"start requested: {csv.name}")
+                             "trigger": containers.trigger(by, is_test) | {"code": code},
+                             "requested_at": rr.utc_now()})
+    run.event(f"start requested: {csv.name}" + (" (test run)" if is_test else ""))
     return run_id
 
 
@@ -185,13 +197,19 @@ def main(argv=None) -> int:
     start = sub.add_parser("start", help="ask the watcher to start a run on a CSV file")
     start.add_argument("csv", type=Path)
     start.add_argument("--by", help="who starts the run (default: git user.name)")
+    start.add_argument("--test", action="store_true", help="a test run: its audit records say is_test, and "
+                                                           "analysis leaves it out by default")
     sub.add_parser("status", help="every run and where it stands")
     for name in ("show", "retry"):
         sub.add_parser(name).add_argument("run_id")
+    mark = sub.add_parser("mark-test", help="mark a run recorded without is_test as a test run (write-once)")
+    mark.add_argument("run_id")
+    mark.add_argument("--reason", required=True)
+    mark.add_argument("--by", help="who marks it (default: git user.name)")
     args = parser.parse_args(argv)
     try:
         if args.command == "start":
-            run_id = request_start(args.csv, args.by)
+            run_id = request_start(args.csv, args.by, is_test=args.test)
             print(f"{run_id}: start requested; the watcher (python -m host.watcher) starts it")
         elif args.command == "status":
             for run in run_dirs():
@@ -199,6 +217,11 @@ def main(argv=None) -> int:
                 print(f"{run.run_id}  {describe_view(run.read('view.json'))}{failed}")
         elif args.command == "show":
             print(show(RunDir(RUNS_DIR, args.run_id)))
+        elif args.command == "mark-test":
+            rr.check_run_id(args.run_id)
+            result = DockerRunner().mark_test(args.run_id, args.reason, args.by or containers.git_user())
+            RunDir(RUNS_DIR, args.run_id).event(f"marked as a test run: {args.reason}")
+            print(f"{args.run_id}: marked as a test run (s3://{result['bucket']}/{result['key']})")
         elif args.command == "retry":
             run = RunDir(RUNS_DIR, args.run_id)
             if not run.read("failed.json"):

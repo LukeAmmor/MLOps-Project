@@ -63,9 +63,12 @@ def git_user() -> str:
         return os.environ.get("USER", "unknown")
 
 
-def trigger(by: str | None = None) -> dict:
+def trigger(by: str | None = None, is_test: bool = False) -> dict:
     """Who starts this and how: under CI, the GitHub user who started the workflow and
-    the link to its run; otherwise --by or git user.name."""
+    the link to its run; otherwise --by or git user.name. is_test marks a test run (left out
+    of analysis by default), carried into its audit records."""
+    if is_test:
+        return trigger(by) | {"is_test": True}
     if os.environ.get("CI") == "true":
         ci_run = notify.ci_run_url()
         if not ci_run:
