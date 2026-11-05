@@ -76,9 +76,9 @@ Phase 10, Delivery (Dec 11 to 24)
 ## Status
 - Phases 1 to 5 (old direction): closed, see History. Phase 6 Block 0 (inventory): done, docs/phase6_block0_inventory.md.
 - Phase 6 Block 1: done (2026-11-05). Old pipelines, v1 agents, experiment scripts, Pipeline/Experiment workflows deleted (kept at tags); host side in host/, container tasks in pipeline/tasks.py, agents/llm.py + agents/loop.py kept; one fixed canary rule; owner-only guard on every workflow job. Decisions under "Decisions of the new direction".
-- Tests: all green locally on 2026-11-05 (unit 299 + ui 8; access tests in every container). The CI Tests run for the push was not watched yet.
+- Tests: all green locally on 2026-11-05 (unit 299 + ui 8; access tests in every container); CI green for both Block 1 pushes (checked by the owner).
 - Left: Phases 7 to 10; promotion approval at release deferred to Block N.
-- Next step: check the CI Tests result for be73e72 (runner log), then start Phase 7 Block I (ingest and profiling module).
+- Next step: Phase 7 Block I (ingest and profiling), then Block J (tool catalog); stop before Block K (architecture needs the owner's approval).
 
 ## Environment
 - Windows with WSL2 Ubuntu. All work happens in ~/MLOps-Project inside Ubuntu.
@@ -120,6 +120,7 @@ Pre-approved by the new plan, not installed yet: langgraph-checkpoint-sqlite (co
 - Small clear commits, push after each block, stop and summarize after each block.
 - Explain choices briefly. The owner must defend every choice in a live demo and in the paper.
 - On failure, diagnose and report before trying workarounds.
+- Commit and push after each finished sub-task so the work can stop safely at any time; never leave main red; unfinished work goes on a wip- branch.
 
 ## Rules for Claude Code
 - Explain changes in plain words; the student must be able to defend every part live.
@@ -160,14 +161,14 @@ Phase 6 Block 1, the owner's answers to docs/phase6_block0_inventory.md section 
 - Q6: the experiments/ mounts (setup, unit-tests) stay until Block L.
 - Q7, the owner's preferred direction for Block K, to evaluate then (not decided): the graph never waits in a running process; waiting = a saved SQLite checkpoint keyed by run id (thread_id); a host/ script starts each step's container under its own identity, which loads the checkpoint, runs to the next interrupt, saves and exits; Streamlit only writes the human decision (no Docker access); a small host-side watcher sees the decision and starts the next step's container, which resumes the graph; no container gets the Docker socket. Block K compares it with a long-running orchestrator calling step services over HTTP and with Kubernetes Jobs (security, complexity, what the video shows), confirms that LangGraph resumes a thread from another process with the SQLite checkpointer, recommends, and waits for approval. Already noted: one SQLite file shared by every step container exposes all graph state to every identity and needs one writer at a time.
 
-Chosen by Claude in Block 1, pending the owner's review:
-- Promotion approval (Q2) deferred to Block N with the other release work: it needs a paused canary, a promote command and an interface screen. Until then the fixed rule promotes when every check passes, as before; no release runs before Block N (68579f is not re-released).
+Chosen by Claude in Block 1, reviewed by the owner (2026-11-05): the two marked "accepted" below were accepted; the others stand unless the owner says otherwise.
+- Accepted: promotion approval (Q2) deferred to Block N with the other release work: it needs a paused canary, a promote command and an interface screen. Until then the fixed rule promotes when every check passes, as before; no release runs before Block N (68579f is not re-released).
 - The canary rule moved from pipeline_classic/rules.py into tools/release.py (canary_rule, decided_by "fixed_rules", same logic); tools/release.deploy no longer refuses a run of another pipeline, and the report's pipeline field is the run's.
 - Vocabulary: one container call is a "task" (pipeline/tasks.py, python -m pipeline.tasks <task>); "step" (ingest ... release) and "stage" (PROFILE ... RECORD) keep the plan's meaning.
 - Kept tasks without a caller until Phase 7: register and record_gate_decision (the registry's write path; record_gate_decision stores binary-classification metrics, generalized in Block L); host.containers.gate_ref and tasks.load_gate_ref (the gate file's hash checked in the image).
 - host/ is not copied into the pipeline image (host code never runs in a step container); the dirty-tree check covers exactly what the image copies (tests/test_host.py).
 - The kept credit tool tests use tests/scenarios.py (column list and fault scenarios moved from the deleted scripts, same code), deleted with the gate rewrite in Block L.
-- configs/ablations/ deleted (Q5); configs/quality_gate.yaml unchanged, though a comment names the ablation file, so the study gate keeps the SHA-256 Phase 5 recorded.
+- Accepted: configs/ablations/ deleted (Q5); configs/quality_gate.yaml unchanged, though a comment names the ablation file, so the study gate keeps the SHA-256 Phase 5 recorded. Owner's instruction for Block L: move it unchanged (same hash) to configs/phase5/quality_gate.yaml and create a separate generic gate file.
 
 ## Current infrastructure state (2026-11-05)
 Facts carried over from the old Status section:
