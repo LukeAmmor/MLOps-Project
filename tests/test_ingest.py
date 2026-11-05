@@ -84,6 +84,9 @@ def test_the_row_cap_refuses_larger_files(monkeypatch):
 
 
 def test_the_size_cap_refuses_before_reading(monkeypatch):
+    assert ingest.MAX_BYTES == 50_000_000
+    with pytest.raises(IngestError, match="at most 50 MB"):
+        load_csv(b"a,b\n" + b"1,2\n" * 12_500_000, "big.csv")
     monkeypatch.setattr(ingest, "MAX_BYTES", 10)
     with pytest.raises(IngestError, match="at most"):
         load_csv(b"a,b\n1,2\n3,4\n", "big.csv")

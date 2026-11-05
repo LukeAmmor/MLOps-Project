@@ -34,7 +34,7 @@ import pandas as pd
 from tools.storage import exists, get_verified, put_new, sha256_bytes
 
 MAX_ROWS = 100_000                 # CLAUDE.md scope limit (fits the 12 GB WSL machine)
-MAX_BYTES = 200 * 1024 * 1024      # far above a 100k-row CSV; stops a wrong file early
+MAX_BYTES = 50_000_000             # 50 MB; a 100k-row CSV of 25 numeric columns is about 15 MB; stops a wrong file early
 SEPARATORS = (",", ";", "\t", "|")
 SNIFF_RECORDS = 50
 SNIFF_CHARS = 256 * 1024
