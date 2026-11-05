@@ -9,7 +9,7 @@ import skops.io as sio
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer
 
-from experiments.prepare_datasets import CANONICAL_COLUMNS
+from tests.scenarios import CANONICAL_COLUMNS
 from tests.fakes import credit_table
 from tools import training
 from tools.data import ID, SENSITIVE, TARGET

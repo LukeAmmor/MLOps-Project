@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from botocore.exceptions import ClientError
 
-from experiments.prepare_datasets import CANONICAL_COLUMNS
+from tests.scenarios import CANONICAL_COLUMNS
 from tools import registry, release
 from tools.data import SENSITIVE, TARGET
 from tools.model_file import load_model, predict_scores

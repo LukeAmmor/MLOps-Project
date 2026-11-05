@@ -1,5 +1,5 @@
 """The agents' LLM client: Ollama's chat API over plain HTTP (standard library), the same
-requests and settings Block E evaluated (experiments/toolcall_eval.py): thinking off,
+requests and settings Block E evaluated (experiments/toolcall_eval.md): thinking off,
 greedy, fixed seed, explicit context size (agents/definitions.py LLM).
 
 Runs inside the step containers, which reach Ollama at OLLAMA_URL

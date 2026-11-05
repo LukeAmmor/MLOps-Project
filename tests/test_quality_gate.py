@@ -14,8 +14,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from experiments.fault_generator import apply_scenario
-from experiments.prepare_datasets import CANONICAL_COLUMNS, load_config
+from tests.scenarios import apply_scenario
+from tests.scenarios import CANONICAL_COLUMNS, load_config
 from tools.quality_gate import GATE_PATH, RULE_PARAMS, GateConfigError, evaluate_data, evaluate_qa, load_gate
 
 ROOT = Path(__file__).resolve().parent.parent

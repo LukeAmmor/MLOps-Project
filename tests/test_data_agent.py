@@ -6,8 +6,8 @@ import pytest
 
 from agents import data_agent, definitions
 from agents.llm import LLMError
-from experiments.fault_generator import apply_scenario
-from experiments.prepare_datasets import load_config
+from tests.scenarios import apply_scenario
+from tests.scenarios import load_config
 from tests.fake_llm import FakeLLM, call, diligent_data_agent, text, tool_results
 from tests.fakes import credit_table
 from tools import data

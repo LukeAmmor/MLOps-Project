@@ -5,8 +5,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from experiments.fault_generator import apply_scenario
-from experiments.prepare_datasets import load_config
+from tests.scenarios import apply_scenario
+from tests.scenarios import load_config
 from tests.fakes import MemoryS3, credit_table
 from tools import data
 from tools.datasets import to_parquet_bytes

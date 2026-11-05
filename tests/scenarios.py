@@ -1,24 +1,40 @@
-"""Deterministic fault generator: faulty dataset versions derived from v2.
+"""Test-only helpers for the credit-dataset tools that are kept until Phase 7 makes them
+generic (tools/data.py, tools/quality_gate.py, tools/training.py): the canonical column
+list and the five fault scenarios, applied with their real parameters from
+experiments/datasets.yaml (mounted read-only into the unit-tests container).
 
-    docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup \
-        python -m experiments.fault_generator > experiments/manifests/scenarios.json
+Moved here from experiments/prepare_datasets.py and experiments/fault_generator.py when
+Phase 6 Block 1 deleted those scripts (they are kept at tag classic-final). Same code,
+without the parts that read or write storage. Deleted with the gate rewrite (Block L).
 
-Scenarios and their parameters are defined in experiments/datasets.yaml and
-documented in experiments/scenarios.md. Each fault is a pure function of
-(v2, parameters, seed): rerunning produces byte-identical files, and unchanged
-uploads are skipped. Uploads use the scenario's neutral upload id and carry no
-hint of the fault. Prints the manifest as JSON on stdout.
+    faulty = apply_scenario(credit_table(2000), load_config()["scenarios"]["fault-duplicates"],
+                            "default_next_month", "sex")
 """
-import argparse
-import json
-import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import yaml
 
-from experiments.prepare_datasets import describe, load_config, sort_rows, store
-from tools.datasets import read_parquet_bytes
-from tools.storage import get_verified, s3_client
+CONFIG_PATH = Path(__file__).resolve().parent.parent / "experiments" / "datasets.yaml"
+
+# Column names of the canonical credit table (experiments/prepare_datasets.py RAW_TO_CANONICAL).
+CANONICAL_COLUMNS = (
+    ["id", "limit_bal", "sex", "education", "marriage", "age"]
+    + [f"pay_{i}" for i in range(1, 7)]
+    + [f"bill_amt{i}" for i in range(1, 7)]
+    + [f"pay_amt{i}" for i in range(1, 7)]
+    + ["default_next_month"]
+)
+
+
+def load_config(path: Path = CONFIG_PATH) -> dict:
+    return yaml.safe_load(path.read_text())
+
+
+def sort_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """Canonical row order (by id, stable), so equal data gives equal bytes."""
+    return df.sort_values("id", kind="stable").reset_index(drop=True)
 
 
 def _pick(rng: np.random.Generator, n: int, k: int) -> np.ndarray:
@@ -84,33 +100,3 @@ FAULTS = {
 def apply_scenario(base: pd.DataFrame, spec: dict, target: str, sensitive: str) -> pd.DataFrame:
     params = {k: v for k, v in spec.items() if k not in ("kind", "upload_id")}
     return FAULTS[spec["kind"]](base, target=target, sensitive=sensitive, **params)
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--only", nargs="*", help="scenario names (default: all)")
-    args = parser.parse_args()
-
-    cfg = load_config()
-    target, sensitive, up = cfg["target"], cfg["sensitive_feature"], cfg["uploads"]
-    s3 = s3_client()
-
-    base_key = up["key_template"].format(upload_id=cfg["versions"]["v2"]["upload_id"])
-    base_bytes, base_info = get_verified(s3, up["bucket"], base_key)
-    base = read_parquet_bytes(base_bytes)
-
-    manifest = {"base": {"version": "v2", "key": base_key, "sha256": base_info["sha256"]}, "scenarios": {}}
-    for name, spec in cfg["scenarios"].items():
-        if args.only and name not in args.only:
-            continue
-        faulty = apply_scenario(base, spec, target, sensitive)
-        key = up["key_template"].format(upload_id=spec["upload_id"])
-        manifest["scenarios"][name] = {"upload_id": spec["upload_id"], "kind": spec["kind"]} | store(
-            s3, up["bucket"], key, faulty, {"upload-id": spec["upload_id"]}) | describe(faulty, target, sensitive)
-
-    print(json.dumps(manifest, indent=2))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

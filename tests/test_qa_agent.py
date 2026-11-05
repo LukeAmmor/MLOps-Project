@@ -8,8 +8,8 @@ import json
 import pytest
 
 from agents import definitions, evidence, qa_agent
-from experiments.fault_generator import apply_scenario
-from experiments.prepare_datasets import load_config
+from tests.scenarios import apply_scenario
+from tests.scenarios import load_config
 from tests.fake_llm import FakeLLM, call, calls, diligent_qa_agent, text, tool_results
 from tests.fakes import PRODUCTION_RUN_ID, QA_RUN_ID, credit_table, qa_evaluation
 from tools import data

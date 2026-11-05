@@ -10,8 +10,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from experiments.fault_generator import apply_scenario
-from experiments.prepare_datasets import load_config
+from tests.scenarios import apply_scenario
+from tests.scenarios import load_config
 from pipeline_classic import rules, steps
 from pipeline_classic.run import execute
 from tests.fakes import MemoryS3, credit_table

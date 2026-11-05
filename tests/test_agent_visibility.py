@@ -24,8 +24,8 @@ import pytest
 from agents import data_agent, definitions, evidence, qa_agent, training_agent
 from pipeline_agentic import layer
 from pipeline_classic import rules, steps
-from experiments.fault_generator import apply_scenario
-from experiments.prepare_datasets import load_config
+from tests.scenarios import apply_scenario
+from tests.scenarios import load_config
 from tests.fake_llm import FakeLLM, call, calls, diligent_release_agent
 from tests.fakes import (
     COMMIT,

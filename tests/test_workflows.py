@@ -11,9 +11,8 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 TRIGGERS = {"tests.yml": {"push", "workflow_dispatch"}, "pipeline.yml": {"workflow_dispatch"},
-            "release.yml": {"workflow_dispatch"}, "experiment.yml": {"workflow_dispatch"}}
-# A Phase 5 session takes about 1.5 h (experiments/phase5_protocol.md, choice 16); every other job 60 min at most.
-MAX_JOB_MINUTES = {"experiment.yml": 180}
+            "release.yml": {"workflow_dispatch"}}
+MAX_JOB_MINUTES = 60
 
 
 def load(path: Path) -> dict:
@@ -40,7 +39,7 @@ def test_triggers_runner_token_and_cluster_access(path):
     assert workflow["env"]["KUBECONFIG"] == "/dev/null"  # never the runner user's admin context
     for job in workflow["jobs"].values():
         assert job["runs-on"] == ["self-hosted", "linux", "x64", "mlops-wsl"]
-        assert 0 < job["timeout-minutes"] <= MAX_JOB_MINUTES.get(path.name, 60)
+        assert 0 < job["timeout-minutes"] <= MAX_JOB_MINUTES
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
@@ -89,7 +88,7 @@ def test_every_job_notifies_a_failure_the_orchestrator_could_not_report(path):
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
 def test_every_job_and_step_has_a_time_limit(path):
     for job in load(path)["jobs"].values():
-        assert 0 < job["timeout-minutes"] <= MAX_JOB_MINUTES.get(path.name, 60)
+        assert 0 < job["timeout-minutes"] <= MAX_JOB_MINUTES
         for step in job["steps"]:
             if step.get("id"):  # an orchestrator: its own stage limits, then the job's (a step
                 # timeout would end as a failed step, which Notify takes as already reported)
@@ -108,17 +107,3 @@ def test_the_pipeline_workflow_runs_either_pipeline():
         assert f"orchestrator={orchestrator}" in run["run"]
     assert 'python3 -m "$orchestrator"' in run["run"]
 
-
-def test_the_experiment_workflow_runs_the_pre_registered_commit_through_the_batch_driver():
-    from experiments import phase5_batch
-
-    workflow = load(ROOT / ".github" / "workflows" / "experiment.yml")
-    inputs = workflow["on"]["workflow_dispatch"]["inputs"]
-    assert inputs["dry_run"]["type"] == "boolean" and inputs["dry_run"]["default"] is True  # a session is opted into
-    [checkout] = [step for step in steps(workflow) if step.get("uses", "").startswith("actions/checkout@")]
-    assert checkout["with"]["ref"] == phase5_batch.PREREGISTRATION_TAG  # whatever branch it is started from
-    assert checkout["with"]["fetch-depth"] == 0  # tags and history: the driver checks them
-    [run] = [step for step in steps(workflow) if step.get("id") == "experiment"]
-    assert run["env"] == {"PIPELINE_REPEATS": "${{ inputs.pipeline_repeats }}",
-                          "RELEASE_REPEATS": "${{ inputs.release_repeats }}", "DRY_RUN": "${{ inputs.dry_run }}"}
-    assert 'python3 -m experiments.phase5_batch "${args[@]}"' in run["run"] and "--dry-run" in run["run"]

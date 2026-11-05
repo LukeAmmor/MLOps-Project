@@ -12,8 +12,8 @@ import pytest
 
 import tools.training
 from agents import definitions
-from experiments.fault_generator import apply_scenario
-from experiments.prepare_datasets import load_config
+from tests.scenarios import apply_scenario
+from tests.scenarios import load_config
 from pipeline_agentic import layer
 from pipeline_agentic import run as agentic_run
 from pipeline_agentic import steps as agentic_steps

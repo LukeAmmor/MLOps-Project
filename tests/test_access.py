@@ -158,7 +158,7 @@ def test_no_bucket_administration(s3):
 # --- study reference data --------------------------------------------------------
 
 # processed-data/reference/ holds the canonical table and the fixed holdout
-# (experiments/prepare_datasets.py). Setup writes it; only QA may read it.
+# (written by experiments/prepare_datasets.py, kept at tag classic-final). Only QA may read it.
 REFERENCE_READERS = {"qa"}
 HOLDOUT_KEY = "reference/holdout.parquet"
 
@@ -169,7 +169,7 @@ def test_reference_data_readable_only_by_qa(s3):
             s3.head_object(Bucket="processed-data", Key=HOLDOUT_KEY)
         except ClientError as e:
             if e.response["Error"]["Code"] == "404":
-                pytest.skip("holdout not created yet: run experiments.prepare_datasets")
+                pytest.skip("no holdout in this store (written by the Block B setup script, tag classic-final)")
             raise
         assert s3.get_object(Bucket="processed-data", Key=HOLDOUT_KEY, Range="bytes=0-3")["Body"].read() == b"PAR1"
     else:
