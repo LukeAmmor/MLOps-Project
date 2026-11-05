@@ -8,10 +8,14 @@
 # Networks (least privilege):
 #   backend   rustfs <-> mlflow server and the bootstrap jobs; no pipeline step joins it
 #   storage   pipeline steps -> rustfs
-#   tracking  pipeline steps allowed to use MLflow (training, registry) -> mlflow
+#   tracking  identities allowed to use MLflow (training, registry; the recorder for audit records) -> mlflow
 #   registry  the local image registry alone (the host pushes, the cluster pulls via localhost:5001)
 #
 # The approval interface (approval-ui, profile ui) joins storage only; its port is bound to localhost.
+#
+# Paused runs (Block K): the LangGraph checkpoints live in one SQLite file on the named volume
+# graph-state (mlops-graph-state), mounted at /state by the five step services only; the host
+# never opens it (host/runs.py reads it through a container with no credentials and no network).
 #
 # Kubernetes: only the release service holds a cluster credential (KUBE_TOKEN, a
 # ServiceAccount token limited by RBAC to the credit-serving namespace, written to .env
@@ -30,6 +34,10 @@ x-step-env: &step-env
   AWS_DEFAULT_REGION: us-east-1
   OLLAMA_URL: http://host.docker.internal:11434
   OLLAMA_MODEL: qwen3.5:9b
+  GRAPH_DB: /state/graph.sqlite
+
+x-graph-state: &graph-state  # the five step services only (pipeline/flow.py)
+  - graph-state:/state
 
 x-pipeline-image: &pipeline-image
   image: mlops-pipeline:local
@@ -171,6 +179,7 @@ services:
       MLFLOW_TRACKING_PASSWORD: ${MLFLOW_ADMIN_PASSWORD:?MLFLOW_ADMIN_PASSWORD missing, run infra/init_env.py}
       TRAINING_MLFLOW_PASSWORD: ${TRAINING_MLFLOW_PASSWORD:?TRAINING_MLFLOW_PASSWORD missing, run infra/init_env.py}
       REGISTRY_MLFLOW_PASSWORD: ${REGISTRY_MLFLOW_PASSWORD:?REGISTRY_MLFLOW_PASSWORD missing, run infra/init_env.py}
+      RECORDER_MLFLOW_PASSWORD: ${RECORDER_MLFLOW_PASSWORD:?RECORDER_MLFLOW_PASSWORD missing, run infra/init_env.py}
     volumes:
       - ./scripts:/opt/scripts:ro
     command: ["python", "/opt/scripts/init_mlflow_users.py"]
@@ -181,6 +190,7 @@ services:
 
   data:
     <<: *step
+    volumes: *graph-state
     environment:
       <<: *step-env
       PIPELINE_STEP: data
@@ -195,6 +205,7 @@ services:
       mlflow:
         condition: service_healthy
     networks: [storage, tracking]
+    volumes: *graph-state
     environment:
       <<: *step-env
       PIPELINE_STEP: training
@@ -206,6 +217,7 @@ services:
 
   qa:
     <<: *step
+    volumes: *graph-state
     environment:
       <<: *step-env
       PIPELINE_STEP: qa
@@ -220,6 +232,7 @@ services:
       mlflow:
         condition: service_healthy
     networks: [storage, tracking]
+    volumes: *graph-state
     environment:
       <<: *step-env
       PIPELINE_STEP: registry
@@ -240,6 +253,7 @@ services:
       context: ..
       dockerfile: infra/pipeline/Dockerfile
       target: release
+    volumes: *graph-state
     environment:
       <<: *step-env
       PIPELINE_STEP: release
@@ -308,18 +322,28 @@ services:
       start_period: 10s
     restart: unless-stopped
 
-  # Writes run records (tools/run_record.py) to reports/runs/ and nothing else:
-  # write-only, so it cannot read a record back either. Not a pipeline step; the
-  # orchestrator hands it the finished record on stdin. Every step identity is
-  # explicitly denied reading and writing reports/runs/.
+  # Writes run records (tools/run_record.py) and audit records (tools/audit.py) to
+  # reports/runs/ and nothing else: write-only, so it cannot read a record back either.
+  # Not a pipeline step; the host hands it the records on stdin. Every step identity is
+  # explicitly denied reading and writing reports/runs/. Its MLflow user may write only
+  # the pipeline-audit experiment. No graph-state volume: it never sees a run's state.
   recorder:
     <<: *step
+    depends_on:
+      rustfs:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    networks: [storage, tracking]
     environment:
       S3_ENDPOINT_URL: http://rustfs:9000
       AWS_DEFAULT_REGION: us-east-1
       PIPELINE_STEP: recorder  # selects its expectations in tests/test_access.py
       S3_ACCESS_KEY: pipeline-recorder
       S3_SECRET_KEY: ${RECORDER_S3_SECRET_KEY:?RECORDER_S3_SECRET_KEY missing, run infra/init_env.py}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_TRACKING_USERNAME: recorder
+      MLFLOW_TRACKING_PASSWORD: ${RECORDER_MLFLOW_PASSWORD:?RECORDER_MLFLOW_PASSWORD missing, run infra/init_env.py}
 
   # --- operator jobs (pipeline image, not pipeline steps) ------------------------
 
@@ -362,3 +386,5 @@ volumes:
   rustfs-data:
   mlflow-db:
   registry-data:
+  graph-state:
+    name: mlops-graph-state  # fixed name: host/runs.py mounts it for the status container

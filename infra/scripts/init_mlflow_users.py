@@ -7,7 +7,8 @@ grants are reset to the configured permission.
 
 Every authenticated user can read (default_permission = READ in
 infra/mlflow/basic_auth.ini). Write access is granted per experiment here.
-Steps without MLflow credentials (data, qa, release) get no user at all.
+Steps without MLflow credentials (data, qa, release) get no user at all. The recorder
+gets one to log audit records (tools/audit.py), with write access to pipeline-audit only.
 """
 import os
 import sys
@@ -19,13 +20,18 @@ from mlflow.tracking import MlflowClient
 USERS = {
     "training": "TRAINING_MLFLOW_PASSWORD",
     "registry": "REGISTRY_MLFLOW_PASSWORD",
+    "recorder": "RECORDER_MLFLOW_PASSWORD",
 }
 # experiment name -> {user: permission}
 EXPERIMENT_GRANTS = {
     # Target of tests/test_access.py: training may write, registry may only read.
     "access-tests": {"training": "EDIT"},
-    # Training runs of both pipelines (tools/training.py); registry reads them.
+    # Training runs of the old pipelines (kept for their history); registry reads them.
     "credit-default": {"training": "EDIT"},
+    # Training runs of the graph's train step (pipeline/steps.py); registry reads them.
+    "agentic-pipeline": {"training": "EDIT"},
+    # One MLflow run per pipeline run holding its audit records (tools/audit.py).
+    "pipeline-audit": {"recorder": "EDIT"},
 }
 
 

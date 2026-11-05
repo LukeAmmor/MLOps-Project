@@ -51,7 +51,10 @@ EXPECTED = {
 # runs/: a Deny on runs/ alone would still let "" or "r" reveal run-record keys.
 LIST_PREFIX = {("registry", "reports"): "qa/"}
 # MLflow access per step. Absent = not on MLflow's network and no MLflow user.
-MLFLOW_ACCESS = {"training": "write", "registry": "read"}
+MLFLOW_ACCESS = {"training": "write", "registry": "read", "recorder": "read"}
+# Experiments only one identity may write (granted in infra/scripts/init_mlflow_users.py).
+EXPERIMENT_WRITERS = {"agentic-pipeline": "training", "pipeline-audit": "recorder"}
+GRAPH_STEPS = {"data", "training", "qa", "registry", "release"}  # mount the graph-state volume
 
 MLFLOW_URL = "http://mlflow:5000"
 ACCESS_TEST_EXPERIMENT = "access-tests"  # created by mlflow-init, training has EDIT
@@ -274,6 +277,38 @@ def test_mlflow_access():
         with pytest.raises(MlflowException) as exc:
             client.create_run(experiment.experiment_id, run_name=f"access-test-{STEP}")
         assert "PERMISSION_DENIED" in str(exc.value) or "403" in str(exc.value), str(exc.value)
+
+
+@pytest.mark.parametrize("experiment, writer", sorted(EXPERIMENT_WRITERS.items()))
+def test_mlflow_experiment_writers(experiment, writer):
+    if STEP not in MLFLOW_ACCESS:
+        pytest.skip("no MLflow user")
+    from mlflow.exceptions import MlflowException
+    from mlflow.tracking import MlflowClient
+
+    client = MlflowClient(MLFLOW_URL)
+    found = client.get_experiment_by_name(experiment)
+    assert found is not None, "run `docker compose up` so mlflow-init creates it"
+    if STEP == writer:
+        run = client.create_run(found.experiment_id, run_name=f"access-test-{STEP}", tags={"access_test": "1"})
+        client.set_terminated(run.info.run_id)
+    else:
+        with pytest.raises(MlflowException) as exc:
+            client.create_run(found.experiment_id, run_name=f"access-test-{STEP}")
+        assert "PERMISSION_DENIED" in str(exc.value) or "403" in str(exc.value), str(exc.value)
+
+
+def test_graph_state_volume():
+    """The paused runs' checkpoints (/state, pipeline/flow.py): a volume the five steps
+    share and may write, which the recorder never sees."""
+    if STEP in GRAPH_STEPS:
+        assert os.path.ismount("/state") and os.environ["GRAPH_DB"] == "/state/graph.sqlite"
+        probe = f"/state/.access-probe-{STEP}"
+        with open(probe, "w") as f:
+            f.write("ok")
+        os.remove(probe)
+    else:
+        assert not os.path.ismount("/state") and "GRAPH_DB" not in os.environ
 
 
 # --- Ollama --------------------------------------------------------------------

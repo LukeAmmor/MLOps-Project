@@ -39,3 +39,6 @@ mlartifacts/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Block K: the host-side folders of runs (host/runs.py): start requests, decisions, events
+/runs/

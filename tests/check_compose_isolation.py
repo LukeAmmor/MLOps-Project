@@ -3,7 +3,9 @@ recorder) gets only its own credentials and only the networks it needs, and none
 anything from the host (experiments/ holds the upload -> scenario mapping, which
 only setup and the unit tests may mount). Only release gets the cluster credential and
 the image with kubectl; the image registry listens on localhost only; no service gets
-the Discord webhook URL, which stays on the host (host/notify.py). The
+the Discord webhook URL, which stays on the host (host/notify.py). The five steps mount
+one named volume, graph-state at /state (the paused runs' checkpoints), and nothing else;
+the recorder mounts nothing. The
 approval interface has its own identity, the storage network only, its own image, no
 mount, and a port bound to localhost.
 
@@ -22,7 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = Path(os.environ.get("MLOPS_ENV_FILE") or ROOT / ".env")  # as host/containers.py
 STEPS = ["data", "training", "qa", "registry", "release"]
 IDENTITIES = STEPS + ["recorder"]  # the recorder writes run records; same isolation rules
-MLFLOW_STEPS = {"training", "registry"}
+MLFLOW_STEPS = {"training", "registry", "recorder"}  # the recorder logs audit records
+GRAPH_VOLUME = {"type": "volume", "source": "graph-state", "target": "/state"}
 EXPERIMENTS_MOUNTS = {"setup", "unit-tests"}  # services allowed to see experiments/datasets.yaml
 CLUSTER_STEPS = {"release"}  # the only service with a cluster credential and kubectl
 KUBE_VARS = ("KUBE_API_SERVER", "KUBE_CA_DATA", "KUBE_TOKEN", "KUBECONFIG")
@@ -75,7 +78,10 @@ def main() -> int:
         check(("tracking" in networks) == wants_mlflow, f"tracking network membership is wrong ({sorted(networks)})")
         check(networks <= {"storage", "tracking"}, f"unexpected networks {sorted(networks)}")
         check("backend" not in networks, "attached to the backend network")
-        check(not services[step].get("volumes"), "mounts host paths (blinding: steps must not see experiments/)")
+        volumes = [{k: v.get(k) for k in GRAPH_VOLUME} for v in services[step].get("volumes", [])]
+        expected = [GRAPH_VOLUME] if step in STEPS else []
+        check(volumes == expected, f"mounts {volumes}, expected {expected} (no host path: blinding, and only "
+                                   "the steps share the graph state)")
 
         build = services[step].get("build", {})
         if step in CLUSTER_STEPS:
@@ -137,6 +143,10 @@ def main() -> int:
                 failures.append(f"{name}: mounts experiments/ (only {sorted(EXPERIMENTS_MOUNTS)} may)")
             if not volume.get("read_only"):
                 failures.append(f"{name}: experiments/ is mounted writable")
+
+    graph = config.get("volumes", {}).get("graph-state", {})
+    if graph.get("name") != "mlops-graph-state" or graph.get("external"):
+        failures.append("volume graph-state: must be named mlops-graph-state (host/runs.py), managed by compose")
 
     for secret, steps in secrets_seen.items():
         if len(steps) > 1:
