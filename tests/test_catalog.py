@@ -93,6 +93,16 @@ def test_every_tool_describes_itself_for_the_agent(name):
         assert prop.get("description"), f"{name}.{pname} has no description"
 
 
+def test_null_for_an_optional_list_or_mapping_means_empty():
+    params = validate("choose_target", {"target": "y", "kinds": None, "drop": None, "sensitive": None})
+    assert params.kinds == {} and params.drop == [] and params.sensitive is None
+    assert validate("cleaning_plan", {"row_operations": None, "transforms": None}).transforms == []
+    with pytest.raises(CatalogError):
+        validate("drop_columns", {"columns": None})          # required: null is not "none"
+    with pytest.raises(CatalogError):
+        validate("choose_target", {"target": None})
+
+
 def test_nested_parameters_are_written_out():
     plan = describe("cleaning_plan")["parameters"]["properties"]["row_operations"]["items"]
     assert plan["type"] == "object" and set(plan["properties"]) == {"tool", "params"} and plan["required"] == ["tool"]

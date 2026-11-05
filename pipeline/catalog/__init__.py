@@ -25,7 +25,7 @@ final_kind in the profile: the inferred kind, or the person's retyping at the in
 from dataclasses import dataclass, field
 from typing import Callable
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from pipeline.profiling import MAX_CATEGORIES
 
@@ -40,6 +40,17 @@ class CatalogError(ValueError):
 class Params(BaseModel):
     """Base of every tool's parameters: no unknown names, no type coercion, immutable."""
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _null_means_empty(cls, data):
+        """null for an optional list or mapping parameter (default empty) means empty: an LLM
+        often writes null for "none" (seen live in Block L: "kinds": null). A required list
+        stays required."""
+        if not isinstance(data, dict):
+            return data
+        empty = {name: f.default_factory for name, f in cls.model_fields.items() if f.default_factory in (list, dict)}
+        return {k: (empty[k]() if v is None and k in empty else v) for k, v in data.items()}
 
 
 @dataclass(frozen=True)
