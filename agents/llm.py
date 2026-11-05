@@ -39,23 +39,28 @@ class LLMError(RuntimeError):
 
 
 class OllamaChat:
-    def __init__(self, url: str, *, num_ctx: int, settings: dict = LLM, opener=urllib.request.urlopen):
+    def __init__(self, url: str, *, num_ctx: int, num_predict: int | None = None, settings: dict = LLM,
+                 opener=urllib.request.urlopen):
+        """num_predict: a larger reply cap for one kind of call (the chat, Block L review); it
+        does not reload the model (only num_ctx does)."""
         self.url = url.rstrip("/")
         self.model = settings["model"]
         self.think = settings["think"]
         self.num_ctx = num_ctx
         self.options = dict(settings["options"]) | {"num_ctx": num_ctx}
+        if num_predict is not None:
+            self.options["num_predict"] = num_predict
         self._open = opener
 
     @classmethod
-    def from_env(cls, *, num_ctx: int, environ=os.environ) -> "OllamaChat":
+    def from_env(cls, *, num_ctx: int, num_predict: int | None = None, environ=os.environ) -> "OllamaChat":
         url = environ.get("OLLAMA_URL")
         if not url:
             raise LLMError("OLLAMA_URL is not set in this container")
         configured = environ.get("OLLAMA_MODEL")
         if configured and configured != LLM["model"]:
             raise LLMError(f"OLLAMA_MODEL is {configured!r}, the agents are defined for {LLM['model']!r}")
-        return cls(url, num_ctx=num_ctx)
+        return cls(url, num_ctx=num_ctx, num_predict=num_predict)
 
     def _request(self, path: str, payload: dict | None = None, timeout: float = 10.0) -> dict:
         data = None if payload is None else json.dumps(payload).encode()

@@ -41,6 +41,7 @@ NUM_CTX = 8192                 # every agent call: Ollama reloads the model when
 CALL_TIMEOUT_S = 120           # absorbs a cold model load (about 80 s, see the Ollama notes)
 MAX_OPTIONS = 3
 CHAT_HISTORY_TURNS = 6         # earlier chat turns sent back to the model
+CHAT_NUM_PREDICT = 2048        # a chat answer may carry 3 full plans (Block L review); recommendations keep 1024
 FAIL_SAFE_NOTE = "The step's full catalog is shown unranked; the person decides."
 
 # validate(option, params) -> (normalized params, []) or (None, [reasons])
@@ -201,7 +202,7 @@ def _call(llm_factory, mode: str, messages: list[dict], names: list[str], system
              "load_s": None, "prompt_tokens": None, "output_tokens": None, "raw_response": None, "error": None}
     tool = tool_schema(mode, names)
     try:
-        llm = llm_factory()
+        llm = llm_factory(**({"num_predict": CHAT_NUM_PREDICT} if mode == "chat" else {}))
         runtime = llm.runtime()
         agent.update(model=runtime["model"], model_digest=runtime["model_digest"],
                      ollama_version=runtime["ollama_version"],

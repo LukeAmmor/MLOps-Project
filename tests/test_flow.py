@@ -77,7 +77,7 @@ class InProcess:
 
     def ctx(self, identity):
         return flow.Ctx(identity=identity, s3=lambda: self.s3, mlflow=lambda: self.mlflow, db_path=self.db,
-                        llm=(lambda: self.llm) if self.llm else None)
+                        llm=(lambda **_: self.llm) if self.llm else None)
 
     def _container(self, fn, identity, inputs):
         inputs = json.loads(json.dumps(inputs))

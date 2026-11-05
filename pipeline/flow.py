@@ -100,7 +100,7 @@ class Ctx:
     mlflow: Callable[[], Any]
     db_path: Path = DB_PATH
     now: Callable[[], str] = utc_now
-    llm: Callable[[], Any] | None = None   # the agents' LLM client, or None (fail-safe path)
+    llm: Callable[..., Any] | None = None  # the agents' LLM client factory, or None (fail-safe path)
     _cache: dict = field(default_factory=dict)
 
     def require(self, step: str) -> None:
@@ -117,10 +117,10 @@ def default_ctx(identity: str) -> Ctx:
         from mlflow import MlflowClient
         return MlflowClient()
 
-    def llm():
+    def llm(**overrides):  # overrides: num_predict for the chat
         from agents.llm import OllamaChat
         from agents.recommend import NUM_CTX
-        return OllamaChat.from_env(num_ctx=NUM_CTX)
+        return OllamaChat.from_env(num_ctx=NUM_CTX, **overrides)
 
     return Ctx(identity=identity, s3=s3, mlflow=mlflow, llm=llm)
 

@@ -56,7 +56,7 @@ def validate(option, params):
 
 
 def run(llm, step="split"):
-    return recommend.recommend(step, CONTEXT, (lambda: llm) if llm else None, validate)
+    return recommend.recommend(step, CONTEXT, (lambda **_: llm) if llm else None, validate)
 
 
 GOOD = {"analysis": "There are 598 rows and the smaller class has 195, so a fifth of the rows is enough to test.",
@@ -162,7 +162,7 @@ def test_an_explanation_with_an_invented_number_is_flagged():
     context = CONTEXT | {"summary": "Gate PASSED.\n- beats_baseline: passed (roc_auc 0.979592 vs dummy_classifier 0.5:"
                                     " at least 0.55 needed (baseline + 0.05))", "facts": {"passed": True}}
     llm = FakeLLM({"explanation": text}, tool="submit_explanation")
-    rec = recommend.recommend("gate", context | {"options": OPTIONS[1:]}, lambda: llm, validate)["recommendation"]
+    rec = recommend.recommend("gate", context | {"options": OPTIONS[1:]}, lambda **_: llm, validate)["recommendation"]
     assert rec["source"] == "agent" and rec["mode"] == "explain" and rec["ranked"] == [] and rec["analysis"] == text
     assert rec["number_flags"] == [{"number": "12%", "where": "explanation"}]      # 0.98, 0.5, 0.55 are in the facts
     assert llm.sent[0]["tools"][0]["function"]["name"] == "submit_explanation"
@@ -191,13 +191,25 @@ def test_every_step_has_a_versioned_prompt():
         recommend.mode_of("deploy")
 
 
+def test_the_chat_asks_for_a_longer_reply_than_a_recommendation():
+    asked = []
+
+    def factory(**overrides):
+        asked.append(overrides)
+        return FakeLLM({"answer": "Yes."}, tool="submit_answer") if overrides else FakeLLM(GOOD)
+
+    recommend.recommend("split", CONTEXT, factory, validate)
+    recommend.chat("split", CONTEXT, "Why?", [], factory, validate)
+    assert asked == [{}, {"num_predict": recommend.CHAT_NUM_PREDICT}] and recommend.CHAT_NUM_PREDICT == 2048
+
+
 def test_the_chat_answers_and_may_rerank():
     answer = {"answer": "A larger test share gives a steadier score with 195 rows of class yes.",
               "options": [{"option": "split", "params": {"test_size": 0.3}, "reason": "More test rows."},
                           {"option": "split", "params": {"test_size": 0.7}, "reason": "Too many."}]}
     llm = FakeLLM(answer, tool="submit_answer")
     history = [{"question": "What does test_size do?", "answer": "It sets the share of test rows.", "options": None}]
-    turn = recommend.chat("split", CONTEXT, "Should I keep more rows for the test?", history, lambda: llm, validate)
+    turn = recommend.chat("split", CONTEXT, "Should I keep more rows for the test?", history, lambda **_: llm, validate)
     assert turn["answer"] == answer["answer"] and turn["error"] is None and turn["number_flags"] == []
     assert [o["params"] for o in turn["options"]] == [{"test_size": 0.3}] and len(turn["dropped"]) == 1
     sent = [m["content"] for m in llm.sent[0]["messages"]]
@@ -205,13 +217,13 @@ def test_the_chat_answers_and_may_rerank():
                         "Should I keep more rows for the test?"]
     assert "version 1 -->" in sent[0] and "The person asks you a question" in sent[0]
     unreadable = FakeLLM({"answer": "Keep 0.2.", "options": "[{not json"}, tool="submit_answer")
-    kept = recommend.chat("split", CONTEXT, "Which size?", [], lambda: unreadable, validate)
+    kept = recommend.chat("split", CONTEXT, "Which size?", [], lambda **_: unreadable, validate)
     assert kept["answer"] == "Keep 0.2." and kept["options"] is None and kept["error"] is None
     assert kept["dropped"][0]["errors"] == ["options unreadable: options: not a list"]
-    failed = recommend.chat("split", CONTEXT, "Why?", [], lambda: FakeLLM(None, content="Because."), validate)
+    failed = recommend.chat("split", CONTEXT, "Why?", [], lambda **_: FakeLLM(None, content="Because."), validate)
     assert failed["answer"] is None and "plain text" in failed["error"]
     with pytest.raises(ValueError):
-        recommend.chat("split", CONTEXT, " ", [], lambda: llm, validate)
+        recommend.chat("split", CONTEXT, " ", [], lambda **_: llm, validate)
 
 
 # --- the number check ---------------------------------------------------------------------------

@@ -211,6 +211,14 @@ def test_a_conversation_too_long_for_the_context_is_refused_before_sending():
     assert ollama.requests == []
 
 
+def test_a_call_may_raise_the_reply_cap_without_changing_the_context():
+    chat = OllamaChat("http://ollama", num_ctx=8192, num_predict=2048)
+    assert chat.options["num_predict"] == 2048 and chat.options["num_ctx"] == 8192
+    assert OllamaChat("http://ollama", num_ctx=8192).options["num_predict"] == 1024
+    assert OllamaChat.from_env(num_ctx=8192, num_predict=2048, environ={"OLLAMA_URL": "http://o"}).options[
+        "num_predict"] == 2048
+
+
 def test_from_env_needs_the_url_and_the_defined_model():
     with pytest.raises(LLMError, match="OLLAMA_URL"):
         OllamaChat.from_env(num_ctx=8192, environ={})
