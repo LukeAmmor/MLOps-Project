@@ -1,6 +1,6 @@
 """Test doubles shared by the unit tests (no network): an in-memory S3, a synthetic table
 shaped like the canonical UCI table, with a learnable signal, and an in-memory cluster with
-registry helpers for the release tests (tests/test_release.py, tests/test_release_agent.py)."""
+registry helpers for the release tests (tests/test_release.py)."""
 import copy
 import io
 
@@ -74,41 +74,6 @@ def credit_table(n: int = 3000, seed: int = 0, male_share: float = 0.4) -> pd.Da
     logit = -1.1 + 1.4 * df["pay_1"].clip(-1, 3) - 1.5e-6 * df["limit_bal"] + rng.normal(0, 0.5, n)
     df[TARGET] = (rng.random(n) < 1 / (1 + np.exp(-logit))).astype(int)
     return df[CANONICAL_COLUMNS].astype("int64")
-
-
-QA_RUN_ID = "agentic-20261030T120000Z-abc123"
-PRODUCTION_RUN_ID = "classic-20261024T100000Z-aaaaaa"
-
-
-def qa_evaluation(train_df: pd.DataFrame, gate: dict, run_id: str = QA_RUN_ID, production: bool = True):
-    """(evaluation, QA gate result) for a candidate trained on `train_df`, computed by the QA
-    stage's own code (pipeline_classic.steps.evaluate_candidate) in an in-memory store:
-    synthetic holdout and reference tables and, if `production`, a production model
-    trained on a clean table."""
-    from pipeline_classic.steps import evaluate_candidate
-    from tools import data, registry
-    from tools.datasets import to_parquet_bytes
-    from tools.storage import put_versioned
-    from tools.training import dump_model, train
-
-    s3 = MemoryS3()
-    for name, df in (("canonical", credit_table(3000, seed=7)), ("holdout", credit_table(1200, seed=8))):
-        put_versioned(s3, data.REFERENCE_BUCKET, data.REFERENCE_KEYS[name], to_parquet_bytes(df))
-    processed = data.store_clean(s3, "upload-01", train_df.dropna().astype("int64"), "u" * 64)
-    metadata = {"pipeline": "agentic", "author": "tester", "git_commit": "f" * 40,
-                "dataset": {"id": "upload-01", "upload_sha256": "u" * 64, "processed": processed}}
-    if production:
-        clean = credit_table(2000, seed=3)
-        registry.register_candidate(s3, run_id=PRODUCTION_RUN_ID, model_bytes=dump_model(train(clean)[0]),
-                                    metadata=metadata)
-        registry.record_gate_decision(s3, PRODUCTION_RUN_ID, gate_result={"stage": "qa", "passed": True},
-                                      decision={"decision": "request_approval"}, holdout={}, reports=[])
-        registry.record_approval(s3, PRODUCTION_RUN_ID, decision="approve", approver="A. Person", reason="first")
-    model_bytes = dump_model(train(train_df.dropna().astype("int64"))[0])
-    registry.register_candidate(s3, run_id=run_id, model_bytes=model_bytes, metadata=metadata)
-    metadata, model = registry.load_candidate(s3, run_id)
-    evaluation, gate_result, _, _ = evaluate_candidate(s3, gate, run_id, metadata, model)
-    return evaluation, gate_result
 
 
 def as_agentic_run(record: dict, *, concerns: list[tuple[str, str]], summary: str | None,

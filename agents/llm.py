@@ -1,6 +1,6 @@
 """The agents' LLM client: Ollama's chat API over plain HTTP (standard library), the same
 requests and settings Block E evaluated (experiments/toolcall_eval.md): thinking off,
-greedy, fixed seed, explicit context size (agents/definitions.py LLM).
+greedy, fixed seed, explicit context size (LLM below).
 
 Runs inside the step containers, which reach Ollama at OLLAMA_URL
 (http://host.docker.internal:11434, infra/docker-compose.yml):
@@ -19,7 +19,11 @@ import os
 import urllib.error
 import urllib.request
 
-from agents import definitions
+# Block E recommendation, accepted by the owner (2026-10-26): thinking off, greedy decoding.
+# The seed is fixed (it only matters if sampling ever changes); num_predict caps a runaway
+# reply, and a reply cut there fails the agent. The context size is set per agent (num_ctx).
+# (Moved from agents/definitions.py, deleted with the v1 agents in Phase 6 Block 1.)
+LLM = {"model": "qwen3.5:9b", "think": False, "options": {"temperature": 0, "seed": 2026, "num_predict": 1024}}
 
 # Conservative token estimate for the context check, before the request: English text and
 # JSON run at about 3.5 to 4 characters per token for this tokenizer.
@@ -35,7 +39,7 @@ class LLMError(RuntimeError):
 
 
 class OllamaChat:
-    def __init__(self, url: str, *, num_ctx: int, settings: dict = definitions.LLM, opener=urllib.request.urlopen):
+    def __init__(self, url: str, *, num_ctx: int, settings: dict = LLM, opener=urllib.request.urlopen):
         self.url = url.rstrip("/")
         self.model = settings["model"]
         self.think = settings["think"]
@@ -49,8 +53,8 @@ class OllamaChat:
         if not url:
             raise LLMError("OLLAMA_URL is not set in this container")
         configured = environ.get("OLLAMA_MODEL")
-        if configured and configured != definitions.LLM["model"]:
-            raise LLMError(f"OLLAMA_MODEL is {configured!r}, the agents are defined for {definitions.LLM['model']!r}")
+        if configured and configured != LLM["model"]:
+            raise LLMError(f"OLLAMA_MODEL is {configured!r}, the agents are defined for {LLM['model']!r}")
         return cls(url, num_ctx=num_ctx)
 
     def _request(self, path: str, payload: dict | None = None, timeout: float = 10.0) -> dict:

@@ -45,7 +45,6 @@ COPY pytest.ini ./
 COPY tools/ tools/
 COPY pipeline_classic/ pipeline_classic/
 COPY agents/ agents/
-COPY pipeline_agentic/ pipeline_agentic/
 COPY serving/ serving/
 COPY configs/ configs/
 COPY experiments/ experiments/

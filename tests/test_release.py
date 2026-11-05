@@ -1,11 +1,11 @@
 """Unit tests (no network, no cluster) for the release tools (tools/release.py) and the
-classic release rule: approval checks and refusals, canary checks, promotion, automatic
+fixed canary rule: approval checks and refusals, canary checks, promotion, automatic
 and manual rollback, the deployment manifest and the deployment report. The cluster is
 an in-memory fake of the credit-serving namespace with the calls release makes. Also the
-automatic rollback before the decision layer, the checks as a floor for any layer, a run
-released only by its own pipeline's layer, the host side (pipeline_classic/release.py,
-which picks that layer) and the HTTP client of the real cluster. The release agent's own
-tests are in tests/test_release_agent.py."""
+automatic rollback before anything is decided, the checks as a floor for any `decide`,
+the same rule for a run of either pipeline, the host side (pipeline_classic/release.py)
+and the HTTP client of the real cluster. The release agent's tests are kept at tag
+agents-frozen-v1."""
 import argparse
 import copy
 import hashlib
@@ -15,7 +15,6 @@ import urllib.error
 
 import pytest
 
-from agents import definitions
 from pipeline_classic import release as host_release
 from pipeline_classic import rules, steps
 from tests.fakes import COMMIT, FakeCluster, MemoryS3, candidate, credit_table, image
@@ -35,10 +34,6 @@ def models():
     return {seed: dump_model(train(credit_table(1200, seed=seed))[0]) for seed in (1, 2)}
 
 
-def decide(checks, evidence):
-    return {"decided_by": rules.DECIDED_BY} | rules.after_canary_checks(checks, evidence)
-
-
 @pytest.fixture
 def world(models):
     """Registry with RUN_A approved (production) and the cluster's images (tests/fakes.py
@@ -52,11 +47,11 @@ def world(models):
 
 
 def deploy(s3, cluster, ref, run_id=None, **kwargs):
-    """A classic deploy (the fixed rule decides) unless kwargs name another `decide`."""
+    """A deploy decided by the fixed canary rule unless kwargs name another `decide`."""
     return release.deploy(s3, cluster, deployment_id=DEPLOYMENT, run_id=run_id,
                           image={"ref": ref, "git_commit": COMMIT, "fault": None},
                           requested=REQUESTED | {"target": run_id or "production"},
-                          sleep=lambda _: None, **({"decide": decide} | kwargs))
+                          sleep=lambda _: None, **kwargs)
 
 
 # --- deploy ----------------------------------------------------------------------------
@@ -177,24 +172,24 @@ def test_an_invalid_decision_fails_the_release_and_removes_the_canary(world):
 
 
 class Recorder:
-    """A decision layer that records what it was given and when, then answers `answer`
-    (default: the fixed rule)."""
+    """A `decide` that records what it was given and when, then answers `answer`
+    (default: the fixed canary rule)."""
 
     def __init__(self, cluster, answer=None):
         self.cluster, self.answer, self.calls = cluster, answer, []
 
     def __call__(self, checks, evidence):
         self.calls.append({"checks": checks, "evidence": evidence, "cluster_calls": list(self.cluster.calls)})
-        return self.answer or decide(checks, evidence)
+        return self.answer or release.canary_rule(checks, evidence)
 
 
-def test_a_failed_check_rolls_back_before_the_decision_layer_is_asked(world):
-    # A wrong canary serves part of the traffic: it must not keep serving while an agent thinks.
+def test_a_failed_check_rolls_back_before_anything_is_decided(world):
+    # A wrong canary serves part of the traffic: it must not keep serving while a decision is made.
     s3, cluster = world
     deploy(s3, cluster, image("a"))
-    layer = Recorder(cluster)
-    report = deploy(s3, cluster, image("d"), decide=layer)
-    [asked] = layer.calls
+    recorder = Recorder(cluster)
+    report = deploy(s3, cluster, image("d"), decide=recorder)
+    [asked] = recorder.calls
     assert asked["cluster_calls"][-1] == ("scale", release.CANARY, 0)
     assert [c["check"] for c in asked["checks"]] == ["ready", "health", "smoke"]  # the canary checks only
     rolled = asked["evidence"]["automatic_rollback"]
@@ -203,12 +198,12 @@ def test_a_failed_check_rolls_back_before_the_decision_layer_is_asked(world):
     assert [p["phase"] for p in report["phases"]] == ["resolve", "canary", "checks", "rollback"]
 
 
-def test_the_decision_layer_gets_the_release_evidence_but_never_the_approval(world):
+def test_decide_gets_the_release_evidence_but_never_the_approval(world):
     s3, cluster = world
     deploy(s3, cluster, image("a"))
-    layer = Recorder(cluster)
-    deploy(s3, cluster, image("c"), decide=layer)
-    evidence = layer.calls[0]["evidence"]
+    recorder = Recorder(cluster)
+    deploy(s3, cluster, image("c"), decide=recorder)
+    evidence = recorder.calls[0]["evidence"]
     assert set(evidence) == {"deployment_id", "run_id", "model_sha256", "before", "replicas", "automatic_rollback"}
     assert evidence["run_id"] == RUN_A and evidence["automatic_rollback"] is None
     assert evidence["before"]["stable"]["image"] == image("a")
@@ -216,20 +211,20 @@ def test_the_decision_layer_gets_the_release_evidence_but_never_the_approval(wor
     assert "Owner" not in json.dumps(evidence) and "checked" not in json.dumps(evidence)
 
 
-def test_the_checks_are_a_floor_for_any_decision_layer(world):
+def test_the_checks_are_a_floor_for_any_decide(world):
     s3, cluster = world
     deploy(s3, cluster, image("a"))
-    reckless = Recorder(cluster, {"decision": "promote", "reason": "ship it", "decided_by": "release_agent"})
+    reckless = Recorder(cluster, {"decision": "promote", "reason": "ship it", "decided_by": "test"})
     report = deploy(s3, cluster, image("d"), decide=reckless)
     assert report["outcome"]["status"] == "failed" and "promote after a failed check" in report["outcome"]["reason"]
     assert ("apply", release.STABLE, 3, image("d")) not in cluster.calls
     assert report["after"]["canary"]["replicas"] == 0 and report["after"]["stable"]["image"] == image("a")
 
 
-def test_a_layer_may_roll_back_a_canary_that_passed_every_check(world):
+def test_rollback_may_be_chosen_for_a_canary_that_passed_every_check(world):
     s3, cluster = world
     deploy(s3, cluster, image("a"))
-    cautious = Recorder(cluster, {"decision": "rollback", "reason": "not convinced", "decided_by": "release_agent"})
+    cautious = Recorder(cluster, {"decision": "rollback", "reason": "not convinced", "decided_by": "test"})
     report = deploy(s3, cluster, image("c"), decide=cautious)
     assert cautious.calls[0]["evidence"]["automatic_rollback"] is None  # asked while the canary served
     assert report["outcome"] == {"status": "rolled_back", "reason": "not convinced"}
@@ -237,11 +232,16 @@ def test_a_layer_may_roll_back_a_canary_that_passed_every_check(world):
     assert report["after"]["stable"]["image"] == image("a") and report["after"]["canary"]["replicas"] == 0
 
 
-def test_a_run_is_released_only_by_its_own_pipelines_layer(world):
+AGENTIC_RUN = "agentic-20261030T120000Z-abc123"
+
+
+def test_a_run_of_either_pipeline_is_released_by_the_fixed_rule(world, models):
+    # Phase 6 Block 1 (owner's decision): the release agent is gone; one rule for every run.
     s3, cluster = world
-    report = deploy(s3, cluster, image("a"), pipeline="agentic")
-    assert report["outcome"]["status"] == "refused" and "comes from the classic pipeline" in report["outcome"]["reason"]
-    assert cluster.calls == [] and report["pipeline"] is None and report["target"] is None
+    candidate(s3, AGENTIC_RUN, models[1])
+    report = deploy(s3, cluster, image("a"), run_id=AGENTIC_RUN)
+    assert report["outcome"]["status"] == "promoted", report["outcome"]
+    assert report["pipeline"] == "agentic" and report["decision"]["decided_by"] == "fixed_rules"
 
 
 def test_the_report_names_the_pipeline_of_the_model_released(world):
@@ -380,10 +380,11 @@ def test_smoke_scores_are_the_registry_model_scores(models):
 def test_canary_rule_promotes_only_when_every_check_passed():
     ok = {"check": "smoke", "target": "pod", "passed": True, "summary": "fine"}
     bad = ok | {"passed": False, "summary": "scores differ"}
-    assert rules.after_canary_checks([ok, ok])["decision"] == "promote"
-    rolled = rules.after_canary_checks([ok, bad])
+    promoted = release.canary_rule([ok, ok])
+    assert promoted["decision"] == "promote" and promoted["decided_by"] == "fixed_rules"
+    rolled = release.canary_rule([ok, bad])
     assert rolled["decision"] == "rollback" and "scores differ" in rolled["reason"]
-    assert rules.after_canary_checks([])["decision"] == "rollback"
+    assert release.canary_rule([])["decision"] == "rollback"
 
 
 # --- host side and the real cluster's HTTP client -----------------------------------------------
@@ -420,17 +421,7 @@ def test_host_deploy_stops_at_a_refusal_without_building(monkeypatch, tmp_path):
     assert report["requested"] == {"by": "tester", "via": "manual", "target": RUN_A}
 
 
-def test_each_run_is_released_by_its_own_pipelines_layer():
-    assert host_release.release_layer("classic") == ("pipeline_classic.steps", rules.decision_layer())
-    assert host_release.release_layer("agentic") == ("pipeline_agentic.steps", definitions.decision_layer())
-    with pytest.raises(host_release.PipelineError, match="unknown pipeline"):
-        host_release.release_layer("scripted")
-
-
-AGENTIC_RUN = "agentic-20261030T120000Z-abc123"
-
-
-def test_host_releases_an_agentic_run_with_the_agents_layer(monkeypatch, tmp_path, models):
+def test_host_releases_a_run_of_either_pipeline_through_the_same_release_step(monkeypatch, tmp_path, models):
     s3 = MemoryS3()
     candidate(s3, AGENTIC_RUN, models[1])
     monkeypatch.setattr(steps, "s3_client", lambda: s3)
@@ -452,25 +443,9 @@ def test_host_releases_an_agentic_run_with_the_agents_layer(monkeypatch, tmp_pat
     args = argparse.Namespace(run=AGENTIC_RUN, fault=None, allow_dirty=False, out=tmp_path, no_notify=True)
     host_release.deploy(args, {"by": "tester", "via": "manual"})
     (prepare, prepare_module, _), (deploy_, deploy_module, inputs) = calls
-    assert (prepare, prepare_module) == ("release_prepare", "pipeline_classic.steps")
-    assert (deploy_, deploy_module) == ("release_deploy", "pipeline_agentic.steps")
-    assert inputs["decision_layer"] == definitions.decision_layer()
-
-
-def test_the_release_step_refuses_another_decision_layer_than_the_host_named(monkeypatch):
-    s3 = MemoryS3()
-    monkeypatch.setattr(steps, "s3_client", lambda: s3)
-
-    def no_cluster():
-        raise AssertionError("the cluster must not be reached")
-
-    monkeypatch.setattr(release, "KubectlCluster", no_cluster)
-    out = steps.STAGES["release_deploy"]({
-        "deployment_id": DEPLOYMENT, "requested": REQUESTED | {"target": RUN_A}, "target_run_id": RUN_A,
-        "image": {"ref": image("a"), "git_commit": COMMIT, "fault": None},
-        "decision_layer": definitions.decision_layer()}, rules)["outputs"]
-    assert out["report"]["outcome"]["status"] == "failed"
-    assert "not the one the host named" in out["report"]["outcome"]["reason"]
+    assert (prepare, deploy_) == ("release_prepare", "release_deploy")
+    assert prepare_module == deploy_module == "pipeline_classic.steps"
+    assert inputs["target_run_id"] == AGENTIC_RUN and "decision_layer" not in inputs
 
 
 @pytest.mark.parametrize("fault", [None, "crash"])

@@ -49,7 +49,7 @@ class Tool:
 
     @classmethod
     def bind(cls, definition: dict, run: Callable[[dict], dict]) -> "Tool":
-        """A tool as agents/definitions.py defines it, running `run`."""
+        """A tool from its definition (name, description, properties, required, terminal), running `run`."""
         return cls(definition["name"], definition["description"], definition["properties"],
                    list(definition["required"]), run, definition["terminal"])
 

@@ -4,7 +4,6 @@
 !pytest.ini
 !tools/
 !pipeline_classic/
-!pipeline_agentic/
 !agents/
 !serving/
 !configs/

@@ -1,14 +1,13 @@
-"""Release tools shared by both pipelines: deploy an approved model to Kubernetes as a
-canary, check it, promote it or roll it back, and write a deployment report.
+"""Release tools: deploy an approved model to Kubernetes as a canary, check it, promote it
+or roll it back, and write a deployment report.
 
 Only the release step runs this, in its own image (infra/pipeline/Dockerfile, target
 release: the pipeline image plus a pinned kubectl) and with the only cluster credential,
 a ServiceAccount token whose Role is limited to one namespace (infra/k8s/release-rbac.yaml).
 Every cluster call goes through kubectl (KubectlCluster). Whether a checked canary is
-promoted or rolled back is the caller's decision (`decide`): fixed rules in the classic
-pipeline (pipeline_classic/rules.py), the release agent in the agentic one
-(pipeline_agentic/layer.py). A run's release is decided by the layer of the pipeline that
-produced it (registry metadata); deploy refuses any other.
+promoted or rolled back is decided by `decide`, the fixed canary rule (canary_rule) for
+every run, whatever pipeline produced it (Phase 6 Block 1, owner's decision; until then
+the release agent decided agentic runs).
 
 Cluster layout (namespace credit-serving):
     Service    credit-api         every ready pod labelled app=credit-api, localhost:8080
@@ -29,11 +28,11 @@ Deploy (deploy):
      (it serves the expected model and image) and smoke predictions (its scores on
      SMOKE_ROWS equal the registry model's); then traffic through the Service;
   4. a failed check rolls back at once (automatic rollback: the canary is scaled to 0,
-     stable untouched and checked again), before the decision layer is asked;
+     stable untouched and checked again), before anything is decided;
   5. decide(checks, evidence) -> promote or rollback. After a failed check it can only
-     record why: a promote is refused here, whatever the layer. `evidence` is what the
-     release shows an agent (deployment id, model, what served before, the canary's
-     size, the automatic rollback if any); the fixed rule ignores it;
+     record why: a promote is refused here, whatever decides. `evidence` is what the
+     release knows besides the checks (deployment id, model, what served before, the
+     canary's size, the automatic rollback if any); the fixed rule ignores it;
   6. promote: the stable Deployment rolls to the new version (one pod at a time, none
      down), every stable pod is checked again, the canary is scaled to 0. If the
      promoted version fails its checks, the stable Deployment is rolled back to its
@@ -43,8 +42,9 @@ Deploy (deploy):
      the CI run), for a deploy which model ("target": a run id or "production"), for a
      manual rollback why ("reason"). "pipeline": the pipeline that produced the model
      released (or, for a manual rollback, returned to); None when the release ended
-     before a model was resolved. "decision": the layer's decision, with what an agent
-     adds (its concerns, LLM usage and review, the release summary included). Schema 2;
+     before a model was resolved. "decision": the decision and who made it (reports
+     written by the release agent also hold its concerns, LLM usage, review and release
+     summary). Schema 2;
      the Block F reports are schema 1, which had no "target" and no "ci_run".
 Manual rollback (rollback): the stable Deployment goes back to its previous revision
 (kubectl rollout undo), after re-checking that revision's model approval and file,
@@ -703,14 +703,27 @@ def closed_report(*, deployment_id: str, kind: str, requested: dict, status: str
 
 # --- deploy and roll back -------------------------------------------------------------------------
 
+def canary_rule(checks: list[dict], evidence: dict | None = None) -> dict:
+    """The fixed canary rule: promote only if every check ran and passed; otherwise roll back
+    (a failed check has already rolled the canary back). Release only ever deploys a model a
+    person approved. `evidence` is ignored."""
+    failed = [c for c in checks if not c["passed"]]
+    if not checks or failed:
+        reasons = "; ".join(f"{c['check']} on {c['target']} ({c['summary']})" for c in failed) or "no check ran"
+        return {"decided_by": "fixed_rules", "decision": "rollback", "reason": f"canary failed: {reasons}",
+                "details": {"failed_checks": [c["check"] for c in failed], "checks": len(checks)}}
+    return {"decided_by": "fixed_rules", "decision": "promote", "reason": f"all {len(checks)} canary checks passed",
+            "details": {"failed_checks": [], "checks": len(checks)}}
+
+
 def _validated_decision(decision: dict, checks: list[dict]) -> dict:
-    """The layer's decision, refused unless well formed, and refused as promote after a
-    failed check: the checks are a floor whatever the decision layer."""
+    """The decision, refused unless well formed, and refused as promote after a failed
+    check: the checks are a floor whatever decides."""
     if (decision.get("decision") not in RELEASE_DECISIONS or not str(decision.get("reason", "")).strip()
             or not decision.get("decided_by")):
-        raise ValueError(f"the decision layer returned {decision!r}: promote or rollback, a reason and decided_by")
+        raise ValueError(f"the decision returned was {decision!r}: promote or rollback, a reason and decided_by")
     if decision["decision"] == "promote" and not (checks and all(c["passed"] for c in checks)):
-        raise ValueError(f"the decision layer ({decision['decided_by']}) chose promote after a failed check")
+        raise ValueError(f"the decision ({decision['decided_by']}) chose promote after a failed check")
     return decision
 
 
@@ -734,9 +747,9 @@ def _roll_back_canary(s3, cluster, report: dict, stable: dict | None) -> list[di
 
 
 def _decision_evidence(report: dict, stable_after: list[dict] | None) -> dict:
-    """What the release shows the decision layer besides the checks (the fixed rule ignores
-    it; agents/evidence.py shapes the agent's view). Never the human approval or the image's
-    fault scenario. stable_after: the stable checks after an automatic rollback, or None."""
+    """What the release hands `decide` besides the checks (the fixed rule ignores it). Never
+    the human approval or the image's fault scenario. stable_after: the stable checks after
+    an automatic rollback, or None."""
     target = report["target"]
     return {"deployment_id": report["deployment_id"], "run_id": target["run_id"],
             "model_sha256": target["model"]["sha256"], "before": report["before"],
@@ -745,12 +758,12 @@ def _decision_evidence(report: dict, stable_after: list[dict] | None) -> dict:
                                                                      "stable_checks": stable_after}}
 
 
-def deploy(s3, cluster, *, deployment_id: str, run_id: str | None, image: dict, requested: dict, decide,
-           host_phases: list[dict] = (), pipeline: str = "classic", ready_timeout_s: float = READY_TIMEOUT_S,
+def deploy(s3, cluster, *, deployment_id: str, run_id: str | None, image: dict, requested: dict,
+           decide=canary_rule, host_phases: list[dict] = (), ready_timeout_s: float = READY_TIMEOUT_S,
            sleep=time.sleep) -> dict:
     """Canary release of an approved model (see the module docstring). Returns the finished,
     validated report; the caller writes it. `image` = {"ref": repo@digest, "git_commit", "fault"};
-    `pipeline`: the pipeline whose decision layer `decide` is (it must have produced the run)."""
+    `decide`: canary_rule (tests pass others to exercise the floor)."""
     report = new_report(deployment_id=deployment_id, kind="deploy", requested=requested)
     report["phases"] += list(host_phases)
     try:
@@ -758,10 +771,7 @@ def deploy(s3, cluster, *, deployment_id: str, run_id: str | None, image: dict, 
             ref = check_image(image["ref"])
             report["image"] = {"ref": ref, "git_commit": image["git_commit"], "fault": image.get("fault")}
             target, model_bytes = resolve_target(s3, run_id)
-            if target["pipeline"] != pipeline:
-                raise ReleaseRefused(f"run {target['run_id']} comes from the {target['pipeline']} pipeline: its release "
-                                     f"is decided by that pipeline's decision layer, not the {pipeline} one")
-            report["target"], report["pipeline"] = target, pipeline
+            report["target"], report["pipeline"] = target, target["pipeline"]
             expected = expected_scores(model_bytes)
             report["before"] = cluster_state(cluster)
             detail |= {"run_id": target["run_id"], "approved_by": target["approval"]["approver"]}
@@ -790,14 +800,14 @@ def deploy(s3, cluster, *, deployment_id: str, run_id: str | None, image: dict, 
                 checks.append(check_traffic(cluster, expected))
             detail["passed"] = passed = all(c["passed"] for c in checks)
         canary_checks = list(checks)
-        # Automatic rollback: a failed check removes the canary before the decision layer is
-        # asked, so a wrong canary never serves while an agent thinks.
+        # Automatic rollback: a failed check removes the canary before anything else is
+        # decided, so a wrong canary never keeps serving.
         after = None if passed else _roll_back_canary(s3, cluster, report, stable)
         report["decision"] = _validated_decision(decide(canary_checks, _decision_evidence(report, after)),
                                                  canary_checks)
 
         if report["decision"]["decision"] == "rollback":
-            if after is None:  # chosen by the layer on passing checks
+            if after is None:  # rollback chosen on passing checks
                 after = _roll_back_canary(s3, cluster, report, stable)
             report["after"] = cluster_state(cluster)
             broken = [c for c in after if not c["passed"]]

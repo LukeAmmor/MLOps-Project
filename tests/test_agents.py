@@ -1,13 +1,12 @@
 """Unit tests (no network) for the agent framework: the LangGraph loop and its fail-closed
-guards (agents/graph.py), the Ollama client (agents/llm.py, with a fake HTTP opener) and
-the agent definitions (agents/definitions.py)."""
+guards (agents/graph.py) and the Ollama client (agents/llm.py, with a fake HTTP opener).
+The v1 agents' definition and freeze tests are kept at tag agents-frozen-v1."""
 import io
 import json
 import urllib.error
 
 import pytest
 
-from agents import definitions
 from agents.graph import Limits, Tool, ToolError, run_agent
 from agents.llm import LLMError, OllamaChat
 from tests.fake_llm import FakeLLM, call, calls, text
@@ -220,57 +219,3 @@ def test_from_env_needs_the_url_and_the_defined_model():
     chat = OllamaChat.from_env(num_ctx=4096, environ={"OLLAMA_URL": "http://x:11434/", "OLLAMA_MODEL": "qwen3.5:9b"})
     assert chat.url == "http://x:11434" and chat.options["num_ctx"] == 4096
 
-
-# --- definitions ------------------------------------------------------------------------------
-
-def test_definitions_are_complete_and_hashed():
-    for name, spec in definitions.AGENTS.items():
-        assert definitions.system_prompt(name).strip()
-        assert sum(t["terminal"] for t in spec["tools"]) == 1, f"{name}: exactly one decision tool"
-        for tool in spec["tools"]:
-            assert set(tool["required"]) <= set(tool["properties"])
-            assert all(p["type"] == "string" for p in tool["properties"].values())
-        hashes = definitions.hashes(name)
-        assert len(hashes["prompt_sha256"]) == 64 and len(hashes["definition_sha256"]) == 64
-        assert hashes["prompt"] == f"agents/prompts/{spec['prompt']}"
-        assert f".v{spec['version']}." in spec["prompt"], "the prompt file carries the version"
-
-
-def test_the_definition_hash_changes_with_anything_the_agent_is_given(monkeypatch):
-    before = definitions.hashes("data")["definition_sha256"]
-    monkeypatch.setitem(definitions.AGENTS["data"], "task", "Another task: {upload_id}.")
-    assert definitions.hashes("data")["definition_sha256"] != before
-    monkeypatch.undo()
-    monkeypatch.setitem(definitions.LLM["options"], "temperature", 0.7)
-    assert definitions.hashes("data")["definition_sha256"] != before
-
-
-# Frozen for Phase 5 (owner's instruction, 2026-11-04; git tag agents-frozen-v1): the agents that ran in
-# Blocks I to K. A later version gets a new prompt file and version number, its own entry here and a logged
-# reason in experiments/agentic.md; these entries are never edited.
-FROZEN = {
-    ("data", 1): ("1edd2352be1901289356f6fcd5d27a00276d9e8b3de10c12482fb10a4bcc0b65",
-                  "771aed59d574d428bf35b4d3098fda4b06c69594860e47cfc2dc98163b7ae908"),
-    ("training", 1): ("c82b0106f9dcd3eb5fbee904f66994c1aeec61e4ee3795a5d6392643a422018d",
-                      "8d02763d9ec3d5d6714e958bf9f28365ef367090861a34cfb9b034057166b053"),
-    ("qa", 1): ("51744fd8fde83b84c7c615626dcea0997214cf7aeccd098303c20d8cf5ed9752",
-                "bad99cc61a99a4e30764b9a14bd6a46332157f6ca8c959ccb9398853fe663a71"),
-    ("release", 1): ("ff170d8f1606de182914bd12a2325e2e1d58b70a59dabdc21c39c14a8b9439a6",
-                     "4a9a770dea123b44e7757df5c85d56edf9827314ca02c85e0b2b0c261cf9ecf0"),
-}
-
-
-@pytest.mark.parametrize("name", sorted(definitions.AGENTS))
-def test_agent_definitions_are_frozen(name):
-    hashes = definitions.hashes(name)
-    key = (name, hashes["version"])
-    assert key in FROZEN, f"{name} v{hashes['version']} is not recorded as frozen"
-    assert (hashes["prompt_sha256"], hashes["definition_sha256"]) == FROZEN[key], \
-        f"{name} v{hashes['version']} changed after the freeze: give it a new version instead"
-
-
-def test_decision_layer_record():
-    layer = definitions.decision_layer()
-    assert layer["kind"] == "llm_agents" and layer["module"] == "pipeline_agentic/layer.py"
-    assert layer["llm"]["model"] == "qwen3.5:9b" and layer["llm"]["think"] is False
-    assert layer["agents"]["data"] == definitions.hashes("data")

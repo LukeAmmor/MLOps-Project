@@ -28,9 +28,8 @@ same functions as rules.py; what it returns besides the decision fields ("concer
 
 The release stages run outside a pipeline run, after a human approval, driven by
 pipeline_classic/release.py; their record is the deployment report (tools/release.py).
-Only release_deploy has a decision point (after the canary checks): the host runs it with
-the decision layer of the pipeline that produced the run, and names that layer in the
-inputs; the stage refuses to deploy with any other.
+Only release_deploy has a decision point (after the canary checks), decided by the fixed
+canary rule (tools/release.py canary_rule) for every run.
 
 Result: {"outputs", "decision" (or None), "gate" (gate result or None),
 "artifacts" (reports written), "step_runtime_s", "cpu_s"}, plus "concerns" and "llm"
@@ -285,10 +284,6 @@ def _requested(inp: dict) -> dict:
     return dict(inp["requested"])
 
 
-def _release_decider(layer):
-    return lambda checks, evidence: {"decided_by": layer.DECIDED_BY} | layer.after_canary_checks(checks, evidence)
-
-
 def _stored_report(s3, report: dict) -> dict:
     from tools.release import write_report
 
@@ -315,15 +310,9 @@ def stage_release_deploy(inp: dict, layer) -> dict:
     from tools import release
 
     s3 = s3_client()
-    if inp["decision_layer"] != layer.decision_layer():  # host and image built from other code
-        return _stored_report(s3, release.closed_report(
-            deployment_id=inp["deployment_id"], kind="deploy", requested=_requested(inp), status="failed",
-            reason=f"the release step's decision layer is not the one the host named: {layer.decision_layer()} "
-                   f"!= {inp['decision_layer']}", phases=inp.get("host_phases", [])))
     report = release.deploy(s3, release.KubectlCluster(), deployment_id=inp["deployment_id"],
                             run_id=inp["target_run_id"], image=inp["image"], requested=_requested(inp),
-                            decide=_release_decider(layer), host_phases=inp.get("host_phases", []),
-                            pipeline=layer.PIPELINE)
+                            decide=release.canary_rule, host_phases=inp.get("host_phases", []))
     return _stored_report(s3, report)
 
 
