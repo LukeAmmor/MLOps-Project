@@ -8,8 +8,12 @@ and answers with one tool call:
     one-sentence reason;
   - explaining steps (train, gate, registry, release): submit_explanation, a short explanation
     of the facts; the options stay confirm or stop, unranked.
-One call, no retry. Every proposed option is validated against the catalog and the data
-(the validate function the flow passes): an invalid one is dropped and recorded with why.
+Every proposed option is validated against the catalog and the data (the validate function
+the flow passes): an invalid one is dropped and recorded with why. When every option of a
+recommendation is dropped, the agent gets one retry (Block L review): the refusal reasons go
+back to it as the tool's answer, and it may submit again once; the first attempt, the reasons
+sent and the second call are recorded (recommendation.retry, agent.first_attempt). No other
+retry: a timeout, an LLM error or an unreadable answer goes straight to the fail-safe path.
 Every number in the agent's text is checked against what it was given (agents/numbers.py);
 unsupported numbers are flagged to the person. If the LLM is unavailable, times out, answers
 badly, or no option survives, the step falls back to the fail-safe path (the full catalog,
@@ -43,6 +47,7 @@ MAX_OPTIONS = 3
 CHAT_HISTORY_TURNS = 6         # earlier chat turns sent back to the model
 CHAT_NUM_PREDICT = 2048        # a chat answer may carry 3 full plans (Block L review); recommendations keep 1024
 FAIL_SAFE_NOTE = "The step's full catalog is shown unranked; the person decides."
+RETRY_ATTEMPT_FIELDS = ("latency_s", "load_s", "prompt_tokens", "output_tokens", "raw_response", "error")
 
 # validate(option, params) -> (normalized params, []) or (None, [reasons])
 Validator = Callable[[str, dict], tuple]
@@ -291,6 +296,24 @@ def mode_of(step: str) -> str:
     raise ValueError(f"no agent for step {step!r}")
 
 
+def retry_message(dropped: list[dict]) -> str:
+    """The tool's answer when every option was refused: each option and why, then the request
+    to submit again (sent once; agents/prompts are unchanged)."""
+    lines = ["None of your options can be shown: the catalog check refused every one of them."]
+    for i, d in enumerate(dropped, 1):
+        lines.append(f"- option {i} ({d.get('option')}): " + "; ".join(d["errors"]))
+    lines.append("Call submit_recommendation again with corrected options that fix these problems "
+                 "(same rules as before).")
+    return "\n".join(lines)
+
+
+def _assistant(message) -> dict:
+    """The model's message as it goes back into the conversation (agents/loop.py does the same)."""
+    message = message if isinstance(message, dict) else {}
+    return {"role": "assistant", "content": "",
+            **{k: message[k] for k in ("content", "tool_calls") if message.get(k)}}
+
+
 def recommend(step: str, context: dict, llm_factory, validate: Validator) -> dict:
     """{"recommendation", "agent"} for a step's RECOMMEND stage (module docstring)."""
     mode = mode_of(step)
@@ -298,10 +321,10 @@ def recommend(step: str, context: dict, llm_factory, validate: Validator) -> dic
     message = user_message(step, context)
     names = [o["name"] for o in context["options"]]
     given = [message]
-    arguments, agent, error = _call(llm_factory, mode, [
-        {"role": "system", "content": system["text"]}, {"role": "user", "content": message}], names, system)
+    messages = [{"role": "system", "content": system["text"]}, {"role": "user", "content": message}]
+    arguments, agent, error = _call(llm_factory, mode, messages, names, system)
     recommendation = {"source": "agent", "mode": mode, "analysis": None, "ranked": [], "dropped": [],
-                      "number_flags": [], "fallback_reason": None, "note": None}
+                      "number_flags": [], "fallback_reason": None, "note": None, "retry": None}
     try:
         if error:
             raise BadOutput(error)
@@ -310,10 +333,27 @@ def recommend(step: str, context: dict, llm_factory, validate: Validator) -> dic
         else:
             recommendation["analysis"] = _text(arguments, "analysis")
             ranked, dropped = check_options(arguments.get("options"), validate)
+            if not ranked and dropped:   # every option refused: one retry with the reasons
+                feedback = retry_message(dropped)
+                recommendation["retry"] = {"reason": f"the {len(dropped)} proposed options were all dropped",
+                                           "analysis": recommendation["analysis"], "dropped": dropped,
+                                           "message": feedback}
+                first = agent
+                messages = messages + [_assistant(first["raw_response"]),
+                                       {"role": "tool", "tool_name": tool_schema(mode, names)["function"]["name"],
+                                        "content": feedback}]
+                given.append(feedback)
+                arguments, agent, error = _call(llm_factory, mode, messages, names, system)
+                agent["first_attempt"] = {k: first[k] for k in RETRY_ATTEMPT_FIELDS}
+                if error:
+                    raise BadOutput(f"the retry failed: {error}")
+                recommendation["analysis"] = _text(arguments, "analysis")
+                ranked, dropped = check_options(arguments.get("options"), validate)
             recommendation.update(ranked=ranked, dropped=dropped)
             if not ranked:
-                raise BadOutput(f"no valid option: the {len(dropped)} proposed were all dropped" if dropped
-                                else "no option proposed")
+                after = " after one retry" if recommendation["retry"] else ""
+                raise BadOutput(f"no valid option{after}: the {len(dropped)} proposed were all dropped" if dropped
+                                else f"no option proposed{after}")
         recommendation["number_flags"] = _flags(given, recommendation["analysis"], recommendation["ranked"],
                                                 "explanation" if mode == "explain" else "analysis")
         recommendation["note"] = ("The agent explains; the options are unranked." if mode == "explain" else

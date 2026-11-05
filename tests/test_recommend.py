@@ -41,6 +41,23 @@ class FakeLLM:
                 "prompt_tokens": 900, "output_tokens": 120, "done_reason": "stop", "load_s": 0.01}
 
 
+class Answers(FakeLLM):
+    """Answers each call with the next scripted arguments (or raises the next error)."""
+
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = list(answers)
+
+    def __call__(self, messages, tools, timeout):
+        self.sent.append({"messages": messages, "tools": tools, "timeout": timeout})
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return {"message": {"role": "assistant", "content": "",
+                            "tool_calls": [{"function": {"name": "submit_recommendation", "arguments": answer}}]},
+                "prompt_tokens": 900 * len(self.sent), "output_tokens": 120, "done_reason": "stop", "load_s": 0.0}
+
+
 def validate(option, params):
     """The flow's validator, reduced: split's test_size in range."""
     if option not in ("split", "stop_run"):
@@ -105,15 +122,54 @@ def test_more_than_three_valid_options_keep_the_first_three():
     assert rec["dropped"][0]["errors"] == ["more than 3 options"]
 
 
-def test_all_invalid_options_fall_back_to_the_fail_safe_path():
-    proposed = [{"option": "split", "params": {"test_size": 0.9}, "reason": "a"},
-                {"option": "deploy", "params": {}, "reason": "b"}]
-    result = run(FakeLLM(GOOD | {"options": proposed}))
+BAD = GOOD | {"options": [{"option": "split", "params": {"test_size": 0.9}, "reason": "a"},
+                          {"option": "deploy", "params": {}, "reason": "b"}]}
+
+
+def test_all_invalid_options_twice_fall_back_to_the_fail_safe_path():
+    llm = FakeLLM(BAD)                                                       # the same answer to the retry
+    result = run(llm)
     rec = result["recommendation"]
     assert rec["source"] == "fail_safe" and rec["ranked"] == [] and rec["analysis"] is None
-    assert rec["fallback_reason"] == "no valid option: the 2 proposed were all dropped" and len(rec["dropped"]) == 2
+    assert rec["fallback_reason"] == "no valid option after one retry: the 2 proposed were all dropped"
+    assert len(rec["dropped"]) == 2 and len(llm.sent) == 2                  # one retry, no more
     assert "The step's full catalog is shown unranked" in rec["note"]
     assert result["agent"]["raw_response"] is not None                     # what the model said is kept
+    assert rec["retry"]["analysis"] == GOOD["analysis"] and len(rec["retry"]["dropped"]) == 2
+
+
+def test_one_retry_sends_the_refusal_reasons_back():
+    llm = Answers(BAD, GOOD)
+    result = run(llm)
+    rec, agent = result["recommendation"], result["agent"]
+    assert rec["source"] == "agent" and [o["params"]["test_size"] for o in rec["ranked"]] == [0.2, 0.25]
+    assert rec["dropped"] == [] and rec["fallback_reason"] is None
+    retry = rec["retry"]
+    assert retry["reason"] == "the 2 proposed options were all dropped"
+    assert [d["option"] for d in retry["dropped"]] == ["split", "deploy"]
+    assert "- option 1 (split): test_size: between 0.1 and 0.5" in retry["message"]
+    assert "- option 2 (deploy): 'deploy' is not an option of this step" in retry["message"]
+    second = llm.sent[1]["messages"]
+    assert [m["role"] for m in second] == ["system", "user", "assistant", "tool"]
+    assert second[2]["tool_calls"][0]["function"]["arguments"] == BAD and second[3]["content"] == retry["message"]
+    assert second[3]["tool_name"] == "submit_recommendation"
+    assert agent["prompt_tokens"] == 1800 and agent["first_attempt"]["prompt_tokens"] == 900  # both calls recorded
+    assert agent["first_attempt"]["raw_response"]["tool_calls"][0]["function"]["arguments"] == BAD
+
+
+def test_a_failed_retry_falls_back_with_the_reason():
+    result = run(Answers(BAD, LLMError("Ollama /api/chat: TimeoutError: timed out")))
+    rec = result["recommendation"]
+    assert rec["source"] == "fail_safe" and rec["fallback_reason"].startswith("the retry failed: LLM failed")
+    assert rec["retry"]["dropped"] and result["agent"]["first_attempt"]["error"] is None
+
+
+def test_no_retry_when_an_option_survives_or_the_answer_is_unreadable():
+    partly = Answers(GOOD | {"options": BAD["options"] + GOOD["options"][:1]})
+    assert run(partly)["recommendation"]["retry"] is None and len(partly.sent) == 1
+    unreadable = FakeLLM({"analysis": "x", "options": []})
+    rec = run(unreadable)["recommendation"]
+    assert rec["retry"] is None and rec["fallback_reason"] == "no option proposed" and len(unreadable.sent) == 1
 
 
 @pytest.mark.parametrize("llm, reason", [

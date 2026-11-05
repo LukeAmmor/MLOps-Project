@@ -18,12 +18,12 @@ RUN = "agentic-20261106T090000Z-a1a1a1"
 def record(**changes) -> dict:
     facts = {"rows": 10}
     base = {
-        "schema_version": 4, "run_id": RUN, "is_test": True, "seq": 1, "step": "ingest", "identity": "data",
+        "schema_version": 5, "run_id": RUN, "is_test": True, "seq": 1, "step": "ingest", "identity": "data",
         "profile": {"ref": None, "sha256": audit.facts_sha256(facts), "facts": facts},
         "options": [{"option": "choose_target", "kind": "action", "description": "d"},
                     {"option": "stop_run", "kind": "action", "description": "d"}],
         "recommendation": {"source": "fail_safe", "mode": "rank", "analysis": None, "ranked": [], "dropped": [],
-                           "number_flags": [], "fallback_reason": "LLM failed: timed out", "note": "n"},
+                           "number_flags": [], "fallback_reason": "LLM failed: timed out", "note": "n", "retry": None},
         "agent": None,
         "decision": {"decision_id": "i1", "option": "choose_target", "params": {"target": "y"}, "by": "Amine Ammor",
                      "at": "2026-11-06T09:00:00Z", "note": None},
@@ -51,6 +51,19 @@ def agent_record(**changes) -> dict:
                      "agent": {"model": "qwen3.5:9b"}, "followed_agent": "yes", "chosen_rank": 1,
                      "ranking_source": "recommendation",
                      "first_ranking": {"followed_agent": "yes", "chosen_rank": 1}} | changes)
+
+
+RETRY = {"reason": "the 1 proposed options were all dropped", "analysis": "a",
+         "dropped": [{"option": "choose_target", "params": {"target": "q"}, "reason": "r", "errors": ["no column q"]}],
+         "message": "None of your options can be shown"}
+
+
+def test_a_retry_is_recorded_with_the_first_answer():
+    assert audit.validate(agent_record(**{"recommendation.retry": RETRY}))
+    assert audit.validate(record(**{"recommendation.retry": RETRY}))      # the retry did not help: fail-safe
+    for bad in ({}, RETRY | {"dropped": []}, {k: v for k, v in RETRY.items() if k != "message"}):
+        with pytest.raises(audit.AuditError, match="retry"):
+            audit.validate(agent_record(**{"recommendation.retry": bad}))
 
 
 def test_a_good_record_validates():
@@ -196,7 +209,7 @@ PAYLOAD = {"step": "split", "summary": "300 rows after cleaning.",
                               "dropped": [{"option": "split", "params": {"test_size": 0.9}, "reason": "r",
                                            "errors": ["test_size: at most 0.5"]}],
                               "number_flags": [{"number": "0.9", "where": "reason 1 (split)", "message": "not found in the facts, please verify"}],
-                              "fallback_reason": None, "note": "The agent's options, best first."},
+                              "fallback_reason": None, "note": "The agent's options, best first.", "retry": None},
            "agent": {"model": "qwen3.5:9b", "latency_s": 4.2, "error": None},
            "options": [{"option": "split", "description": "Split the rows."},
                        {"option": "stop_run", "description": "Stop."}],

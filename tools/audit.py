@@ -20,7 +20,8 @@ which load applies.
 The format check is standard library only, so the host can import it as well.
 
 Fields (validate() enforces them):
-  schema_version    SCHEMA_VERSION (1: Block K; 2: is_test added; 3: Block L agents; 4: first_ranking)
+  schema_version    SCHEMA_VERSION (1: Block K; 2: is_test added; 3: Block L agents; 4: first_ranking;
+                    5: recommendation.retry)
   run_id, seq       the run, and 1, 2, ... in the order of the run's decisions
   is_test           true for a test run (from the run's trigger)
   step, identity    the step (ingest ... release) and the identity that ran it
@@ -32,10 +33,13 @@ Fields (validate() enforces them):
                     first (empty when explaining or on the fail-safe path), "dropped": the agent's
                     invalid options with their errors, "number_flags": [{"number", "where"}] numbers
                     of the agent's text found in nothing it was given, "fallback_reason": why the
-                    fail-safe path was taken, "note"}
+                    fail-safe path was taken, "note", "retry": None, or when every option of the
+                    first answer was refused, the one retry: {"reason", "analysis" and "dropped" of
+                    the first answer, "message": the refusal reasons sent back to the agent}}
   agent             the LLM call (agents/recommend.py): model, model_digest, ollama_version,
                     settings, prompt {sha256, files, versions}, latency_s, load_s, tokens,
-                    raw_response, error; None when no call was made
+                    raw_response, error; after a retry, the second call, with "first_attempt"
+                    (latency, tokens, raw response, error of the first); None when no call was made
   decision          {"decision_id", "option", "params", "by", "at", "note"}
   followed_agent    against the agent's latest ranking (ranking_source): "yes" (its top option, same
                     parameters), "edited" (the top option's tool, parameters matching no ranked
@@ -58,7 +62,7 @@ import json
 import re
 import sys
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 BUCKET = "reports"
 EXPERIMENT = "pipeline-audit"
 STEPS = ("ingest", "cleaning", "split", "model", "train", "gate", "registry", "release")
@@ -71,7 +75,9 @@ TEST_MARKER = "test_run.json"
 FIELDS = {"schema_version", "run_id", "is_test", "seq", "step", "identity", "profile", "options", "recommendation",
           "agent", "decision", "followed_agent", "chosen_rank", "ranking_source", "first_ranking", "chat",
           "rejected", "result", "times"}
-RECOMMENDATION = {"source", "mode", "analysis", "ranked", "dropped", "number_flags", "fallback_reason", "note"}
+RECOMMENDATION = {"source", "mode", "analysis", "ranked", "dropped", "number_flags", "fallback_reason", "note",
+                  "retry"}
+RETRY = {"reason", "analysis", "dropped", "message"}
 MODES = ("rank", "explain")
 
 
@@ -122,6 +128,11 @@ def validate(record: dict) -> dict:
         isinstance(o, dict) and set(o) == {"option", "params", "reason"} for o in rec["ranked"]), "ranked entries")
     _require({o["option"] for o in rec["ranked"]} <= set(names), "a ranked option was not shown")
     _require(isinstance(rec["dropped"], list) and isinstance(rec["number_flags"], list), "dropped, number_flags")
+    retry = rec["retry"]
+    _require(retry is None or (isinstance(retry, dict) and set(retry) == RETRY and rec["mode"] == "rank"
+                               and isinstance(retry["dropped"], list) and retry["dropped"]
+                               and isinstance(retry["message"], str)),
+             "retry: None, or the first answer's dropped options and the message sent back (rank mode)")
     if rec["source"] == "fail_safe":
         _require(rec["ranked"] == [] and isinstance(rec["fallback_reason"], str),
                  "fail_safe: nothing ranked, a fallback reason")
