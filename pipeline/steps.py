@@ -28,11 +28,12 @@ import numpy as np
 import pandas as pd
 
 from pipeline import catalog
-from pipeline.catalog.metrics import evaluate, group_metrics, higher_is_better
+from pipeline.catalog.metrics import evaluate, group_metrics
 from pipeline.catalog.models import BASELINE, build_pipeline, features_of, prepare_target
 from pipeline.catalog.row_ops import apply as apply_row_operation
 from pipeline.catalog.row_ops import split as split_rows
 from pipeline.catalog.transforms import plan_columns
+from pipeline.gate import PRIMARY, evaluate as evaluate_gate, gate_facts, load_gate
 from pipeline.profiling import MAX_CATEGORIES, ProfileError, build_profile, summarize
 from tools.storage import AlreadyExistsError, get_json, get_verified, put_new, sha256_bytes
 
@@ -43,7 +44,6 @@ MODEL_ARTIFACT = "model/model.skops"
 SCHEMA_ARTIFACT = "model/schema.json"
 # Block K's gate: the main rule of the plan with no margin (the declarative gate with its
 # margin and the other rules, configs/, comes in Block L).
-PRIMARY = {"binary": "roc_auc", "multiclass": "roc_auc_macro", "regression": "rmse"}
 FACT_ISSUES = 12        # issues kept in a step's facts (the stored profile has them all)
 FACT_COLUMNS = 60       # columns listed in a step's facts
 
@@ -448,37 +448,33 @@ def _log_training(client, state, model_bytes, model_sha, schema, evaluation) -> 
 
 # --- 6. quality gate ---------------------------------------------------------------------------
 
-def gate_result(state) -> dict:
-    """Block K's gate (a hard floor): the model must score better than the Dummy baseline on
-    the task's main metric. Block L replaces it with the declarative gate (configs/)."""
-    task, training = state["task_type"], state["training"]
-    metric = PRIMARY[task]
-    model, baseline = training["metrics"].get(metric), training["baseline"].get(metric)
-    computed = model is not None and baseline is not None
-    better = computed and (model > baseline if higher_is_better(metric) else model < baseline)
-    rules = [
-        {"rule": "metric_computed", "passed": computed,
-         "detail": f"{metric} on the test rows: model {model}, baseline {baseline}"},
-        {"rule": "beats_baseline", "passed": bool(better),
-         "detail": f"{metric} {'higher' if higher_is_better(metric) else 'lower'} than the "
-                   f"{BASELINE[task]} baseline: {model} vs {baseline}"},
-    ]
-    return {"metric": metric, "model": model, "baseline": baseline, "rules": rules,
-            "passed": all(r["passed"] for r in rules)}
+def gate_result(state, ctx, gate: dict | None = None) -> dict:
+    """The declarative gate (pipeline/gate.py, configs/quality_gate.yaml) on this run: facts
+    measured from the cleaned, training and test tables and the training results."""
+    s3 = ctx.s3()
+    clean, train, test = (load_frame(s3, state[name]) for name in ("clean", "train", "test"))
+    facts = gate_facts(state, clean, train, test)
+    return evaluate_gate(gate or load_gate(), facts) | {"facts": facts}
+
+
+def _rule_line(rule: dict) -> str:
+    status = "off" if not rule["enabled"] else ("not applicable" if rule["passed"] is None else
+                                                 "passed" if rule["passed"] else "FAILED")
+    return f"- {rule['rule']}: {status} ({rule['detail']})"
 
 
 class Gate(Step):
     name, identity = "gate", "qa"
 
     def facts(self, state, ctx):
-        result = gate_result(state)
+        result = gate_result(state, ctx)
         data = json.dumps({"run_id": state["run_id"], "gate": result}, indent=2, sort_keys=True).encode()
         # qa may write reports/ but not read it back: a repeat attempt references what it would write
         ref = store_once(ctx.s3(), REPORTS_BUCKET, f"qa/{state['run_id']}/gate.json", data,
                          {"run-id": state["run_id"]}, "application/json", readable=False)
-        summary = _lines(f"Gate {'PASSED' if result['passed'] else 'FAILED'}.",
-                         *[f"- {r['rule']}: {'passed' if r['passed'] else 'FAILED'} ({r['detail']})"
-                           for r in result["rules"]],
+        summary = _lines(f"Gate {'PASSED' if result['passed'] else 'FAILED'} "
+                         f"({result['gate']['path']}, sha256 {result['gate']['sha256'][:12]}).",
+                         *[_rule_line(r) for r in result["rules"]],
                          "" if result["passed"] else "The gate is a hard floor: registration is not offered.")
         return result | {"report": ref}, summary, ref
 

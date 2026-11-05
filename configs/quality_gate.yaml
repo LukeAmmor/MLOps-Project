@@ -1,0 +1,44 @@
+# Quality gate of the pipeline, for any dataset (pipeline/gate.py, the gate step). A hard floor:
+# when an enabled rule fails, registration is not offered; the agent explains the result and the
+# person decides among what is left (stop the run). Every rule can be switched off with
+# enabled: false; the numbers below are the whole configuration. The SHA-256 of this file is
+# recorded with every gate result. (The Phase 5 study gate is configs/phase5/quality_gate.yaml.)
+version: 1
+rules:
+  # The model must beat the Dummy baseline (most frequent class or mean, trained with the same
+  # cleaning plan) on the task's main metric, by at least this margin:
+  #   binary, multiclass: ROC AUC (macro for multiclass), model >= baseline + margin (absolute)
+  #   regression: RMSE, model <= baseline x (1 - margin) (relative: 0.10 = at least 10% lower)
+  beats_baseline:
+    enabled: true
+    margin:
+      binary: 0.05
+      multiclass: 0.05
+      regression: 0.10
+
+  # Rows left after the row operations (drop duplicates, drop rows without a target).
+  min_rows:
+    enabled: true
+    value: 200
+
+  # Share of missing cells in the columns the model reads, after the row operations and before
+  # the fitted imputation (imputed values are guesses, so they are counted as missing here).
+  max_missing_rate:
+    enabled: true
+    value: 0.30
+
+  # The target is there: the column exists, no row lacks it after the row operations, and for
+  # classification every class appears in the training rows and in the test rows.
+  target_present:
+    enabled: true
+
+  # Fairness: the gap between the best and the worst group of the sensitive attribute (groups
+  # with too few test rows are not scored) on this metric, at most max_gap (absolute).
+  # Applies only when the person chose a sensitive attribute at ingest; off by default.
+  group_gap:
+    enabled: false
+    metric:
+      binary: balanced_accuracy
+      multiclass: balanced_accuracy
+      regression: r2
+    max_gap: 0.10

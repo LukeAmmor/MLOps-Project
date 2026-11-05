@@ -460,16 +460,31 @@ def test_a_failed_container_stops_the_run_until_retry(setup, monkeypatch):
 
 
 def test_the_gate_offers_registration_only_when_it_passed():
-    state = {"task_type": "binary", "training": {"metrics": {"roc_auc": 0.5}, "baseline": {"roc_auc": 0.5}}}
-    result = steps.gate_result(state)
-    assert result["passed"] is False and [r["passed"] for r in result["rules"]] == [True, False]
-    assert flow.options_for("gate", {"current": {"facts": result}}) == ["stop_run"]
-    state["training"]["metrics"]["roc_auc"] = 0.51
-    assert steps.gate_result(state)["passed"] is True
-    regression = {"task_type": "regression", "training": {"metrics": {"rmse": 2.0}, "baseline": {"rmse": 3.0}}}
-    assert steps.gate_result(regression)["passed"] is True     # rmse: lower is better
-    assert flow.options_for("gate", {"current": {"facts": steps.gate_result(regression)}}) == [
-        "approve_registration", "stop_run"]
+    assert flow.options_for("gate", {"current": {"facts": {"passed": False}}}) == ["stop_run"]
+    assert flow.options_for("gate", {"current": {"facts": {"passed": True}}}) == ["approve_registration", "stop_run"]
+
+
+def test_a_failed_gate_rule_ends_the_run_at_the_gate(setup, monkeypatch):
+    """The gate is a hard floor: with min_rows above the data, registration is not offered."""
+    from pipeline import gate
+
+    runner, runs, tmp_path = setup
+    strict = tmp_path / "gate.yaml"
+    config = gate.load_gate()["config"]
+    config["rules"]["min_rows"]["value"] = 10_000
+    strict.write_text(__import__("yaml").safe_dump(config))
+    monkeypatch.setattr(steps, "load_gate", lambda: gate.load_gate(strict))
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, SCRIPT[:5])
+    view = run.read("view.json")
+    assert view["step"] == "gate" and [o["option"] for o in view["pending"]["payload"]["options"]] == ["stop_run"]
+    facts = view["pending"]["payload"]["facts"]
+    assert facts["passed"] is False
+    assert [r["passed"] for r in facts["rules"]] == [True, False, True, True, None]   # min_rows failed
+    refused = decide_as(run, runner, "approve_registration", {})
+    assert "unsupported request: 'approve_registration'" in refused["errors"][0]
 
 
 def test_a_regression_dataset_goes_through_the_same_graph(setup):
