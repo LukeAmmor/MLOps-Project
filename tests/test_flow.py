@@ -182,6 +182,12 @@ def test_a_full_run_driven_by_scripted_decisions(setup):
     # the fail-safe shows the step's whole catalog: every model of the task, unranked
     assert [o["option"] for o in records[3]["options"]] == ["logistic_regression", "random_forest",
                                                             "hist_gradient_boosting", "stop_run"]
+    # the cleaning facts list the columns with missing values by kind, with the strategies allowed
+    cleaning = records[1]["profile"]["facts"]
+    assert {k: [c["name"] for c in v] for k, v in cleaning["missing_by_kind"].items()} == {
+        "numeric": ["age"], "categorical": ["city"]}
+    assert cleaning["impute_strategies_by_kind"] == {"numeric": ["mean", "median", "most_frequent", "constant"],
+                                                     "categorical": ["most_frequent", "constant"]}
     # the split facts list the exact rows of each test share; the chosen share's match what ran
     shares = {s["test_size"]: s for s in records[2]["profile"]["facts"]["rows_by_test_size"]}
     assert sorted(shares) == [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5]

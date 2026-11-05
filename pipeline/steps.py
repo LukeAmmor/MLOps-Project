@@ -218,6 +218,36 @@ def full_plan(state: dict, transforms: list) -> list[dict]:
     return ([{"tool": "drop_columns", "params": {"columns": list(dropped)}}] if dropped else []) + plan
 
 
+# What the catalog's impute accepts for each kind (pipeline/catalog/transforms.py): mean and median
+# need numbers; an encoded column (its values are labels) takes most_frequent or constant only.
+IMPUTE_BY_KIND = {"numeric": ["mean", "median", "most_frequent", "constant"],
+                  "categorical": ["most_frequent", "constant"], "boolean": ["most_frequent", "constant"],
+                  "text": ["most_frequent", "constant"]}
+
+
+def missing_by_kind(features: list[dict], left_out: set) -> dict:
+    """{kind: [{"name", "missing", "missing_rate"}]} for the columns the model would read that
+    have missing values (Block L review: a fact, so the agent does not mix kinds in one impute)."""
+    out: dict[str, list] = {}
+    for c in features:
+        if c["missing"] and c["final_kind"] in IMPUTE_BY_KIND and c["name"] not in left_out:
+            out.setdefault(c["final_kind"], []).append(
+                {"name": c["name"], "missing": c["missing"], "missing_rate": c["missing_rate"]})
+    return out
+
+
+def _missing_lines(by_kind: dict) -> list[str]:
+    if not by_kind:
+        return ["Columns with missing values that the model reads: none (no impute needed)."]
+    lines = ["Columns with missing values that the model reads, by kind, and the impute strategies allowed:"]
+    for kind, columns in by_kind.items():
+        names = ", ".join(f"{c['name']} ({c['missing_rate']:.1%} missing)" for c in columns)
+        lines.append(f"- {kind}: {names}; impute strategy {' or '.join(IMPUTE_BY_KIND[kind])}")
+    lines.append("A numeric column that is encoded (a code) takes most_frequent or constant only; columns of "
+                 "different kinds that need different strategies go in separate impute items.")
+    return lines
+
+
 class Cleaning(Step):
     name, identity = "cleaning", "data"
 
@@ -235,9 +265,12 @@ class Cleaning(Step):
             "id_columns_dropped_automatically": [c["name"] for c in features if c["final_kind"] == "id"],
             "dropped_at_ingest": list(state.get("dropped") or []),
         }
+        facts["missing_by_kind"] = missing_by_kind(features, set(facts["dropped_at_ingest"]))
+        facts["impute_strategies_by_kind"] = {k: IMPUTE_BY_KIND[k] for k in facts["missing_by_kind"]}
         summary = summarize(profile)
         if facts["dropped_at_ingest"]:
             summary += f"\nLeft out of the model at ingest (the plan drops them first): {facts['dropped_at_ingest']}"
+        summary += "\n" + "\n".join(_missing_lines(facts["missing_by_kind"]))
         return facts, summary, state["profile_ref"]
 
     def options(self, state):
