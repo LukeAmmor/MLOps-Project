@@ -1,0 +1,165 @@
+"""Audit records: one per DECIDE stage of a run (pipeline/flow.py RECORD stage), what the
+person saw, what they chose and what came of it. They are the evidence for the paper's
+question (how often does the human follow the agent, and when do they override it).
+
+Written once by the recorder identity to reports/runs/<run_id>/audit/<seq>-<step>.json
+(the recorder is write-only; every step identity is denied reports/runs/, so a step cannot
+read or alter what was recorded about it), and logged to MLflow in the experiment
+pipeline-audit, one MLflow run per pipeline run, where the recorder may write and nothing
+else.
+
+    python -m tools.audit store < records.json     (recorder identity only)
+
+The format check is standard library only, so the host can import it as well.
+
+Fields (validate() enforces them):
+  schema_version    SCHEMA_VERSION
+  run_id, seq       the run, and 1, 2, ... in the order of the run's decisions
+  step, identity    the step (ingest ... release) and the identity that ran it
+  profile           {"ref": the stored profile (bucket, key, sha256) or None, "sha256": hash of the
+                    facts, "facts": the deterministic facts the person saw (small)}
+  options           [{"option", "kind", "description"}]: the catalog tools offered, in the order shown
+  recommendation    {"source": "fail_safe" | "agent", "ranked": [option names, best first] (empty
+                    for fail_safe), "reasons": {option: reason}, "note"}
+  decision          {"decision_id", "option", "params", "by", "at", "note"}
+  followed_agent    "yes" | "no" | "edited" | "custom" | "no_recommendation"
+  chat              [{"role", "text", "at"}]: the person's chat with the agent (Block M)
+  rejected          [{"at", "by", "option", "errors"}]: decisions refused before this one
+  result            {"status": "completed" | "stopped", "summary": {...}, "artifacts": [refs]}
+  times             {"profiled_at", "decided_at", "recorded_at"}
+"""
+import hashlib
+import json
+import re
+import sys
+
+SCHEMA_VERSION = 1
+BUCKET = "reports"
+EXPERIMENT = "pipeline-audit"
+STEPS = ("ingest", "cleaning", "split", "model", "train", "gate", "registry", "release")
+IDENTITIES = ("data", "training", "qa", "registry", "release")
+FOLLOWED = ("yes", "no", "edited", "custom", "no_recommendation")
+SOURCES = ("fail_safe", "agent")
+RESULT_STATUSES = ("completed", "stopped")
+RUN_ID = re.compile(r"^agentic-\d{8}T\d{6}Z-[0-9a-f]{6}$")
+FIELDS = {"schema_version", "run_id", "seq", "step", "identity", "profile", "options", "recommendation", "decision",
+          "followed_agent", "chat", "rejected", "result", "times"}
+
+
+class AuditError(ValueError):
+    """An audit record that does not follow the format."""
+
+
+def facts_sha256(facts) -> str:
+    return hashlib.sha256(json.dumps(facts, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def key(record: dict) -> str:
+    return f"runs/{record['run_id']}/audit/{record['seq']:02d}-{record['step']}.json"
+
+
+def _require(cond, message: str) -> None:
+    if not cond:
+        raise AuditError(message)
+
+
+def validate(record: dict) -> dict:
+    _require(isinstance(record, dict), "an audit record is a JSON object")
+    _require(set(record) == FIELDS, f"fields differ: missing {sorted(FIELDS - set(record))}, "
+                                    f"unexpected {sorted(set(record) - FIELDS)}")
+    _require(record["schema_version"] == SCHEMA_VERSION, "schema_version")
+    _require(isinstance(record["run_id"], str) and RUN_ID.match(record["run_id"]), "run_id")
+    _require(isinstance(record["seq"], int) and not isinstance(record["seq"], bool) and record["seq"] >= 1, "seq")
+    _require(record["step"] in STEPS, f"step {record['step']!r}")
+    _require(record["identity"] in IDENTITIES, f"identity {record['identity']!r}")
+    profile = record["profile"]
+    _require(isinstance(profile, dict) and set(profile) == {"ref", "sha256", "facts"}, "profile fields")
+    _require(profile["sha256"] == facts_sha256(profile["facts"]), "profile sha256 does not match its facts")
+    options = record["options"]
+    _require(isinstance(options, list) and options, "options: at least one")
+    names = [o.get("option") for o in options]
+    _require(all(isinstance(o, dict) and set(o) == {"option", "kind", "description"} for o in options),
+             "option fields")
+    rec = record["recommendation"]
+    _require(isinstance(rec, dict) and set(rec) == {"source", "ranked", "reasons", "note"}, "recommendation fields")
+    _require(rec["source"] in SOURCES, "recommendation source")
+    _require(set(rec["ranked"]) <= set(names), "a ranked option was not shown")
+    if rec["source"] == "fail_safe":
+        _require(rec["ranked"] == [] and record["followed_agent"] == "no_recommendation",
+                 "fail_safe: nothing ranked, followed_agent no_recommendation")
+    decision = record["decision"]
+    _require(isinstance(decision, dict) and set(decision) == {"decision_id", "option", "params", "by", "at", "note"},
+             "decision fields")
+    _require(decision["option"] in names, "the chosen option was not shown")
+    _require(isinstance(decision["by"], str) and decision["by"].strip(), "decision by")
+    _require(record["followed_agent"] in FOLLOWED, "followed_agent")
+    _require(isinstance(record["chat"], list) and isinstance(record["rejected"], list), "chat, rejected")
+    result = record["result"]
+    _require(isinstance(result, dict) and set(result) == {"status", "summary", "artifacts"}, "result fields")
+    _require(result["status"] in RESULT_STATUSES, "result status")
+    _require(set(record["times"]) == {"profiled_at", "decided_at", "recorded_at"}, "times")
+    json.dumps(record, allow_nan=False)
+    return record
+
+
+# --- recorder side: store and log ---------------------------------------------------------------
+
+def _mlflow_run(client, run_id: str) -> str:
+    """The MLflow run holding this pipeline run's audit records (created on first use)."""
+    experiment = client.get_experiment_by_name(EXPERIMENT)
+    experiment_id = experiment.experiment_id if experiment else client.create_experiment(EXPERIMENT)
+    found = client.search_runs([experiment_id], filter_string=f"tags.run_id = '{run_id}'", max_results=1)
+    if found:
+        return found[0].info.run_id
+    return client.create_run(experiment_id, run_name=run_id, tags={"run_id": run_id}).info.run_id
+
+
+def store(records: list[dict], s3, client) -> list[dict]:
+    """Write each record once and log it to MLflow. A record already stored is not written
+    again (the recorder cannot read it back to compare: it is write-only), only re-logged."""
+    from tools.storage import AlreadyExistsError, json_bytes, put_new
+
+    out = []
+    for record in records:
+        validate(record)
+        data = json_bytes(record)
+        try:
+            ref = put_new(s3, BUCKET, key(record), data, {"run-id": record["run_id"]}, "application/json")
+            status = "stored"
+        except AlreadyExistsError:
+            ref, status = {"bucket": BUCKET, "key": key(record), "sha256": hashlib.sha256(data).hexdigest()}, "exists"
+        mlflow_run = _mlflow_run(client, record["run_id"])
+        client.log_text(mlflow_run, json.dumps(record, indent=2, ensure_ascii=False),
+                        f"audit/{record['seq']:02d}-{record['step']}.json")
+        client.set_tag(mlflow_run, f"{record['seq']:02d}_{record['step']}",
+                       f"{record['decision']['option']} (followed_agent: {record['followed_agent']})")
+        out.append({"seq": record["seq"], "step": record["step"], "bucket": BUCKET, "key": ref["key"],
+                    "sha256": ref["sha256"], "status": status, "mlflow_run": mlflow_run})
+    return out
+
+
+def main() -> int:
+    """python -m tools.audit store < records.json  (prints where each record went)"""
+    import os
+
+    if os.environ.get("PIPELINE_STEP") != "recorder":
+        print("tools.audit writes only with the recorder identity", file=sys.stderr)
+        return 2
+    if sys.argv[1:] != ["store"]:
+        print(main.__doc__, file=sys.stderr)
+        return 2
+    import contextlib
+
+    records = json.load(sys.stdin)
+    with contextlib.redirect_stdout(sys.stderr):   # the host reads the last stdout line: only the result
+        from mlflow import MlflowClient
+
+        from tools.storage import s3_client
+
+        result = store(records, s3_client(), MlflowClient())
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

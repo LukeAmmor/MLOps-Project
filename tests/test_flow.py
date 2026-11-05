@@ -1,0 +1,473 @@
+"""Block K: the graph (pipeline/flow.py, pipeline/steps.py), the watcher (host/watcher.py) and
+the decide command (host/decide.py), end to end on a small synthetic dataset.
+
+The containers are run in-process (InProcess below): each call gets its own context with one
+identity, the graph is rebuilt and reads the checkpoint from the SQLite file, and results
+cross a JSON boundary, as they do between a container and the host. Storage is MemoryS3,
+MLflow a throwaway SQLite store; the host code is the real one."""
+import base64
+import json
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from host.decide import decide
+from host.runs import RunDir, start_inputs
+from host.watcher import Watcher
+from pipeline import flow, steps, tasks
+from tests.fakes import MemoryS3
+from tools import audit
+from tools.model_file import load_model
+
+RUN_A = "agentic-20261106T090000Z-a1a1a1"
+RUN_B = "agentic-20261106T090500Z-b2b2b2"
+
+
+def churn_csv(n: int = 320, seed: int = 0) -> bytes:
+    rng = np.random.default_rng(seed)
+    age = rng.integers(18, 80, n)
+    plan = rng.integers(1, 5, n)
+    group = rng.choice(["A", "B"], n)
+    churn = (plan == 2) | ((age < 30) & (rng.random(n) < 0.6))
+    df = pd.DataFrame({
+        "customer_id": [f"K{i:05d}" for i in range(n)],
+        "age": [None if i % 15 == 0 else str(a) for i, a in enumerate(age)],
+        "income": [f"{v:.2f}" for v in rng.normal(3000, 700, n)],
+        "city": [None if i % 20 == 0 else c for i, c in enumerate(rng.choice(["Rabat", "Fes", "Tanger"], n))],
+        "plan_code": plan.astype(str),
+        "signup": [f"2025-{1 + i % 12:02d}-{1 + i % 28:02d}" for i in range(n)],
+        "source": ["web"] * n,
+        "group": group,
+        "churn": np.where(churn, "yes", "no"),
+    })
+    df.loc[[7, 50], "churn"] = None
+    df = pd.concat([df, df.iloc[:4]], ignore_index=True)
+    return df.to_csv(index=False).encode()
+
+
+PLAN = {"row_operations": [{"tool": "drop_duplicates"},
+                           {"tool": "drop_missing_target", "params": {"target": "churn"}}],
+        "transforms": [{"tool": "impute", "params": {"columns": ["age"], "strategy": "median"}},
+                       {"tool": "scale", "params": {"columns": ["age", "income"], "method": "standard"}},
+                       {"tool": "impute", "params": {"columns": ["city"], "strategy": "most_frequent"}},
+                       {"tool": "encode", "params": {"columns": ["city", "plan_code", "group"], "method": "onehot"}},
+                       {"tool": "drop_columns", "params": {"columns": ["signup", "source"]}}]}
+
+SCRIPT = [  # (step, option, parameters): the person's decisions, in order
+    ("ingest", "choose_target", {"target": "churn", "sensitive": "group"}),
+    ("cleaning", "cleaning_plan", PLAN),
+    ("split", "split", {"test_size": 0.25}),
+    ("model", "logistic_regression", {"class_weight": "balanced"}),
+    ("train", "train_and_evaluate", {}),
+    ("gate", "approve_registration", {}),
+    ("registry", "register_candidate", {}),
+    ("release", "finish_without_release", {}),
+]
+
+
+class InProcess:
+    """Runs the containers' tasks in this process; records which identity ran what."""
+
+    def __init__(self, tmp_path, mlflow_client):
+        self.s3, self.mlflow = MemoryS3(), mlflow_client
+        self.db = tmp_path / "state" / "graph.sqlite"
+        self.calls = []
+
+    def ctx(self, identity):
+        return flow.Ctx(identity=identity, s3=lambda: self.s3, mlflow=lambda: self.mlflow, db_path=self.db)
+
+    def _container(self, fn, identity, inputs):
+        inputs = json.loads(json.dumps(inputs))
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                result = {"status": "completed", "result": json.loads(json.dumps(fn(inputs, ctx=self.ctx(identity)),
+                                                                                  allow_nan=False)), "error": None}
+        except Exception as e:  # noqa: BLE001 - a failed container
+            result = {"status": "failed", "result": None, "error": f"{type(e).__name__}: {e}"}
+        return result
+
+    def advance(self, identity, inputs):
+        self.calls.append(("advance", identity))
+        return self._container(tasks.task_advance, identity, inputs)
+
+    def check_decision(self, identity, inputs):
+        self.calls.append(("check_decision", identity))
+        return self._container(tasks.task_check_decision, identity, inputs)
+
+    def status(self):
+        return json.loads(json.dumps(flow.status(self.ctx("status"))))
+
+    def store_audit(self, records):
+        return audit.store(json.loads(json.dumps(records)), self.s3, self.mlflow)
+
+
+@pytest.fixture(scope="module")
+def mlflow_client(tmp_path_factory):
+    from mlflow import MlflowClient
+
+    root = tmp_path_factory.mktemp("mlflow")
+    client = MlflowClient(tracking_uri=f"sqlite:///{root}/mlflow.db")
+    for name in (steps.TRAIN_EXPERIMENT, audit.EXPERIMENT):   # created by mlflow-init in the real stack
+        client.create_experiment(name, artifact_location=(root / name).as_uri())
+    return client
+
+
+@pytest.fixture
+def setup(tmp_path, mlflow_client):
+    runner = InProcess(tmp_path, mlflow_client)
+    runs = tmp_path / "runs"
+    return runner, runs, tmp_path
+
+
+def request(runs, tmp_path, run_id, data: bytes) -> RunDir:
+    """What host/runs.py request_start files (without building images)."""
+    import hashlib
+
+    csv = tmp_path / f"{run_id}.csv"
+    csv.write_bytes(data)
+    run = RunDir(runs, run_id)
+    run.write("start.json", {"run_id": run_id, "csv": str(csv), "name": "churn.csv",
+                             "sha256": hashlib.sha256(data).hexdigest(),
+                             "trigger": {"by": "Tester", "via": "manual", "code": {}}, "requested_at": "now"})
+    return run
+
+
+def drain(watcher) -> None:
+    while watcher.tick():
+        pass
+
+
+def decide_as(run, runner, option, params, by="Amine Ammor"):
+    return decide(run, option, json.dumps(params), by, None, runner)
+
+
+def run_script(watcher, run, runner, script=SCRIPT):
+    for step, option, params in script:
+        drain(watcher)
+        view = run.read("view.json")
+        assert view["status"] == "waiting_decision" and view["step"] == step, (step, view["status"])
+        assert decide_as(run, runner, option, params)["status"] == "valid", step
+    drain(watcher)
+
+
+# --- the full run --------------------------------------------------------------------------------
+
+def test_a_full_run_driven_by_scripted_decisions(setup):
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner)
+
+    view = run.read("view.json")
+    assert view["status"] == "finished" and view["outcome"]["step"] == "release"
+    records = view["audit"]
+    assert [r["step"] for r in records] == list(flow.ORDER) and [r["seq"] for r in records] == list(range(1, 9))
+    for record, (step, option, _) in zip(records, SCRIPT):
+        audit.validate(record)
+        assert record["decision"]["option"] == option and record["decision"]["by"] == "Amine Ammor"
+        assert record["followed_agent"] == "no_recommendation" and record["recommendation"]["source"] == "fail_safe"
+        assert record["recommendation"]["ranked"] == [] and record["result"]["status"] == "completed"
+        assert [o["option"] for o in record["options"]][-1] == "stop_run"   # offered at every step
+    # the fail-safe shows the step's whole catalog: every model of the task, unranked
+    assert [o["option"] for o in records[3]["options"]] == ["logistic_regression", "random_forest",
+                                                            "hist_gradient_boosting", "stop_run"]
+
+    # each container ran only its own identity's steps, and stopped where another identity takes over
+    assert [c for c in runner.calls if c[0] == "advance"] == [
+        ("advance", "data"),       # start: ingest PROFILE..DECIDE
+        ("advance", "data"),       # ingest decision; cleaning up to its DECIDE
+        ("advance", "data"),       # cleaning decision; split up to its DECIDE
+        ("advance", "data"),       # split decision; stops before model (training identity)
+        ("advance", "training"),   # model up to its DECIDE
+        ("advance", "training"),   # model decision; train up to its DECIDE
+        ("advance", "training"),   # train decision; stops before the gate (qa)
+        ("advance", "qa"), ("advance", "qa"),
+        ("advance", "registry"), ("advance", "registry"),
+        ("advance", "release"), ("advance", "release"),
+    ]
+    assert {c[1] for c in runner.calls if c[0] == "check_decision"} == {"data", "training", "qa", "registry",
+                                                                         "release"}
+
+    # audit records: write-once in reports/runs/<run>/audit/, and in MLflow
+    keys = runner.s3.keys("reports")
+    assert [k for k in keys if "/audit/" in k] == [f"runs/{RUN_A}/audit/{r['seq']:02d}-{r['step']}.json"
+                                                    for r in records]
+    assert run.read("audit_stored.json") == list(range(1, 9))
+    audit_run = runner.mlflow.search_runs([runner.mlflow.get_experiment_by_name(audit.EXPERIMENT).experiment_id],
+                                          filter_string=f"tags.run_id = '{RUN_A}'")[0]
+    assert len(runner.mlflow.list_artifacts(audit_run.info.run_id, "audit")) == 8
+
+    # what the run produced: cleaned and split data, a scored model, a registered candidate
+    results = {r["step"]: r["result"]["summary"] for r in records}
+    removed = results["cleaning"]["row_operations"]
+    assert removed[0]["removed_by_reason"] == {"duplicate": 4} and removed[1]["removed_by_reason"] == {"missing": 2}
+    assert results["cleaning"]["id_columns_dropped"] == ["customer_id"]
+    assert results["split"]["stratified"] is True
+    metrics = results["train"]["metrics"]
+    assert metrics["roc_auc"] > 0.8 and results["train"]["baseline"]["roc_auc"] == 0.5
+    assert results["train"]["gap"] is not None
+    metadata, _ = json.loads(runner.s3.get_object(Bucket="models", Key=f"candidates/{RUN_A}/metadata.json")["Body"]
+                             .read()), None
+    model = load_model(runner.s3.get_object(Bucket="models", Key=f"candidates/{RUN_A}/model.skops")["Body"].read())
+    assert metadata["schema"]["features"] == ["age", "income", "plan_code", "city", "group"]
+    raw = pd.read_csv(tmp_path / f"{RUN_A}.csv", dtype=str).head(5)
+    assert model.predict_proba(raw.drop(columns="churn")).shape == (5, 2)   # raw rows, same transforms
+
+
+def test_the_saved_state_holds_references_only(setup):
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner)
+    with flow.opened(runner.ctx("status"), exclusive=False) as (graph, _):
+        values = graph.get_state({"configurable": {"thread_id": RUN_A}}).values
+    text = json.dumps(values, allow_nan=False)   # plain JSON: no table, no bytes, no model
+    assert "data_b64" not in text and len(text) < 120_000
+    for name in ("dataset", "clean", "train", "test", "profile_ref"):
+        assert len(values[name]["sha256"]) == 64 and values[name]["key"]
+    assert set(values["candidate"]) == {"model", "metadata"} and len(values["training"]["model_sha256"]) == 64
+
+
+# --- stopping the watcher --------------------------------------------------------------------------
+
+def test_the_watcher_stopped_after_a_container_resumes_correctly(setup):
+    """Killed after a container finished and before the host did its bookkeeping: the new
+    watcher reads the truth from the checkpoint, files the decision as applied, stores the
+    audit records once, and goes on."""
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+
+    class DiesAfterThirdAdvance:
+        def __init__(self, inner):
+            self.inner, self.advances = inner, 0
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+        def advance(self, identity, inputs):
+            result = self.inner.advance(identity, inputs)
+            self.advances += 1
+            if self.advances == 3:          # the cleaning decision was applied, then the host died
+                raise KeyboardInterrupt
+            return result
+
+    first = Watcher(DiesAfterThirdAdvance(runner), runs, log=lambda *_: None)
+    first.resync()
+    with pytest.raises(KeyboardInterrupt):
+        run_script(first, run, runner)
+    stale = run.read("view.json")
+    assert stale["step"] == "cleaning" and run.read("decision.json")   # what the dead watcher last knew
+
+    second = Watcher(runner, runs, log=lambda *_: None)
+    second.resync()                                                    # the restart
+    view = run.read("view.json")
+    assert view["status"] == "waiting_decision" and view["step"] == "split"
+    assert run.read("decision.json") is None
+    assert sorted(p.name for p in (run.path / "decisions").iterdir()) == ["001-ingest-applied.json",
+                                                                         "002-cleaning-applied.json"]
+    run_script(second, run, runner, SCRIPT[2:])
+    assert run.read("view.json")["status"] == "finished"
+    keys = [k for k in runner.s3.keys("reports") if "/audit/" in k]
+    assert len(keys) == 8 and all(len(runner.s3.versions[("reports", k)]) == 1 for k in keys)   # each stored once
+
+
+def test_the_watcher_stopped_while_a_container_works_resumes_correctly(setup, monkeypatch):
+    """Ctrl+C on the watcher stops the container in the middle of training: the checkpoint
+    keeps the last finished node (the decision is taken), and after the restart the
+    training container re-runs the interrupted node."""
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    real = steps.Train.execute
+    calls = []
+
+    def interrupted_once(self, state, option, params, ctx):
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyboardInterrupt   # the container is stopped mid-node
+        return real(self, state, option, params, ctx)
+
+    monkeypatch.setattr(steps.Train, "execute", interrupted_once)
+    first = Watcher(runner, runs, log=lambda *_: None)
+    first.resync()
+    with pytest.raises(KeyboardInterrupt):
+        run_script(first, run, runner)
+
+    second = Watcher(runner, runs, log=lambda *_: None)
+    second.resync()
+    view = run.read("view.json")
+    assert view["status"] == "ready" and view["node"] == "train_execute" and view["identity"] == "training"
+    assert run.read("decision.json")["step"] == "train"     # taken by the run; its record comes next
+    run_script(second, run, runner, SCRIPT[5:])
+    view = run.read("view.json")
+    assert view["status"] == "finished" and len(calls) == 2
+    assert [r["step"] for r in view["audit"]] == list(flow.ORDER)
+    assert (run.path / "decisions" / "005-train-applied.json").exists()
+
+
+# --- refused decisions -------------------------------------------------------------------------------
+
+def test_an_invalid_decision_is_refused_and_the_run_stays_paused(setup):
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    drain(watcher)
+    paused = run.read("view.json")
+    assert paused["status"] == "waiting_decision" and paused["step"] == "ingest"
+
+    # 1. through the decide command: checked in the data container, not filed
+    refused = decide_as(run, runner, "choose_target", {"target": "nope"})
+    assert refused["status"] == "rejected" and "no column named 'nope'" in refused["errors"][0]
+    assert run.read("decision.json") is None
+    refused = decide_as(run, runner, "choose_target", {"target": "churn", "task_type": "regression"})
+    assert "task type 'regression' is not possible here" in refused["errors"][0]
+
+    # 2. written by hand, bypassing decide: refused by the container before the run sees it
+    run.write("decision.json", {"decision_id": paused["pending"]["decision_id"], "option": "delete_everything",
+                                "params": {}, "by": "Someone", "at": "now", "note": None})
+    drain(watcher)
+    assert run.read("decision.json") is None
+    assert "unsupported request: 'delete_everything'" in run.read("rejected.json")[-1]["errors"][0]
+    run.write("decision.json", {"decision_id": "an-old-pause", "option": "choose_target",
+                                "params": {"target": "churn"}, "by": "Someone", "at": "now", "note": None})
+    drain(watcher)
+    assert "the run waits for" in run.read("rejected.json")[-1]["errors"][0]
+
+    # the run is paused exactly where it was: same pause, nothing executed, nothing recorded
+    truth = runner.status()[RUN_A]
+    assert truth["status"] == "waiting_decision" and truth["step"] == "ingest"
+    assert truth["pending"]["decision_id"] == paused["pending"]["decision_id"] and truth["audit"] == []
+    assert sorted(p.name for p in (run.path / "decisions").iterdir()) == ["001-ingest-rejected.json",
+                                                                         "002-ingest-rejected.json"]
+
+    # a valid decision now goes through; the refusals are in its audit record, and the graph
+    # received only the valid decision (a refused one never reaches it)
+    assert decide_as(run, runner, "choose_target", {"target": "churn"})["status"] == "valid"
+    drain(watcher)
+    record = run.read("view.json")["audit"][0]
+    assert record["decision"]["params"]["target"] == "churn" and record["decision"]["option"] == "choose_target"
+    assert len(record["rejected"]) == 4
+    assert run.read("rejected.json") is None
+
+
+def test_a_plan_that_does_not_fit_the_data_is_refused(setup):
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, SCRIPT[:1])
+    no_encoding = {"row_operations": PLAN["row_operations"], "transforms": PLAN["transforms"][:3]}
+    errors = decide_as(run, runner, "cleaning_plan", no_encoding)["errors"]
+    assert any("city (categorical) must be encoded or dropped" in e for e in errors)
+    errors = decide_as(run, runner, "cleaning_plan", {"transforms": PLAN["transforms"]})["errors"]
+    assert errors == ["the target has 2 missing values: add drop_missing_target"]
+    assert run.read("view.json")["step"] == "cleaning"
+
+
+def test_a_container_refuses_another_identitys_step(setup):
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    drain(watcher)
+    result = runner.advance("training", {"run_id": RUN_A, "decision": {}})
+    assert result["status"] == "failed" and "runs with the data identity, not training" in result["error"]
+    result = runner.advance("release", start_inputs(run.read("start.json")) | {"run_id": RUN_B})
+    assert result["status"] == "failed" and "a run starts with the data identity" in result["error"]
+
+
+# --- several runs, stopping, failures --------------------------------------------------------------
+
+def test_several_paused_runs_live_side_by_side(setup):
+    runner, runs, tmp_path = setup
+    first = request(runs, tmp_path, RUN_A, churn_csv())
+    second = request(runs, tmp_path, RUN_B, churn_csv(seed=1))
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    drain(watcher)
+    truth = runner.status()
+    assert {run_id: v["step"] for run_id, v in truth.items()} == {RUN_A: "ingest", RUN_B: "ingest"}
+    decide_as(second, runner, "choose_target", {"target": "churn"})
+    drain(watcher)
+    truth = runner.status()
+    assert truth[RUN_A]["step"] == "ingest" and truth[RUN_B]["step"] == "cleaning"
+    assert first.read("view.json")["pending"]["decision_id"] == truth[RUN_A]["pending"]["decision_id"]
+
+
+def test_stop_run_ends_the_run_at_that_step(setup):
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, SCRIPT[:1])
+    assert decide_as(run, runner, "stop_run", {"reason": "wrong file"})["status"] == "valid"
+    drain(watcher)
+    view = run.read("view.json")
+    assert view["status"] == "stopped" and view["outcome"]["step"] == "cleaning"
+    assert view["outcome"]["reason"] == "wrong file" and [r["step"] for r in view["audit"]] == ["ingest", "cleaning"]
+    assert view["audit"][1]["result"]["status"] == "stopped"
+    assert "runs/" not in " ".join(runner.s3.keys("processed-data")).replace(f"profiles/{RUN_A}", "")
+
+
+def test_a_failed_container_stops_the_run_until_retry(setup, monkeypatch):
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    real = steps.Split.execute
+    monkeypatch.setattr(steps.Split, "execute", lambda *a: (_ for _ in ()).throw(OSError("storage unreachable")))
+    run_script(watcher, run, runner, SCRIPT[:3])
+    assert "storage unreachable" in run.read("failed.json")["error"]
+    assert watcher.tick() is False                      # the watcher leaves a failed run alone
+    monkeypatch.setattr(steps.Split, "execute", real)
+    run.remove("failed.json")                           # python -m host.runs retry
+    drain(watcher)
+    assert run.read("view.json")["status"] == "waiting_decision" and run.read("view.json")["step"] == "model"
+
+
+def test_the_gate_offers_registration_only_when_it_passed():
+    state = {"task_type": "binary", "training": {"metrics": {"roc_auc": 0.5}, "baseline": {"roc_auc": 0.5}}}
+    result = steps.gate_result(state)
+    assert result["passed"] is False and [r["passed"] for r in result["rules"]] == [True, False]
+    assert flow.options_for("gate", {"current": {"facts": result}}) == ["stop_run"]
+    state["training"]["metrics"]["roc_auc"] = 0.51
+    assert steps.gate_result(state)["passed"] is True
+    regression = {"task_type": "regression", "training": {"metrics": {"rmse": 2.0}, "baseline": {"rmse": 3.0}}}
+    assert steps.gate_result(regression)["passed"] is True     # rmse: lower is better
+    assert flow.options_for("gate", {"current": {"facts": steps.gate_result(regression)}}) == [
+        "approve_registration", "stop_run"]
+
+
+def test_a_regression_dataset_goes_through_the_same_graph(setup):
+    runner, runs, tmp_path = setup
+    rng = np.random.default_rng(3)
+    n = 240
+    rooms = rng.integers(1, 6, n)
+    frame = pd.DataFrame({"rooms": rooms.astype(str), "area": [f"{v:.1f}" for v in rng.normal(80, 20, n)],
+                          "district": rng.choice(["north", "south"], n)})
+    frame["price"] = [f"{v:.1f}" for v in 1000 * rooms + 20 * frame["area"].astype(float) + rng.normal(0, 200, n)]
+    frame.loc[3, "price"] = "unknown"
+    run = request(runs, tmp_path, RUN_A, frame.to_csv(index=False).encode())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    drain(watcher)
+    assert decide_as(run, runner, "choose_target", {"target": "price"})["status"] == "valid"
+    drain(watcher)
+    assert run.read("view.json")["audit"][0]["result"]["summary"]["task_type"] == "regression"
+    script = [("cleaning", "cleaning_plan", {
+                  "row_operations": [{"tool": "drop_missing_target", "params": {"target": "price"}}],
+                  "transforms": [{"tool": "encode", "params": {"columns": ["district"], "method": "onehot"}}]}),
+              ("split", "split", {}), ("model", "hist_gradient_boosting_regressor", {}),
+              ("train", "train_and_evaluate", {}), ("gate", "approve_registration", {}),
+              ("registry", "register_candidate", {}), ("release", "finish_without_release", {})]
+    run_script(watcher, run, runner, script)
+    view = run.read("view.json")
+    assert view["status"] == "finished"
+    summary = {r["step"]: r["result"]["summary"] for r in view["audit"]}
+    assert summary["cleaning"]["row_operations"][0]["removed_by_reason"] == {"missing": 0, "not_a_number": 1}
+    assert summary["train"]["metrics"]["r2"] > 0.8 and summary["split"]["stratified"] is False

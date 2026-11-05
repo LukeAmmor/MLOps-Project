@@ -1,0 +1,165 @@
+"""Audit records (tools/audit.py): the format, the write-once store by the recorder, the
+MLflow log; and the host commands that show a pause and parse a decision."""
+import copy
+import io
+import json
+import sys
+
+import pytest
+
+from host import decide as decide_cmd
+from host.runs import RunDir, show
+from tests.fakes import MemoryS3
+from tools import audit
+
+RUN = "agentic-20261106T090000Z-a1a1a1"
+
+
+def record(**changes) -> dict:
+    facts = {"rows": 10}
+    base = {
+        "schema_version": 1, "run_id": RUN, "seq": 1, "step": "ingest", "identity": "data",
+        "profile": {"ref": None, "sha256": audit.facts_sha256(facts), "facts": facts},
+        "options": [{"option": "choose_target", "kind": "action", "description": "d"},
+                    {"option": "stop_run", "kind": "action", "description": "d"}],
+        "recommendation": {"source": "fail_safe", "ranked": [], "reasons": {}, "note": "n"},
+        "decision": {"decision_id": "i1", "option": "choose_target", "params": {"target": "y"}, "by": "Amine Ammor",
+                     "at": "2026-11-06T09:00:00Z", "note": None},
+        "followed_agent": "no_recommendation", "chat": [], "rejected": [],
+        "result": {"status": "completed", "summary": {}, "artifacts": []},
+        "times": {"profiled_at": "a", "decided_at": "b", "recorded_at": "c"},
+    }
+    for path, value in changes.items():
+        target = base
+        *parents, last = path.split(".")
+        for p in parents:
+            target = target[p]
+        target[last] = value
+    return base
+
+
+def test_a_good_record_validates():
+    assert audit.validate(record()) and audit.key(record()) == f"runs/{RUN}/audit/01-ingest.json"
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"seq": 0}, "seq"),
+    ({"step": "deploy"}, "step"),
+    ({"run_id": "classic-20261024T162052Z-f2f41d"}, "run_id"),
+    ({"followed_agent": "yes"}, "fail_safe: nothing ranked"),        # no agent, so nothing to follow
+    ({"recommendation.ranked": ["choose_target"]}, "fail_safe: nothing ranked"),
+    ({"decision.option": "delete_everything"}, "not shown"),
+    ({"decision.by": " "}, "decision by"),
+    ({"profile.facts": {"rows": 11}}, "does not match its facts"),
+    ({"result.status": "maybe"}, "result status"),
+])
+def test_bad_records_are_refused(changes, message):
+    with pytest.raises(audit.AuditError, match=message):
+        audit.validate(record(**changes))
+
+
+def test_an_extra_or_missing_field_is_refused():
+    extra = record() | {"comment": "x"}
+    with pytest.raises(audit.AuditError, match="unexpected"):
+        audit.validate(extra)
+    missing = record()
+    del missing["chat"]
+    with pytest.raises(audit.AuditError, match="missing"):
+        audit.validate(missing)
+
+
+class FakeMlflow:
+    def __init__(self):
+        self.runs, self.texts, self.tags = {}, {}, {}
+
+    def get_experiment_by_name(self, name):
+        return type("E", (), {"experiment_id": "7"})() if name == audit.EXPERIMENT else None
+
+    def search_runs(self, ids, filter_string, max_results):
+        run_id = filter_string.split("'")[1]
+        return [type("R", (), {"info": type("I", (), {"run_id": self.runs[run_id]})()})()] if run_id in self.runs else []
+
+    def create_run(self, experiment_id, run_name, tags):
+        self.runs[run_name] = f"mlflow-{len(self.runs) + 1}"
+        return type("R", (), {"info": type("I", (), {"run_id": self.runs[run_name]})()})()
+
+    def log_text(self, run, text, path):
+        self.texts[(run, path)] = text
+
+    def set_tag(self, run, key, value):
+        self.tags[(run, key)] = value
+
+
+def test_the_recorder_writes_once_and_logs_to_mlflow():
+    s3, mlflow = MemoryS3(readable=False), FakeMlflow()   # the recorder is write-only
+    first = audit.store([record(), record(seq=2, step="cleaning")], s3, mlflow)
+    assert [r["status"] for r in first] == ["stored", "stored"] and first[0]["mlflow_run"] == "mlflow-1"
+    assert sorted(k for _, k in s3.versions) == [f"runs/{RUN}/audit/01-ingest.json", f"runs/{RUN}/audit/02-cleaning.json"]
+    again = audit.store([record()], s3, mlflow)            # the host repeats after a restart
+    assert again[0]["status"] == "exists" and len(s3.versions[("reports", f"runs/{RUN}/audit/01-ingest.json")]) == 1
+    assert ("mlflow-1", "audit/02-cleaning.json") in mlflow.texts and len(mlflow.runs) == 1
+    assert mlflow.tags[("mlflow-1", "01_ingest")] == "choose_target (followed_agent: no_recommendation)"
+    with pytest.raises(audit.AuditError):
+        audit.store([record(seq=-1)], s3, mlflow)
+
+
+def test_only_the_recorder_identity_stores(monkeypatch):
+    monkeypatch.setenv("PIPELINE_STEP", "data")
+    monkeypatch.setattr(sys, "argv", ["audit", "store"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("[]"))
+    assert audit.main() == 2
+
+
+# --- host commands -----------------------------------------------------------------------------
+
+PAYLOAD = {"step": "split", "summary": "300 rows after cleaning.",
+           "recommendation": {"note": "No agent recommendation."},
+           "options": [{"option": "split", "description": "Split the rows."},
+                       {"option": "stop_run", "description": "Stop."}],
+           "parameters": {"split": {"properties": {"test_size": {}}, "required": []},
+                          "stop_run": {"properties": {"reason": {}}, "required": ["reason"]}},
+           "tools": []}
+VIEW = {"status": "waiting_decision", "step": "split", "identity": "data",
+        "pending": {"decision_id": "i9", "payload": PAYLOAD}}
+
+
+@pytest.mark.parametrize("choice, params, expected", [
+    ("split", None, ("split", {})),
+    ("split", '{"test_size": 0.3}', ("split", {"test_size": 0.3})),
+    ('{"test_size": 0.3}', None, ("split", {"test_size": 0.3})),          # the step's one option
+    ("stop_run", '{"reason": "bad data"}', ("stop_run", {"reason": "bad data"})),
+])
+def test_the_decide_command_reads_an_option_and_its_parameters(choice, params, expected):
+    assert decide_cmd.parse_choice(VIEW, choice, params) == expected
+
+
+@pytest.mark.parametrize("choice, params, message", [
+    ("split", "{test_size: 0.3}", "not valid JSON"),
+    ("split", "[0.3]", "a JSON object"),
+    ('{"a": 1}', '{"b": 2}', "option name first"),
+])
+def test_the_decide_command_refuses_what_it_cannot_read(choice, params, message):
+    with pytest.raises(decide_cmd.DecideError, match=message):
+        decide_cmd.parse_choice(VIEW, choice, params)
+
+
+def test_a_decision_needs_a_paused_run_and_no_filed_decision(tmp_path):
+    run = RunDir(tmp_path, RUN)
+    with pytest.raises(decide_cmd.DecideError, match="not waiting"):
+        decide_cmd.decide(run, "split", None, "A", None, runner=None)
+    run.write("view.json", VIEW)
+    run.write("decision.json", {"decision_id": "i9"})
+    with pytest.raises(decide_cmd.DecideError, match="already filed"):
+        decide_cmd.decide(run, "split", None, "A", None, runner=None)
+
+
+def test_show_prints_the_pause_for_a_person(tmp_path):
+    run = RunDir(tmp_path, RUN)
+    run.write("view.json", VIEW)
+    run.write("rejected.json", [{"at": "t", "by": "A", "option": "split", "errors": ["test_size: too large"]}])
+    text = show(run)
+    assert "waiting for a decision at step split" in text and "300 rows after cleaning." in text
+    assert "  - split (test_size?): Split the rows." in text and "  - stop_run (reason): Stop." in text
+    assert "Refused earlier (t, A): test_size: too large" in text and f"python -m host.decide {RUN}" in text
+    assert copy.deepcopy(VIEW) == run.read("view.json")
+    assert json.loads((run.path / "view.json").read_text())["step"] == "split"

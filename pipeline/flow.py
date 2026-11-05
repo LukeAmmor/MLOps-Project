@@ -1,0 +1,408 @@
+"""The pipeline as a LangGraph graph, saved after every node (a checkpoint) in a SQLite file,
+so a run can wait for a person for hours without any process running.
+
+Each of the eight steps (pipeline/steps.py) is five nodes, always in this order:
+
+    <step>_profile    PROFILE    deterministic facts (pandas); stored where the step may write
+    <step>_recommend  RECOMMEND  the options: catalog tools only. Block K: the fail-safe path, the
+                                 step's full catalog unranked, no LLM (agents come in Block L)
+    <step>_decide     DECIDE     interrupt(): the run stops here and waits for a person's decision
+    <step>_execute    EXECUTE    the chosen tool, with validated parameters
+    <step>_record     RECORD     the audit record of this decision (tools/audit.py)
+
+How a paused run is saved and resumed (checkpoint-and-exit):
+  - A container runs only the nodes of its own identity's steps (steps.py: ingest, cleaning
+    and split are the data identity's, model and train the training identity's, ...). The
+    graph has a breakpoint before every step; a container passes it only when the next step
+    is its own identity's, else it stops there and exits.
+  - At a DECIDE node, interrupt() stops the run; the checkpoint (SQLite, thread_id = run id)
+    holds everything needed to continue, and the container exits. Nothing keeps running.
+  - The host (host/watcher.py) starts the container of the identity that owns the next node
+    with the person's decision. advance() checks the decision BEFORE handing it to the graph
+    (LangGraph keeps a resume value even if the node then fails, so a refused decision must
+    never reach it): a refused decision leaves the run paused exactly as it was.
+  - A container killed in the middle of a node leaves the checkpoint of the last finished
+    node; the next advance() of that identity re-runs the interrupted node (steps are written
+    so that running twice is safe).
+  - One container at a time updates the file (an exclusive lock next to it); several paused
+    runs live in the same file, one thread each.
+
+The state holds references only (bucket, key, sha256), decisions and small facts: never a
+table or a model file. Entry points for pipeline/tasks.py: advance, check_decision, status.
+"""
+import contextlib
+import fcntl
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, TypedDict
+
+from pipeline import catalog
+from pipeline.steps import STEPS
+from tools import audit
+from tools.run_record import utc_now
+
+STAGES = ("profile", "recommend", "decide", "execute", "record")
+ORDER = list(STEPS)                          # ingest, cleaning, split, model, train, gate, registry, release
+IDENTITY = {name: step.identity for name, step in STEPS.items()}
+DB_PATH = Path(os.environ.get("GRAPH_DB", "/state/graph.sqlite"))
+LOCK_WAIT_S = 120
+FAIL_SAFE_NOTE = ("No agent recommendation (Block K: fail-safe path): the step's full catalog is shown unranked; "
+                  "the person decides.")
+
+
+class FlowError(RuntimeError):
+    """The run cannot advance in this container (wrong identity, nothing to do, busy file)."""
+
+
+class DecisionRejected(ValueError):
+    def __init__(self, errors: list[str]):
+        super().__init__("; ".join(errors))
+        self.errors = errors
+
+
+class State(TypedDict, total=False):
+    run_id: str
+    trigger: dict
+    dataset: dict          # the raw file as stored (bucket, key, sha256, version_id) and its load info
+    choices: dict          # ingest decision: target, kinds, task_type, sensitive
+    profile_ref: dict      # the profile with those choices
+    target: str
+    task_type: str
+    sensitive: Any
+    row_operations: list
+    plan: list             # fitted transforms, as validated
+    clean: dict
+    train: dict
+    test: dict
+    split: dict
+    model: dict
+    training: dict         # metrics, baseline, groups, model sha256, MLflow run, input schema
+    gate: dict
+    candidate: dict
+    current: Any           # the step in progress: facts, options, decision, result
+    audit: list            # one audit record per decision
+    outcome: Any           # {"status": "finished" | "stopped", "step", "reason"} at the end
+
+
+@dataclass
+class Ctx:
+    """What the nodes need from outside: who runs them, and clients for storage and MLflow."""
+    identity: str
+    s3: Callable[[], Any]
+    mlflow: Callable[[], Any]
+    db_path: Path = DB_PATH
+    now: Callable[[], str] = utc_now
+    _cache: dict = field(default_factory=dict)
+
+    def require(self, step: str) -> None:
+        if IDENTITY[step] != self.identity:
+            raise FlowError(f"step {step} runs with the {IDENTITY[step]} identity, not {self.identity}")
+
+
+def default_ctx(identity: str) -> Ctx:
+    def s3():
+        from tools.storage import s3_client
+        return s3_client()
+
+    def mlflow():
+        from mlflow import MlflowClient
+        return MlflowClient()
+
+    return Ctx(identity=identity, s3=s3, mlflow=mlflow)
+
+
+# --- nodes -------------------------------------------------------------------------------------
+
+def step_of(node: str) -> str:
+    return node.rsplit("_", 1)[0]
+
+
+def _shown(name: str, params=None) -> dict:
+    tool = catalog.get(name)
+    return {"option": name, "kind": tool.kind, "description": tool.description, "params": params}
+
+
+def options_for(step: str, state: dict) -> list[str]:
+    return STEPS[step].options(state) + ["stop_run"]
+
+
+def _profile(step, ctx):
+    def node(state):
+        ctx.require(step)
+        facts, summary, ref = STEPS[step].facts(state, ctx)
+        return {"current": {"step": step, "facts": facts, "summary": summary, "profile_ref": ref,
+                            "profiled_at": ctx.now()}}
+    return node
+
+
+def _recommend(step, ctx):
+    def node(state):
+        ctx.require(step)
+        current = state["current"]
+        options = [_shown(name) for name in options_for(step, state)]
+        tools = [catalog.describe(name) for name in STEPS[step].tools(state)]
+        recommendation = {"source": "fail_safe", "ranked": [], "reasons": {}, "note": FAIL_SAFE_NOTE}
+        return {"current": current | {"options": options, "tools": tools, "recommendation": recommendation}}
+    return node
+
+
+def _decide(step, ctx):
+    from langgraph.types import interrupt
+
+    def node(state):
+        current = state["current"]
+        decision = interrupt({
+            "run_id": state["run_id"], "step": step, "identity": IDENTITY[step], "facts": current["facts"],
+            "summary": current["summary"], "profile_ref": current["profile_ref"], "options": current["options"],
+            "tools": current["tools"], "recommendation": current["recommendation"],
+            "parameters": {o["option"]: catalog.describe(o["option"])["parameters"] for o in current["options"]},
+        })
+        # Already checked by advance() before the graph received it: nothing here can fail.
+        return {"current": current | {"decision": decision}}
+    return node
+
+
+def _execute(step, ctx):
+    def node(state):
+        ctx.require(step)
+        current = state["current"]
+        decision = current["decision"]
+        params = catalog.validate(decision["option"], decision["params"])
+        if decision["option"] == "stop_run":
+            result = {"status": "stopped", "summary": {"reason": params.reason}, "artifacts": []}
+            updates = {"outcome": {"status": "stopped", "step": step, "reason": params.reason, "by": decision["by"]}}
+        else:
+            summary, artifacts, updates = STEPS[step].execute(state, decision["option"], params, ctx)
+            result = {"status": "completed", "summary": summary, "artifacts": artifacts}
+        return {**updates, "current": current | {"result": result, "executed_at": ctx.now()}}
+    return node
+
+
+def _record(step, ctx):
+    def node(state):
+        ctx.require(step)
+        current, records = state["current"], list(state.get("audit") or [])
+        decision = current["decision"]
+        record = {
+            "schema_version": audit.SCHEMA_VERSION, "run_id": state["run_id"], "seq": len(records) + 1,
+            "step": step, "identity": IDENTITY[step],
+            "profile": {"ref": current["profile_ref"], "sha256": audit.facts_sha256(current["facts"]),
+                        "facts": current["facts"]},
+            "options": [{k: o[k] for k in ("option", "kind", "description")} for o in current["options"]],
+            "recommendation": current["recommendation"],
+            "decision": {k: decision[k] for k in ("decision_id", "option", "params", "by", "at", "note")},
+            "followed_agent": "no_recommendation",
+            "chat": [], "rejected": decision.get("rejected", []),
+            "result": current["result"],
+            "times": {"profiled_at": current["profiled_at"], "decided_at": decision["at"], "recorded_at": ctx.now()},
+        }
+        audit.validate(record)
+        return {"audit": records + [record], "current": None}
+    return node
+
+
+def _after_record(step):
+    def route(state):
+        if state.get("outcome"):
+            return "end"
+        return "next"
+    return route
+
+
+def build(ctx: Ctx, checkpointer):
+    from langgraph.graph import END, START, StateGraph
+
+    graph = StateGraph(State)
+    makers = {"profile": _profile, "recommend": _recommend, "decide": _decide, "execute": _execute,
+              "record": _record}
+    for step in ORDER:
+        for stage in STAGES:
+            graph.add_node(f"{step}_{stage}", makers[stage](step, ctx))
+        for a, b in zip(STAGES, STAGES[1:]):
+            graph.add_edge(f"{step}_{a}", f"{step}_{b}")
+    graph.add_edge(START, f"{ORDER[0]}_profile")
+    for step, following in zip(ORDER, ORDER[1:] + [None]):
+        graph.add_conditional_edges(f"{step}_record", _after_record(step),
+                                    {"end": END, "next": f"{following}_profile" if following else END})
+    # A breakpoint before every step but the first: the host decides which container goes on.
+    return graph.compile(checkpointer=checkpointer, interrupt_before=[f"{s}_profile" for s in ORDER[1:]])
+
+
+# --- the SQLite file ---------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def opened(ctx: Ctx, exclusive: bool = True):
+    """The graph with its checkpointer, holding the file's lock (exclusive to update a run,
+    shared to read): one container at a time changes the file."""
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    ctx.db_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(ctx.db_path.with_suffix(".lock"), "a+") as lock:
+        deadline = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(lock, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise FlowError(f"another container has held {ctx.db_path} for {LOCK_WAIT_S}s") from None
+                time.sleep(0.5)
+        with SqliteSaver.from_conn_string(str(ctx.db_path)) as saver:
+            yield build(ctx, saver), saver
+
+
+def _config(run_id: str) -> dict:
+    return {"configurable": {"thread_id": run_id}}
+
+
+def pending_of(snapshot) -> dict | None:
+    """The interrupt a run waits at: {"decision_id", "payload"}, or None."""
+    for task in snapshot.tasks:
+        for item in task.interrupts:
+            return {"decision_id": item.id, "payload": item.value}
+    return None
+
+
+def describe(snapshot, run_id: str) -> dict:
+    """Where a run stands, as the host needs it."""
+    values = snapshot.values or {}
+    out = {"run_id": run_id, "audit": values.get("audit") or [], "outcome": values.get("outcome")}
+    if not snapshot.next:
+        if not values:
+            return out | {"status": "unknown"}
+        return out | {"status": (values.get("outcome") or {}).get("status", "finished")}
+    step = step_of(snapshot.next[0])
+    pending = pending_of(snapshot)
+    if pending:
+        return out | {"status": "waiting_decision", "step": step, "identity": IDENTITY[step], "pending": pending}
+    return out | {"status": "ready", "step": step, "identity": IDENTITY[step], "node": snapshot.next[0]}
+
+
+# --- decisions ---------------------------------------------------------------------------------
+
+def validate_decision(ctx: Ctx, state: dict, pending: dict, decision: dict) -> dict:
+    """The decision as the graph will receive it, or DecisionRejected with every reason."""
+    if not isinstance(decision, dict):
+        raise DecisionRejected(["a decision is a JSON object"])
+    payload, errors = pending["payload"], []
+    if decision.get("decision_id") != pending["decision_id"]:
+        errors.append(f"this decision answers {decision.get('decision_id')!r}, but the run waits for "
+                      f"{pending['decision_id']!r} (step {payload['step']})")
+    by = decision.get("by")
+    if not isinstance(by, str) or not by.strip():
+        errors.append("by: the name of the person deciding is required")
+    option, shown = decision.get("option"), [o["option"] for o in payload["options"]]
+    if option not in shown:
+        errors.append(f"unsupported request: {option!r} is not one of this step's options {shown}")
+    note = decision.get("note")
+    if note is not None and not isinstance(note, str):
+        errors.append("note: text or nothing")
+    if errors:
+        raise DecisionRejected(errors)
+    try:
+        params = catalog.validate(option, decision.get("params") or {})
+    except catalog.CatalogError as e:
+        raise DecisionRejected([str(e)]) from None
+    if option != "stop_run":
+        problems = STEPS[payload["step"]].check(state, option, params, ctx)
+        if problems:
+            raise DecisionRejected(problems)
+    return {"decision_id": pending["decision_id"], "option": option, "params": params.model_dump(),
+            "by": by.strip(), "at": decision.get("at") or ctx.now(), "note": note,
+            "rejected": list(decision.get("rejected") or [])}
+
+
+# --- entry points (pipeline/tasks.py) ----------------------------------------------------------
+
+def _owner_check(ctx: Ctx, view: dict) -> None:
+    if view["status"] not in ("waiting_decision", "ready"):
+        raise FlowError(f"run {view['run_id']} has nothing to run ({view['status']})")
+    if view["identity"] != ctx.identity:
+        raise FlowError(f"run {view['run_id']} continues at step {view['step']}, which runs with the "
+                        f"{view['identity']} identity, not {ctx.identity}")
+
+
+def advance(ctx: Ctx, inputs: dict) -> dict:
+    """Start a run, or continue it with a person's decision or after a breakpoint, running
+    every node of this identity until the run needs a decision, another identity, or ends.
+
+    inputs: {"run_id", "start": {"dataset", "trigger"}} for a new run (data identity);
+            {"run_id", "decision": {...}} at a DECIDE stage; {"run_id"} otherwise."""
+    from langgraph.types import Command
+
+    run_id = inputs["run_id"]
+    config = _config(run_id)
+    with opened(ctx) as (graph, _):
+        view = describe(graph.get_state(config), run_id)
+        if "start" in inputs:
+            if view["status"] != "unknown":
+                return view  # already started (the host repeats a start it did not see finish)
+            if ctx.identity != IDENTITY[ORDER[0]]:
+                raise FlowError(f"a run starts with the {IDENTITY[ORDER[0]]} identity")
+            graph.invoke({"run_id": run_id, "trigger": inputs["start"]["trigger"],
+                          "dataset": inputs["start"]["dataset"], "audit": []}, config, durability="sync")
+        else:
+            _owner_check(ctx, view)
+            if view["status"] == "waiting_decision":
+                if "decision" not in inputs:
+                    raise FlowError(f"run {run_id} waits for a decision at step {view['step']}")
+                state = graph.get_state(config).values
+                try:
+                    decision = validate_decision(ctx, state, view["pending"], inputs["decision"])
+                except DecisionRejected as e:
+                    return view | {"status": "rejected", "errors": e.errors}
+                graph.invoke(Command(resume=decision), config, durability="sync")
+            else:
+                if inputs.get("decision"):
+                    raise FlowError(f"run {run_id} waits for no decision (next: {view['node']})")
+                graph.invoke(None, config, durability="sync")
+        while True:  # go on while the next step is this identity's
+            view = describe(graph.get_state(config), run_id)
+            if view["status"] != "ready" or view["identity"] != ctx.identity:
+                return view
+            graph.invoke(None, config, durability="sync")
+
+
+def check_decision(ctx: Ctx, inputs: dict) -> dict:
+    """Validate a decision without changing the run: {"status": "valid", "decision"} or
+    {"status": "rejected", "errors"}. Used by host/decide.py before it files a decision."""
+    run_id = inputs["run_id"]
+    with opened(ctx, exclusive=False) as (graph, _):
+        snapshot = graph.get_state(_config(run_id))
+        view = describe(snapshot, run_id)
+        if view["status"] != "waiting_decision":
+            return {"status": "rejected", "errors": [f"run {run_id} is not waiting for a decision ({view['status']})"]}
+        _owner_check(ctx, view)
+        try:
+            decision = validate_decision(ctx, snapshot.values, view["pending"], inputs["decision"])
+        except DecisionRejected as e:
+            return {"status": "rejected", "errors": e.errors, "step": view["step"]}
+        return {"status": "valid", "decision": decision, "step": view["step"]}
+
+
+def status(ctx: Ctx, run_ids: list[str] | None = None) -> dict:
+    """Where every run in the file stands (or the runs named). Needs no credentials."""
+    with opened(ctx, exclusive=False) as (graph, saver):
+        if run_ids is None:
+            run_ids = sorted({c.config["configurable"]["thread_id"] for c in saver.list(None)})
+        return {run_id: describe(graph.get_state(_config(run_id)), run_id) for run_id in run_ids}
+
+
+def main() -> int:
+    """python -m pipeline.flow status   (no credentials needed: reads the SQLite file only)"""
+    import sys
+
+    if sys.argv[1:] != ["status"]:
+        print(main.__doc__, file=sys.stderr)
+        return 2
+    with contextlib.redirect_stdout(sys.stderr):
+        result = status(Ctx(identity="status", s3=lambda: None, mlflow=lambda: None))
+    print(json.dumps(result, allow_nan=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

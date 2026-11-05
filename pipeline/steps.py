@@ -1,0 +1,562 @@
+"""The eight steps of a run, as pipeline/flow.py runs them. Each step says, deterministically:
+
+    facts(state, ctx)                    PROFILE: the facts the person (and, from Block L, the agent) sees
+    options(state)                       RECOMMEND: the catalog tools this step offers (stop_run is added
+                                         to every step by flow.py)
+    check(state, option, params, ctx)    the decision against the data: [] or the problems found
+    execute(state, option, params, ctx)  EXECUTE: run the chosen tool
+
+    step       identity  reads                                   writes
+    ingest     data      raw-data/datasets/<sha256>/<name>       processed-data/profiles/<run>/...
+    cleaning   data      raw file, the target profile            processed-data/runs/<run>/clean.parquet
+    split      data      clean.parquet                           processed-data/runs/<run>/{train,test}.parquet
+    model      training  the target profile                      -
+    train      training  train.parquet, test.parquet             MLflow (experiment agentic-pipeline)
+    gate       qa        -  (the metrics are in the run's state)  reports/qa/<run>/gate.json
+    registry   registry  MLflow (the model file)                 models/candidates/<run>/model.skops, metadata.json
+    release    release   models/production.json                  -  (releasing comes back in Block N)
+
+The run's state (checkpoint) keeps only references (bucket, key, sha256), the decisions and
+small facts; the data and the model live in RustFS and MLflow. A step may run twice after a
+crash (flow.py resumes the node that was interrupted), so each write accepts what an earlier
+attempt of the same run already stored.
+"""
+import io
+import json
+
+import numpy as np
+import pandas as pd
+
+from pipeline import catalog
+from pipeline.catalog.metrics import evaluate, group_metrics, higher_is_better
+from pipeline.catalog.models import BASELINE, build_pipeline, features_of, prepare_target
+from pipeline.catalog.row_ops import apply as apply_row_operation
+from pipeline.catalog.row_ops import split as split_rows
+from pipeline.catalog.transforms import plan_columns
+from pipeline.profiling import MAX_CATEGORIES, ProfileError, build_profile, summarize
+from tools.storage import AlreadyExistsError, get_json, get_verified, put_new, sha256_bytes
+
+DATA_BUCKET = "processed-data"
+REPORTS_BUCKET = "reports"
+TRAIN_EXPERIMENT = "agentic-pipeline"
+MODEL_ARTIFACT = "model/model.skops"
+SCHEMA_ARTIFACT = "model/schema.json"
+# Block K's gate: the main rule of the plan with no margin (the declarative gate with its
+# margin and the other rules, configs/, comes in Block L).
+PRIMARY = {"binary": "roc_auc", "multiclass": "roc_auc_macro", "regression": "rmse"}
+FACT_ISSUES = 12        # issues kept in a step's facts (the stored profile has them all)
+FACT_COLUMNS = 60       # columns listed in a step's facts
+
+
+# --- storage helpers -----------------------------------------------------------------------------
+
+def ref_of(stored: dict) -> dict:
+    return {k: stored.get(k) for k in ("bucket", "key", "sha256", "version_id")}
+
+
+def store_once(s3, bucket: str, key: str, data: bytes, metadata: dict, content_type: str, readable: bool = True):
+    """Write once. If an earlier attempt of the same step already wrote the key (the node was
+    interrupted after the write), keep that object: read it back when the identity may read
+    it, else reference it with the hash of what this attempt would have written."""
+    try:
+        return ref_of(put_new(s3, bucket, key, data, metadata, content_type))
+    except AlreadyExistsError:
+        if not readable:
+            return {"bucket": bucket, "key": key, "sha256": sha256_bytes(data), "version_id": None}
+        _, info = get_verified(s3, bucket, key)
+        return {"bucket": bucket, "key": key, "sha256": info["sha256"], "version_id": info["version_id"]}
+
+
+def store_frame(s3, run_id: str, name: str, frame: pd.DataFrame) -> dict:
+    buffer = io.BytesIO()
+    frame.to_parquet(buffer, index=False)
+    ref = store_once(s3, DATA_BUCKET, f"runs/{run_id}/{name}.parquet", buffer.getvalue(), {"run-id": run_id},
+                     "application/vnd.apache.parquet")
+    return ref | {"rows": int(len(frame)), "columns": int(frame.shape[1])}
+
+
+def load_frame(s3, ref: dict) -> pd.DataFrame:
+    data, info = get_verified(s3, ref["bucket"], ref["key"], ref.get("version_id"))
+    if info["sha256"] != ref["sha256"]:
+        raise ValueError(f"s3://{ref['bucket']}/{ref['key']}: sha256 {info['sha256']} != {ref['sha256']} in the run")
+    return pd.read_parquet(io.BytesIO(data))
+
+
+def load_json(s3, ref: dict) -> dict:
+    document, info = get_json(s3, ref["bucket"], ref["key"], ref.get("version_id"))
+    if info["sha256"] != ref["sha256"]:
+        raise ValueError(f"s3://{ref['bucket']}/{ref['key']}: sha256 {info['sha256']} != {ref['sha256']} in the run")
+    return document
+
+
+def _issues(profile: dict) -> list[dict]:
+    return profile["issues"][:FACT_ISSUES]
+
+
+def _lines(*lines) -> str:
+    return "\n".join(line for line in lines if line)
+
+
+class Step:
+    name = identity = ""
+
+    def facts(self, state, ctx) -> tuple[dict, str, dict | None]:
+        """(facts, summary text, stored profile ref or None)"""
+        raise NotImplementedError
+
+    def options(self, state) -> list[str]:
+        raise NotImplementedError
+
+    def tools(self, state) -> list[str]:
+        """Catalog tools used inside this step's options (shown with them), if any."""
+        return []
+
+    def check(self, state, option, params, ctx) -> list[str]:
+        return []
+
+    def execute(self, state, option, params, ctx) -> tuple[dict, list[dict], dict]:
+        """(result summary, artifacts written, state updates)"""
+        raise NotImplementedError
+
+
+# --- 1. ingest: what is this dataset, and what should be predicted ----------------------------
+
+class Ingest(Step):
+    name, identity = "ingest", "data"
+
+    def facts(self, state, ctx):
+        from pipeline.ingest import load_raw
+        from pipeline.tasks import store_profile
+
+        s3 = ctx.s3()
+        frame, info = load_raw(s3, state["dataset"])
+        profile = build_profile(frame, info)
+        ref = store_profile(s3, state["run_id"], profile)
+        data = profile["dataset"]
+        facts = {
+            "dataset": {k: data[k] for k in ("name", "sha256", "rows", "columns", "duplicate_rows", "missing_share",
+                                             "kinds")},
+            "target_candidates": profile["target_candidates"],
+            "issues": _issues(profile),
+            "columns": [{"name": c["name"], "kind": c["final_kind"], "missing_rate": c["missing_rate"],
+                         "unique": c["unique"]} for c in profile["columns"][:FACT_COLUMNS]],
+            "columns_not_listed": max(0, len(profile["columns"]) - FACT_COLUMNS),
+        }
+        return facts, summarize(profile), ref
+
+    def options(self, state):
+        return ["choose_target"]
+
+    def _profile(self, state, params, ctx):
+        from pipeline.ingest import load_raw
+
+        frame, info = load_raw(ctx.s3(), state["dataset"])
+        choices = {"target": params.target, "kinds": dict(params.kinds), "task_type": params.task_type}
+        return choices, build_profile(frame, info, **choices)
+
+    def check(self, state, option, params, ctx):
+        try:
+            _, profile = self._profile(state, params, ctx)
+        except ProfileError as e:
+            return [str(e)]
+        problems, target = [], profile["target"]
+        columns = catalog.columns_of(profile)
+        if target["task_type"] == "unusable":
+            problems.append(f"target {params.target}: {target['rule']}")
+        if columns[params.target]["final_kind"] in ("id", "datetime"):
+            problems.append(f"target {params.target} is a {columns[params.target]['final_kind']} column "
+                            "(retype it if it really is the target)")
+        if params.sensitive is not None:
+            if params.sensitive not in columns:
+                problems.append(f"unknown sensitive attribute {params.sensitive!r}")
+            elif params.sensitive == params.target:
+                problems.append("the sensitive attribute cannot be the target")
+            elif columns[params.sensitive]["unique"] > MAX_CATEGORIES:
+                problems.append(f"sensitive attribute {params.sensitive}: {columns[params.sensitive]['unique']} "
+                                f"distinct values, too many groups (at most {MAX_CATEGORIES})")
+        return problems
+
+    def execute(self, state, option, params, ctx):
+        from pipeline.tasks import store_profile
+
+        choices, profile = self._profile(state, params, ctx)
+        ref = store_profile(ctx.s3(), state["run_id"], profile, choices)
+        target = profile["target"]
+        summary = {"target": target["column"], "task_type": target["task_type"],
+                   "inferred_task_type": target["inferred_task_type"], "retyped": profile["dataset"]["retyped"],
+                   "sensitive": params.sensitive}
+        updates = {"choices": choices | {"sensitive": params.sensitive}, "profile_ref": ref,
+                   "target": target["column"], "task_type": target["task_type"], "sensitive": params.sensitive}
+        return summary, [ref | {"kind": "target_profile"}], updates
+
+
+# --- 2. cleaning plan -------------------------------------------------------------------------
+
+ROW_TOOLS = ("drop_duplicates", "drop_missing_target")
+TRANSFORM_TOOLS = ("impute", "clip_outliers", "encode", "scale", "drop_columns")
+
+
+class Cleaning(Step):
+    name, identity = "cleaning", "data"
+
+    def facts(self, state, ctx):
+        profile = load_json(ctx.s3(), state["profile_ref"])
+        target = profile["target"]
+        features = [c for c in profile["columns"] if c["name"] != target["column"]]
+        facts = {
+            "target": {k: target.get(k) for k in ("column", "task_type", "missing", "class_counts", "distribution",
+                                                  "leakage")},
+            "duplicate_rows": profile["dataset"]["duplicate_rows"],
+            "issues": _issues(profile),
+            "columns": [{"name": c["name"], "kind": c["final_kind"], "missing": c["missing"], "flags": c["flags"],
+                         "code": catalog.is_code_column(c)} for c in features[:FACT_COLUMNS]],
+            "id_columns_dropped_automatically": [c["name"] for c in features if c["final_kind"] == "id"],
+        }
+        return facts, summarize(profile), state["profile_ref"]
+
+    def options(self, state):
+        return ["cleaning_plan"]
+
+    def tools(self, state):
+        return [*ROW_TOOLS, *TRANSFORM_TOOLS]
+
+    def check(self, state, option, params, ctx):
+        profile = load_json(ctx.s3(), state["profile_ref"])
+        problems, seen = [], set()
+        for item in params.row_operations:
+            if item.tool not in ROW_TOOLS:
+                problems.append(f"{item.tool!r} is not a row operation ({', '.join(ROW_TOOLS)})")
+                continue
+            if item.tool in seen:
+                problems.append(f"{item.tool} is listed twice")
+            seen.add(item.tool)
+            try:
+                p = catalog.validate(item.tool, item.params)
+            except catalog.CatalogError as e:
+                problems.append(str(e))
+                continue
+            if item.tool == "drop_missing_target" and p.target != state["target"]:
+                problems.append(f"drop_missing_target: the target is {state['target']}, not {p.target}")
+        if profile["target"]["missing"] and "drop_missing_target" not in seen:
+            problems.append(f"the target has {profile['target']['missing']} missing values: add drop_missing_target")
+        elif profile["target"].get("not_numbers") and state["task_type"] == "regression" and \
+                "drop_missing_target" not in seen:
+            problems.append(f"the target has {profile['target']['not_numbers']} values that are not numbers: "
+                            "add drop_missing_target")
+        try:
+            plan_columns(profile, [item.model_dump() for item in params.transforms])
+        except catalog.CatalogError as e:
+            problems.append(str(e))
+        return problems
+
+    def execute(self, state, option, params, ctx):
+        from pipeline.ingest import load_raw
+
+        s3 = ctx.s3()
+        frame, _ = load_raw(s3, state["dataset"])
+        reports = []
+        for item in params.row_operations:
+            frame, report = apply_row_operation(item.tool, item.params, frame, task_type=state["task_type"])
+            reports.append(report)
+        profile = load_json(s3, state["profile_ref"])
+        transforms = [item.model_dump() for item in params.transforms]
+        _, chains, ids = plan_columns(profile, transforms)
+        clean = store_frame(s3, state["run_id"], "clean", frame)
+        summary = {"rows_after": clean["rows"], "row_operations": reports, "features": len(chains),
+                   "transforms": len(transforms), "id_columns_dropped": ids}
+        updates = {"clean": clean, "plan": transforms, "row_operations": [item.model_dump() for item in
+                                                                           params.row_operations]}
+        return summary, [clean | {"kind": "clean_data"}], updates
+
+
+# --- 3. split ----------------------------------------------------------------------------------
+
+def _class_counts(values: pd.Series) -> list[dict]:
+    counts = values.astype(str).value_counts()
+    return [{"value": str(v), "count": int(c)} for v, c in counts.items()][:20]
+
+
+class Split(Step):
+    name, identity = "split", "data"
+
+    def facts(self, state, ctx):
+        frame = load_frame(ctx.s3(), state["clean"])
+        classification = state["task_type"] != "regression"
+        facts = {"rows": int(len(frame)), "task_type": state["task_type"], "seed": 2026,
+                 "stratified": classification,
+                 "class_counts": _class_counts(frame[state["target"]]) if classification else None}
+        summary = _lines(f"{len(frame)} rows after cleaning; task {state['task_type']}.",
+                         "The split is stratified on the target (class shares kept), seed 2026." if classification
+                         else "The split is random (regression), seed 2026.",
+                         "Classes: " + ", ".join(f"{c['value']} {c['count']}" for c in facts["class_counts"])
+                         if classification else "")
+        return facts, summary, None
+
+    def options(self, state):
+        return ["split"]
+
+    def check(self, state, option, params, ctx):
+        facts = state["current"]["facts"]
+        try:
+            catalog.validate("split", params.model_dump(), profile={"dataset": {"rows": facts["rows"]}, "columns": []})
+        except catalog.CatalogError as e:
+            return [str(e)]
+        if facts["class_counts"] and min(c["count"] for c in facts["class_counts"]) < 2:
+            return ["a class has a single row, so a stratified split is impossible"]
+        return []
+
+    def execute(self, state, option, params, ctx):
+        s3 = ctx.s3()
+        frame = load_frame(s3, state["clean"])
+        train, test, report = split_rows(frame, target=state["target"], task_type=state["task_type"],
+                                         test_size=params.test_size)
+        train_ref = store_frame(s3, state["run_id"], "train", train)
+        test_ref = store_frame(s3, state["run_id"], "test", test)
+        updates = {"train": train_ref, "test": test_ref, "split": report}
+        return report, [train_ref | {"kind": "train_data"}, test_ref | {"kind": "test_data"}], updates
+
+
+# --- 4. model choice ---------------------------------------------------------------------------
+
+class Model(Step):
+    name, identity = "model", "training"
+
+    def facts(self, state, ctx):
+        profile = load_json(ctx.s3(), state["profile_ref"])
+        _, chains, ids = plan_columns(profile, state["plan"])
+        columns = catalog.columns_of(profile)
+        gaps = [c for c, chain in chains.items() if (columns[c]["missing"] or "mixed_types" in columns[c]["flags"])
+                and not any(t in ("impute", "encode") for t, _ in chain)]
+        target = profile["target"]
+        facts = {"task_type": state["task_type"], "train_rows": state["train"]["rows"],
+                 "test_rows": state["test"]["rows"], "features": len(chains),
+                 "features_with_missing_values_left": gaps,
+                 "minority_share": target.get("minority_share"), "imbalance_ratio": target.get("imbalance_ratio")}
+        summary = _lines(
+            f"Task {state['task_type']}: {state['train']['rows']} training rows, {state['test']['rows']} test rows, "
+            f"{len(chains)} features after the cleaning plan.",
+            f"Columns that still have missing values (only the tree models handle them): {gaps}" if gaps else
+            "No missing values reach the model.",
+            f"Smallest class {target['minority_share']:.1%} of rows (imbalance {target['imbalance_ratio']}:1): "
+            "class_weight=balanced is available." if target.get("minority_share") is not None else "")
+        return facts, summary, state["profile_ref"]
+
+    def options(self, state):
+        return [name for name in catalog.for_task(state["task_type"], kind="model")
+                if not catalog.get(name).extra["baseline"]]
+
+    def check(self, state, option, params, ctx):
+        profile = load_json(ctx.s3(), state["profile_ref"])
+        try:
+            build_pipeline(profile, state["plan"], {"tool": option, "params": params.model_dump()})
+        except catalog.CatalogError as e:
+            return [str(e)]
+        return []
+
+    def execute(self, state, option, params, ctx):
+        model = {"tool": option, "params": params.model_dump()}
+        return {"model": option, "params": model["params"]}, [], {"model": model}
+
+
+# --- 5. train and evaluate ---------------------------------------------------------------------
+
+class Train(Step):
+    name, identity = "train", "training"
+
+    def facts(self, state, ctx):
+        facts = {"model": state["model"], "transforms": len(state["plan"]), "train_rows": state["train"]["rows"],
+                 "test_rows": state["test"]["rows"], "baseline": BASELINE[state["task_type"]],
+                 "sensitive": state.get("sensitive"), "metrics": catalog.for_task(state["task_type"], kind="metric")}
+        summary = _lines(
+            f"Train {state['model']['tool']} {state['model']['params'] or ''} with {len(state['plan'])} fitted "
+            f"transforms on {state['train']['rows']} rows; score on {state['test']['rows']} test rows.",
+            f"Baseline: {BASELINE[state['task_type']]}, trained the same way. Metrics: {', '.join(facts['metrics'])}.",
+            f"Per-group metrics for {state['sensitive']}." if state.get("sensitive") else "")
+        return facts, summary, None
+
+    def options(self, state):
+        return ["train_and_evaluate"]
+
+    def execute(self, state, option, params, ctx):
+        from tools.model_file import dump_model
+
+        s3 = ctx.s3()
+        profile = load_json(s3, state["profile_ref"])
+        train, test = load_frame(s3, state["train"]), load_frame(s3, state["test"])
+        target, task = state["target"], state["task_type"]
+        X_train, y_train = train.drop(columns=[target]), prepare_target(train[target], task)
+        X_test, y_test = test.drop(columns=[target]), prepare_target(test[target], task)
+        pipe = build_pipeline(profile, state["plan"], state["model"]).fit(X_train, y_train)
+        baseline = build_pipeline(profile, state["plan"], {"tool": BASELINE[task], "params": {}}).fit(X_train, y_train)
+        metrics, base = evaluate(pipe, X_test, y_test, task), evaluate(baseline, X_test, y_test, task)
+        groups = group_metrics(pipe, X_test, y_test, task, test[state["sensitive"]]) if state.get("sensitive") else None
+        cast = pipe.named_steps["cast"]
+        schema = {"target": target, "task_type": task, "features": features_of(pipe), "numeric": list(cast.numeric),
+                  "categorical": list(cast.categorical),
+                  "classes": [str(c) for c in pipe.classes_] if task != "regression" else None}
+        model_bytes = dump_model(pipe)
+        model_sha = sha256_bytes(model_bytes)
+        evaluation = {"metrics": metrics, "baseline": base, "groups": groups, "test_rows": int(len(test)),
+                      "train_rows": int(len(train))}
+        mlflow_run = _log_training(ctx.mlflow(), state, model_bytes, model_sha, schema, evaluation)
+        updates = {"training": {"metrics": metrics, "baseline": base, "groups": groups, "model_sha256": model_sha,
+                                "schema": schema, "mlflow": {"experiment": TRAIN_EXPERIMENT, "run_id": mlflow_run,
+                                                             "artifact": MODEL_ARTIFACT}}}
+        summary = {"metrics": metrics, "baseline": base, "model_sha256": model_sha, "mlflow_run": mlflow_run,
+                   "gap": groups["gap"] if groups else None}
+        return summary, [{"kind": "mlflow_run", "experiment": TRAIN_EXPERIMENT, "run_id": mlflow_run,
+                          "sha256": model_sha}], updates
+
+
+def _log_training(client, state, model_bytes, model_sha, schema, evaluation) -> str:
+    import tempfile
+    from pathlib import Path
+
+    experiment = client.get_experiment_by_name(TRAIN_EXPERIMENT)
+    if experiment is None:
+        raise RuntimeError(f"MLflow experiment {TRAIN_EXPERIMENT!r} is missing (created by mlflow-init)")
+    tags = {"run_id": state["run_id"], "pipeline": "agentic", "task_type": state["task_type"],
+            "target": state["target"], "model_sha256": model_sha, "dataset_sha256": state["dataset"]["sha256"],
+            "train_sha256": state["train"]["sha256"], "test_sha256": state["test"]["sha256"]}
+    run = client.create_run(experiment.experiment_id, run_name=state["run_id"], tags=tags).info.run_id
+    client.log_param(run, "model", state["model"]["tool"])
+    for name, value in state["model"]["params"].items():
+        client.log_param(run, f"model.{name}", value)
+    client.log_param(run, "transforms", len(state["plan"]))
+    for prefix, scores in (("test", evaluation["metrics"]), ("baseline", evaluation["baseline"])):
+        for name, value in scores.items():
+            if isinstance(value, (int, float)):
+                client.log_metric(run, f"{prefix}_{name}", value)
+    client.log_text(run, json.dumps(schema, indent=2), SCHEMA_ARTIFACT)
+    client.log_text(run, json.dumps(evaluation, indent=2), "evaluation.json")
+    client.log_text(run, json.dumps({"row_operations": state["row_operations"], "transforms": state["plan"],
+                                     "model": state["model"]}, indent=2), "plan.json")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / Path(MODEL_ARTIFACT).name
+        path.write_bytes(model_bytes)
+        client.log_artifact(run, str(path), str(Path(MODEL_ARTIFACT).parent))
+    client.set_terminated(run)
+    return run
+
+
+# --- 6. quality gate ---------------------------------------------------------------------------
+
+def gate_result(state) -> dict:
+    """Block K's gate (a hard floor): the model must score better than the Dummy baseline on
+    the task's main metric. Block L replaces it with the declarative gate (configs/)."""
+    task, training = state["task_type"], state["training"]
+    metric = PRIMARY[task]
+    model, baseline = training["metrics"].get(metric), training["baseline"].get(metric)
+    computed = model is not None and baseline is not None
+    better = computed and (model > baseline if higher_is_better(metric) else model < baseline)
+    rules = [
+        {"rule": "metric_computed", "passed": computed,
+         "detail": f"{metric} on the test rows: model {model}, baseline {baseline}"},
+        {"rule": "beats_baseline", "passed": bool(better),
+         "detail": f"{metric} {'higher' if higher_is_better(metric) else 'lower'} than the "
+                   f"{BASELINE[task]} baseline: {model} vs {baseline}"},
+    ]
+    return {"metric": metric, "model": model, "baseline": baseline, "rules": rules,
+            "passed": all(r["passed"] for r in rules)}
+
+
+class Gate(Step):
+    name, identity = "gate", "qa"
+
+    def facts(self, state, ctx):
+        result = gate_result(state)
+        data = json.dumps({"run_id": state["run_id"], "gate": result}, indent=2, sort_keys=True).encode()
+        # qa may write reports/ but not read it back: a repeat attempt references what it would write
+        ref = store_once(ctx.s3(), REPORTS_BUCKET, f"qa/{state['run_id']}/gate.json", data,
+                         {"run-id": state["run_id"]}, "application/json", readable=False)
+        summary = _lines(f"Gate {'PASSED' if result['passed'] else 'FAILED'}.",
+                         *[f"- {r['rule']}: {'passed' if r['passed'] else 'FAILED'} ({r['detail']})"
+                           for r in result["rules"]],
+                         "" if result["passed"] else "The gate is a hard floor: registration is not offered.")
+        return result | {"report": ref}, summary, ref
+
+    def options(self, state):
+        return ["approve_registration"] if state["current"]["facts"]["passed"] else []
+
+    def execute(self, state, option, params, ctx):
+        facts = state["current"]["facts"]
+        return {"approved": True, "gate_passed": facts["passed"]}, [], {"gate": facts}
+
+
+# --- 7. registry -------------------------------------------------------------------------------
+
+class Registry(Step):
+    name, identity = "registry", "registry"
+
+    def facts(self, state, ctx):
+        training = state["training"]
+        facts = {"mlflow_run": training["mlflow"]["run_id"], "model_sha256": training["model_sha256"],
+                 "metrics": training["metrics"], "gate_passed": state["gate"]["passed"],
+                 "features": len(training["schema"]["features"])}
+        summary = _lines(f"Candidate model {training['model_sha256'][:12]} from MLflow run {facts['mlflow_run']}.",
+                         f"Test metrics: {training['metrics']}.", "Gate passed; registration approved at the gate.")
+        return facts, summary, None
+
+    def options(self, state):
+        return ["register_candidate"]
+
+    def execute(self, state, option, params, ctx):
+        import tempfile
+        from pathlib import Path
+
+        from tools.model_file import load_model
+        from tools.registry import BUCKET, RegistryError, candidate_key, register_candidate
+
+        s3, training = ctx.s3(), state["training"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = ctx.mlflow().download_artifacts(training["mlflow"]["run_id"], training["mlflow"]["artifact"], tmp)
+            model_bytes = Path(path).read_bytes()
+        if sha256_bytes(model_bytes) != training["model_sha256"]:
+            raise RegistryError("the model file in MLflow does not match the hash training recorded")
+        load_model(model_bytes)  # refuse a file with untrusted types before it enters the registry
+        metadata_key = candidate_key(state["run_id"], "metadata.json")
+        try:
+            refs = register_candidate(s3, run_id=state["run_id"], model_bytes=model_bytes, metadata={
+                "pipeline": "agentic", "task_type": state["task_type"], "target": state["target"],
+                "schema": training["schema"], "metrics": training["metrics"], "baseline": training["baseline"],
+                "mlflow": training["mlflow"], "dataset": state["dataset"], "train": state["train"],
+                "test": state["test"], "gate": state["gate"]["report"]})
+            model, metadata = refs["model"], ref_of(refs["metadata"])
+        except RegistryError:
+            stored, info = get_json(s3, BUCKET, metadata_key)  # an earlier attempt of this step registered it
+            if stored["model"]["sha256"] != training["model_sha256"]:
+                raise
+            model, metadata = stored["model"], {"bucket": BUCKET, "key": metadata_key, "sha256": info["sha256"],
+                                                "version_id": info["version_id"]}
+        candidate = {"model": model, "metadata": metadata}
+        return {"candidate": metadata["key"], "model_sha256": model["sha256"]}, [
+            metadata | {"kind": "candidate"}], {"candidate": candidate}
+
+
+# --- 8. release --------------------------------------------------------------------------------
+
+class Release(Step):
+    name, identity = "release", "release"
+
+    def facts(self, state, ctx):
+        from tools.registry import get_production
+
+        production = get_production(ctx.s3())
+        facts = {"candidate": state["candidate"]["metadata"]["key"],
+                 "model_sha256": state["candidate"]["model"]["sha256"],
+                 "production": (production or {}).get("run_id")}
+        summary = _lines(f"Candidate {facts['candidate']} (model {facts['model_sha256'][:12]}).",
+                         f"In production: {facts['production'] or 'nothing'}.",
+                         "Releasing (canary on Kubernetes, then promotion approval) is reconnected in Block N.")
+        return facts, summary, None
+
+    def options(self, state):
+        return ["finish_without_release"]
+
+    def execute(self, state, option, params, ctx):
+        outcome = {"status": "finished", "step": "release",
+                   "reason": "model registered as a candidate, not released (release comes back in Block N)"}
+        return {"outcome": outcome["status"]}, [], {"outcome": outcome}
+
+
+STEPS = {s.name: s for s in (Ingest(), Cleaning(), Split(), Model(), Train(), Gate(), Registry(), Release())}

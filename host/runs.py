@@ -1,0 +1,217 @@
+"""Runs on the host: each run's folder, how the host runs the graph's containers, and the
+commands to start a run and look at it (standard library only).
+
+    python -m host.runs start <file.csv> [--by NAME]   ask the watcher to start a run
+    python -m host.runs status                          every run and where it stands
+    python -m host.runs show <run_id>                   the decision a run waits for: facts, options
+    python -m host.runs retry <run_id>                  let the watcher go on after a failure
+
+A run's folder, runs/<run_id>/ (MLOPS_RUNS_DIR, default <repo>/runs, not in git), is the
+mailbox between people and the watcher; the run itself (its checkpoint) is in the SQLite
+file on the graph-state volume, which only containers open:
+    start.json        the start request (file path, its SHA-256, who)
+    view.json         where the run stands, as the last container left it (status, step, the
+                      pending decision with its facts and options)
+    decision.json     a decision filed by host/decide.py, waiting for the watcher
+    rejected.json     decisions refused for the current pause (they go into its audit record)
+    decisions/        every decision handled: <n>-<step>-applied|rejected|stale.json
+    audit_stored.json the audit records the recorder has stored (their seq numbers)
+    failed.json       a failure: the watcher leaves the run alone until `retry`
+    events.log        what happened, one line each
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from host import containers
+from tools import run_record as rr
+
+RUNS_DIR = Path(os.environ.get("MLOPS_RUNS_DIR") or containers.ROOT / "runs")
+GRAPH_VOLUME = "mlops-graph-state"
+
+
+# --- a run's folder ------------------------------------------------------------------------------
+
+class RunDir:
+    def __init__(self, root: Path, run_id: str):
+        rr.check_run_id(run_id)
+        self.run_id, self.path = run_id, root / run_id
+
+    def file(self, name: str) -> Path:
+        return self.path / name
+
+    def read(self, name: str, default=None):
+        path = self.file(name)
+        return json.loads(path.read_text()) if path.exists() else default
+
+    def write(self, name: str, document) -> None:
+        """Atomic: a reader sees the old file or the new one, never half of it."""
+        self.path.mkdir(parents=True, exist_ok=True)
+        tmp = self.file(name + ".tmp")
+        tmp.write_text(json.dumps(document, indent=2, ensure_ascii=False))
+        tmp.replace(self.file(name))
+
+    def remove(self, name: str) -> None:
+        self.file(name).unlink(missing_ok=True)
+
+    def event(self, text: str) -> None:
+        self.path.mkdir(parents=True, exist_ok=True)
+        with self.file("events.log").open("a") as f:
+            f.write(f"{rr.utc_now()} {text}\n")
+
+    def archive_decision(self, decision: dict, step: str, status: str) -> None:
+        folder = self.path / "decisions"
+        folder.mkdir(parents=True, exist_ok=True)
+        n = len(list(folder.glob("*.json"))) + 1
+        (folder / f"{n:03d}-{step}-{status}.json").write_text(json.dumps(decision, indent=2, ensure_ascii=False))
+        self.remove("decision.json")
+
+
+def run_dirs(root: Path = RUNS_DIR) -> list[RunDir]:
+    if not root.exists():
+        return []
+    return [RunDir(root, p.name) for p in sorted(root.iterdir()) if p.is_dir() and rr.RUN_ID_PATTERN.match(p.name)]
+
+
+# --- running the graph's containers --------------------------------------------------------------
+
+class DockerRunner:
+    """The containers the watcher and the decide command start, each with one identity:
+    advance and check_decision in the step's service, status with no credentials and no
+    network, the audit records with the write-only recorder."""
+
+    def advance(self, identity: str, inputs: dict) -> dict:
+        return containers.run_task("advance", identity, inputs)
+
+    def check_decision(self, identity: str, inputs: dict) -> dict:
+        return containers.run_task("check_decision", identity, inputs, timeout=600)
+
+    def status(self) -> dict:
+        cmd = ["docker", "run", "--rm", "-i", "--network", "none", "-v", f"{GRAPH_VOLUME}:/state", containers.IMAGE,
+               "python", "-m", "pipeline.flow", "status"]
+        res = containers.run_container(cmd, {}, "status", timeout=300)
+        if res["status"] != "completed":
+            raise containers.PipelineError(f"could not read the runs' state: {res['error']}")
+        return res["result"]
+
+    def store_audit(self, records: list[dict]) -> list[dict]:
+        cmd = containers.COMPOSE + ["run", "--rm", "--no-deps", "-T", "recorder", "python", "-m", "tools.audit", "store"]
+        res = containers.run_container(cmd, records, "recorder", timeout=300)
+        if res["status"] != "completed":
+            raise containers.PipelineError(f"recorder failed: {res['error']}")
+        return res["result"]
+
+
+# --- commands ----------------------------------------------------------------------------------
+
+def request_start(csv: Path, by: str | None = None, root: Path = RUNS_DIR, *, build: bool = True) -> str:
+    """File a start request; the watcher starts the run. Builds the images first (stamped
+    with the commit), refusing uncommitted changes to what the images contain."""
+    csv = csv.resolve()
+    if not csv.is_file():
+        raise containers.PipelineError(f"no file {csv}")
+    commit, dirty = containers.git_state()
+    code = {"git_commit": commit, "git_dirty": dirty, "image_id": None}
+    if build:
+        if dirty:
+            raise containers.PipelineError("uncommitted changes in what the images contain: commit them first")
+        code["image_id"] = containers.build_image(commit)
+        subprocess.run(containers.COMPOSE + ["--profile", "pipeline", "build", "--quiet", "--build-arg",
+                                             f"GIT_COMMIT={commit}", "release"], check=True)
+    run_id = rr.new_run_id("agentic")
+    run = RunDir(root, run_id)
+    run.write("start.json", {"run_id": run_id, "csv": str(csv), "name": csv.name,
+                             "sha256": hashlib.sha256(csv.read_bytes()).hexdigest(),
+                             "trigger": containers.trigger(by) | {"code": code}, "requested_at": rr.utc_now()})
+    run.event(f"start requested: {csv.name}")
+    return run_id
+
+
+def start_inputs(start: dict) -> dict:
+    """What the data container receives to start the run: the file itself, checked against
+    the hash taken when the start was requested."""
+    data = Path(start["csv"]).read_bytes()
+    if hashlib.sha256(data).hexdigest() != start["sha256"]:
+        raise containers.PipelineError(f"{start['csv']} changed since the start was requested")
+    return {"run_id": start["run_id"], "start": {"file": {"name": start["name"],
+                                                           "data_b64": base64.b64encode(data).decode()},
+                                                  "trigger": start["trigger"]}}
+
+
+def describe_view(view: dict | None) -> str:
+    if not view:
+        return "not started yet"
+    if view["status"] == "waiting_decision":
+        return f"waiting for a decision at step {view['step']} ({view['identity']})"
+    if view["status"] == "ready":
+        return f"ready to continue at step {view['step']} ({view['identity']})"
+    outcome = view.get("outcome") or {}
+    return f"{view['status']}" + (f" at step {outcome.get('step')}: {outcome.get('reason')}" if outcome else "")
+
+
+def show(run: RunDir) -> str:
+    """The pending decision as a person reads it in a terminal (Streamlit from Block M)."""
+    view = run.read("view.json")
+    lines = [f"Run {run.run_id}: {describe_view(view)}"]
+    if run.read("failed.json"):
+        lines.append(f"FAILED: {run.read('failed.json')['error']}")
+    if not view or view["status"] != "waiting_decision":
+        return "\n".join(lines)
+    payload = view["pending"]["payload"]
+    lines += ["", f"Step {payload['step']}: facts", payload["summary"], "",
+              f"Recommendation: {payload['recommendation']['note']}", "", "Options (catalog tools):"]
+    for option in payload["options"]:
+        schema = payload["parameters"][option["option"]]
+        params = ", ".join(f"{name}{'' if name in schema['required'] else '?'}"
+                           for name in schema["properties"]) or "no parameters"
+        lines.append(f"  - {option['option']} ({params}): {option['description']}")
+    for tool in payload.get("tools") or []:
+        params = ", ".join(tool["parameters"]["properties"]) or "no parameters"
+        lines.append(f"      tool {tool['name']} ({params}): {tool['description']}")
+    for attempt in run.read("rejected.json", []):
+        lines.append(f"Refused earlier ({attempt['at']}, {attempt['by']}): {'; '.join(attempt['errors'])}")
+    lines += ["", f"Decide with: python -m host.decide {run.run_id} <option> '<JSON parameters>' --by \"Your Name\""]
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m host.runs", description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    start = sub.add_parser("start", help="ask the watcher to start a run on a CSV file")
+    start.add_argument("csv", type=Path)
+    start.add_argument("--by", help="who starts the run (default: git user.name)")
+    sub.add_parser("status", help="every run and where it stands")
+    for name in ("show", "retry"):
+        sub.add_parser(name).add_argument("run_id")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "start":
+            run_id = request_start(args.csv, args.by)
+            print(f"{run_id}: start requested; the watcher (python -m host.watcher) starts it")
+        elif args.command == "status":
+            for run in run_dirs():
+                failed = " [FAILED: retry with python -m host.runs retry]" if run.read("failed.json") else ""
+                print(f"{run.run_id}  {describe_view(run.read('view.json'))}{failed}")
+        elif args.command == "show":
+            print(show(RunDir(RUNS_DIR, args.run_id)))
+        elif args.command == "retry":
+            run = RunDir(RUNS_DIR, args.run_id)
+            if not run.read("failed.json"):
+                print(f"{args.run_id} has not failed", file=sys.stderr)
+                return 1
+            run.event(f"retry requested after: {run.read('failed.json')['error'][:300]}")
+            run.remove("failed.json")
+            print(f"{args.run_id}: the watcher will try again")
+    except (containers.PipelineError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

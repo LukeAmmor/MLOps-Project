@@ -10,12 +10,15 @@ for release_deploy).
 
 Phase 6 Block 1: moved from pipeline_classic/steps.py, without the credit-specific
 stages (data, training, qa: kept at tag classic-final) and without decision layers.
-Phase 7 adds the new steps' tasks (Block I: ingest, profile).
+Phase 7 adds the new steps' tasks (Block I: ingest, profile; Block K: the graph).
 
     task                  step      reads                              writes
+    advance               any step  the run's checkpoint (/state)      the checkpoint; what the run's nodes of
+                                                                       this identity write (pipeline/steps.py)
+    check_decision        any step  the run's checkpoint, the data     -
     ingest                data      the CSV file (in its inputs)       raw-data/datasets/<sha256>/<name>,
                                                                        processed-data/profiles/<run>/profile.json
-    profile               data      raw-data/datasets/<sha256>/<name>  processed-data/profiles/<run>/target/<col>-<hash>.json
+    profile               data      raw-data/datasets/<sha256>/<name>  processed-data/profiles/<run>/choices-<hash>.json
     register              registry  MLflow run                         models/candidates/<run>/model, metadata
     record_gate_decision  registry  reports/qa/<run>/                  models/candidates/<run>/gate_decision.json
     approve               registry  registry                           approval.json, production.json
@@ -48,7 +51,12 @@ from tools.run_record import check_run_id  # noqa: E402
 from tools.storage import get_json, s3_client, sha256_bytes  # noqa: E402
 
 CONFIGS = GATE_PATH.parent
+GRAPH_STEPS = frozenset({"data", "training", "qa", "registry", "release"})
 STEP_OF = {
+    # The graph tasks run in whichever step container owns the run's next node; pipeline/flow.py
+    # refuses to run a node of another identity.
+    "advance": GRAPH_STEPS,
+    "check_decision": GRAPH_STEPS,
     "ingest": "data",
     "profile": "data",
     "register": "registry",
@@ -61,6 +69,11 @@ STEP_OF = {
     "release_status": "release",
 }
 RELEASE_TASKS = {task for task, step in STEP_OF.items() if step == "release"}
+
+
+def runs_in(task: str, step: str | None) -> bool:
+    allowed = STEP_OF[task]
+    return step in allowed if isinstance(allowed, frozenset) else step == allowed
 
 
 def load_gate_ref(ref: dict) -> dict:
@@ -91,7 +104,7 @@ def profile_key(run_id: str, choices: dict | None = None) -> str:
     return base + f"choices-{sha256_bytes(canonical.encode())[:12]}.json"
 
 
-def _store_profile(s3, run_id: str, profile: dict, choices: dict | None = None) -> dict:
+def store_profile(s3, run_id: str, profile: dict, choices: dict | None = None) -> dict:
     """Write-once next to the run; the same choices profiled twice in a run are read back."""
     from tools.storage import exists, put_json
 
@@ -105,22 +118,53 @@ def _store_profile(s3, run_id: str, profile: dict, choices: dict | None = None) 
     return {k: ref[k] for k in ("bucket", "key", "sha256", "version_id")}
 
 
-def task_ingest(inp: dict) -> dict:
-    """{"run_id", "file": {"name", "data_b64"}} -> the stored raw file and its profile. The
-    file comes in the inputs: the host or the interface reads it, the data step stores it."""
+def stored_upload(s3, file: dict) -> dict:
+    """Read the uploaded CSV (refusing what load_csv refuses) and keep it as received, by hash."""
     import base64
 
     from pipeline.ingest import load_csv, store_raw
+
+    data = base64.b64decode(file["data_b64"], validate=True)
+    frame, info = load_csv(data, file["name"])
+    raw = store_raw(s3, data, info)
+    return {k: raw[k] for k in ("bucket", "key", "sha256", "version_id")} | {"info": info}
+
+
+# --- the graph (Block K, pipeline/flow.py) -------------------------------------------------------
+
+def task_advance(inp: dict, ctx=None) -> dict:
+    """{"run_id", "start": {"file": {"name", "data_b64"}, "trigger"}} to start a run (data step):
+    the file is stored first, so only its reference enters the run's state.
+    {"run_id", "decision": {...}} or {"run_id"} to continue it (flow.advance)."""
+    from pipeline.flow import advance, default_ctx
+
+    ctx = ctx or default_ctx(os.environ["PIPELINE_STEP"])
+    if "start" in inp:
+        start = inp["start"]
+        dataset = start.get("dataset") or stored_upload(ctx.s3(), start["file"])
+        inp = {"run_id": inp["run_id"], "start": {"dataset": dataset, "trigger": start["trigger"]}}
+    return {"outputs": advance(ctx, inp)}
+
+
+def task_check_decision(inp: dict, ctx=None) -> dict:
+    """{"run_id", "decision"} -> {"status": "valid" | "rejected", ...}; the run is not changed."""
+    from pipeline.flow import check_decision, default_ctx
+
+    return {"outputs": check_decision(ctx or default_ctx(os.environ["PIPELINE_STEP"]), inp)}
+
+
+def task_ingest(inp: dict) -> dict:
+    """{"run_id", "file": {"name", "data_b64"}} -> the stored raw file and its profile. The
+    file comes in the inputs: the host or the interface reads it, the data step stores it."""
+    from pipeline.ingest import load_raw
     from pipeline.profiling import build_profile
 
-    data = base64.b64decode(inp["file"]["data_b64"], validate=True)
-    frame, info = load_csv(data, inp["file"]["name"])
     s3 = s3_client()
-    raw = store_raw(s3, data, info)
+    dataset = stored_upload(s3, inp["file"])
+    frame, info = load_raw(s3, dataset)
     profile = build_profile(frame, info)
-    ref = _store_profile(s3, inp["run_id"], profile)
-    return {"outputs": {"dataset": {k: raw[k] for k in ("bucket", "key", "sha256", "version_id")} | {"info": info},
-                        "profile_ref": ref, "profile": profile},
+    ref = store_profile(s3, inp["run_id"], profile)
+    return {"outputs": {"dataset": dataset, "profile_ref": ref, "profile": profile},
             "artifacts": [ref | {"kind": "profile"}]}
 
 
@@ -135,7 +179,7 @@ def task_profile(inp: dict) -> dict:
     frame, info = load_raw(s3, inp["dataset"])
     choices = {"target": inp["target"], "kinds": inp.get("kinds") or {}, "task_type": inp.get("task_type")}
     profile = build_profile(frame, info, **choices)
-    ref = _store_profile(s3, inp["run_id"], profile, choices)
+    ref = store_profile(s3, inp["run_id"], profile, choices)
     return {"outputs": {"profile_ref": ref, "profile": profile}, "artifacts": [ref | {"kind": "target_profile"}]}
 
 
@@ -270,6 +314,8 @@ def task_release_status(inp: dict) -> dict:
 
 
 TASKS = {
+    "advance": task_advance,
+    "check_decision": task_check_decision,
     "ingest": task_ingest,
     "profile": task_profile,
     "register": task_register,
@@ -300,7 +346,7 @@ def main() -> int:
         return 2
     task = sys.argv[1]
     step = os.environ.get("PIPELINE_STEP")
-    if step != STEP_OF[task]:
+    if not runs_in(task, step):
         print(f"task {task} runs in the {STEP_OF[task]} step, not in {step!r}", file=sys.stderr)
         return 2
     inputs = json.load(sys.stdin)
