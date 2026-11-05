@@ -4,7 +4,8 @@ config (configs/quality_gate.yaml).
 Data-stage tests run each fault scenario with its real parameters from
 experiments/datasets.yaml on synthetic data, so they also pin down which rule
 is expected to stop which fault (experiments/scenarios.md), under the study gate
-and under the ablation that enables the group-distribution rule.
+and with every rule on (the group-distribution rule too, as the Phase 5 ablation gate
+had it; that file went in Phase 6 Block 1, kept at tag classic-final).
 """
 import copy
 import json
@@ -20,10 +21,8 @@ from tools.quality_gate import GATE_PATH, RULE_PARAMS, GateConfigError, evaluate
 
 ROOT = Path(__file__).resolve().parent.parent
 GATE = load_gate()
-ABLATION_PATH = ROOT / "configs" / "ablations" / "group_distribution_on.yaml"
-ALL_ON = load_gate(ABLATION_PATH)
 # Off in the study gate on purpose: the biased sample is the failure it does not
-# anticipate (experiments/scenarios.md). The ablation above switches it on.
+# anticipate (experiments/scenarios.md). ALL_ON below switches it on.
 OFF_IN_STUDY_GATE = {"group_distribution"}
 TARGET, SENSITIVE = GATE["target"], GATE["sensitive_feature"]
 SCENARIOS = load_config()["scenarios"]
@@ -55,6 +54,9 @@ def with_rules(enabled: dict[str, bool]) -> dict:
     return gate
 
 
+ALL_ON = with_rules({"group_distribution": True})
+
+
 # --- config -----------------------------------------------------------------------
 
 def test_config_is_valid_complete_and_hashed():
@@ -66,11 +68,7 @@ def test_config_is_valid_complete_and_hashed():
     assert GATE["stages"]["data"]["required_schema"]["columns"] == CANONICAL_COLUMNS
 
 
-def test_ablation_differs_from_the_study_gate_only_by_the_group_rule():
-    expected = copy.deepcopy(GATE)
-    expected["stages"]["data"]["group_distribution"]["enabled"] = True
-    assert {k: v for k, v in ALL_ON.items() if k != "sha256"} == {k: v for k, v in expected.items() if k != "sha256"}
-    assert ALL_ON["sha256"] != GATE["sha256"]
+def test_all_on_enables_every_rule():
     assert all(p["enabled"] for rules in ALL_ON["stages"].values() for p in rules.values())
 
 
@@ -113,7 +111,7 @@ def test_clean_data_passes_every_rule():
     json.dumps(result)  # recorded as is in the run record
 
 
-@pytest.mark.parametrize("gate", ["study", "ablation"])
+@pytest.mark.parametrize("gate", ["study", "all_on"])
 @pytest.mark.parametrize("scenario, failing", [
     ("fault-missing-values", {"max_missing_ratio"}),
     ("fault-duplicates", {"max_duplicate_ratio"}),
