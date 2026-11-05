@@ -75,7 +75,7 @@ Phase 10, Delivery (Dec 11 to 24)
 
 ## Status
 - Phases 1 to 5 (old direction): closed, see History.
-- Phase 6 Block 0 (tag classic-final, inventory): in progress (2026-11-05).
+- Phase 6 Block 0 (tag classic-final, inventory): done (2026-11-05). Report in docs/phase6_block0_inventory.md. Block 1 waits for the owner's answers to its section 7 (Q1 to Q7).
 
 ## Environment
 - Windows with WSL2 Ubuntu. All work happens in ~/MLOps-Project inside Ubuntu.
