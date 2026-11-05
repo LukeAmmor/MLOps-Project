@@ -36,7 +36,11 @@ RUN pip install --no-deps -r /tmp/requirements.lock.txt \
     && pip check \
     && rm /tmp/requirements.lock.txt
 
-RUN useradd --uid 10010 --user-group --create-home pipeline
+RUN useradd --uid 10010 --user-group --create-home pipeline \
+    && install -d -m 0700 -o pipeline -g pipeline /state
+
+# /state: where the step containers mount the volume holding paused runs (the LangGraph
+# checkpoints, pipeline/flow.py). A new named volume takes this directory's owner.
 
 # Code is baked into the image (rebuild after changes) so a run is reproducible
 # from the image alone.
