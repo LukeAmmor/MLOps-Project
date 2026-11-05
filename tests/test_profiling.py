@@ -50,7 +50,7 @@ def messy():
 
 
 def kinds(profile: dict) -> dict:
-    return {c["name"]: c["kind"] for c in profile["columns"]}
+    return {c["name"]: c["final_kind"] for c in profile["columns"]}
 
 
 def test_column_kinds_of_a_messy_file(messy):
@@ -80,7 +80,7 @@ def test_dataset_level_facts(messy):
 
 def test_profile_is_strict_json_with_a_schema_version(messy):
     profile = build_profile(*messy, target="prix")
-    assert profile["schema_version"] == profiling.SCHEMA_VERSION == 1
+    assert profile["schema_version"] == profiling.SCHEMA_VERSION == 2
     assert json.loads(json.dumps(profile, allow_nan=False)) == profile
 
 
@@ -112,8 +112,61 @@ def test_kind_rules(values, kind):
 def test_values_that_differ_only_in_case_are_flagged():
     profile = build_profile(frame_of(flag=["True", "TRUE", "false", "True"] * 5, x=[str(i % 4) for i in range(20)]))
     column = profile["columns"][0]
-    assert column["kind"] == "boolean" and "mixed_case" in column["flags"]
+    assert column["final_kind"] == "boolean" and "mixed_case" in column["flags"]
     assert any(i["code"] == "mixed_case" and i["column"] == "flag" for i in profile["issues"])
+
+
+def test_the_person_can_retype_a_column_and_both_kinds_are_kept(messy):
+    frame, info = messy
+    profile = build_profile(frame, info, kinds={"Client ID": "text", "code_postal": "categorical"})
+    columns = {c["name"]: c for c in profile["columns"]}
+    assert (columns["Client ID"]["inferred_kind"], columns["Client ID"]["final_kind"]) == ("id", "text")
+    assert (columns["code_postal"]["inferred_kind"], columns["code_postal"]["final_kind"]) == ("numeric", "categorical")
+    assert "numeric" not in columns["code_postal"] and columns["code_postal"]["top_values"]
+    assert columns["âge"]["inferred_kind"] == columns["âge"]["final_kind"] == "numeric"
+    assert profile["dataset"]["retyped"] == {"Client ID": {"from": "id", "to": "text"},
+                                             "code_postal": {"from": "numeric", "to": "categorical"}}
+    assert not any(i["code"] == "id_column" for i in profile["issues"])   # no longer an identifier
+    assert "Retyped by the person: Client ID id->text, code_postal numeric->categorical" in summarize(profile)
+    assert "code_postal | categorical (inferred numeric)" in summarize(profile)
+    marked = build_profile(frame, info, kinds={"âge": "id"})
+    assert next(c for c in marked["columns"] if c["name"] == "âge")["id_reason"] == "retyped by the person"
+
+
+def test_a_numeric_id_retyped_numeric_gets_numeric_facts():
+    profile = build_profile(frame_of(row=[str(i) for i in range(1, 31)], y=["a", "b", "c"] * 10),
+                            kinds={"row": "numeric"})
+    row = profile["columns"][0]
+    assert (row["inferred_kind"], row["final_kind"]) == ("id", "numeric")
+    assert row["numeric"]["min"] == 1 and row["numeric"]["max"] == 30 and "id_reason" not in row
+
+
+@pytest.mark.parametrize("kinds, message", [
+    ({"commentaire": "numeric"}, "commentaire: fewer than half of its values are numbers"),
+    ({"segment": "boolean"}, "exactly two distinct values"),
+    ({"commentaire": "categorical"}, "more than 50 categories"),
+    ({"prix": "constant"}, "not 'constant'"),
+    ({"prix": "datetime"}, "not 'datetime'"),
+    ({"nope": "numeric"}, "unknown column 'nope'"),
+])
+def test_a_retyping_the_values_do_not_allow_is_refused(messy, kinds, message):
+    frame, info = messy
+    with pytest.raises(profiling.ProfileError, match=message):
+        build_profile(frame, info, kinds=kinds)
+
+
+def test_the_person_can_pick_an_alternative_task_type():
+    frame = frame_of(x=[str(i) for i in range(40)], y=[str(i % 5) for i in range(40)])
+    detected = build_profile(frame, target="y")["target"]
+    assert detected["task_type"] == "multiclass" and detected["alternatives"] == ["regression"]
+    chosen = build_profile(frame, target="y", task_type="regression")
+    target = chosen["target"]
+    assert (target["task_type"], target["inferred_task_type"], target["alternatives"]) == \
+        ("regression", "multiclass", ["multiclass"])
+    assert "distribution" in target and "class_counts" not in target
+    assert "y: regression (chosen by the person; detected multiclass" in summarize(chosen)
+    with pytest.raises(profiling.ProfileError, match="task type 'regression' is not possible here"):
+        build_profile(frame_of(x=[str(i) for i in range(10)], y=["a", "b"] * 5), target="y", task_type="regression")
 
 
 def test_a_name_marks_an_id_only_when_values_are_mostly_distinct():
@@ -293,15 +346,19 @@ def test_ingest_task_stores_the_file_and_the_profile_with_the_run(s3):
     assert out["dataset"]["key"].startswith("datasets/") and out["dataset"]["info"]["encoding"] == "latin-1"
     assert out["profile_ref"]["key"] == f"profiles/{RUN_ID}/profile.json"
     assert s3.keys("processed-data") == [f"profiles/{RUN_ID}/profile.json"]
-    assert out["profile"]["target"] is None and out["profile"]["schema_version"] == 1
+    assert out["profile"]["target"] is None and out["profile"]["schema_version"] == 2
     assert result["artifacts"] == [out["profile_ref"] | {"kind": "profile"}]
     json.dumps(result, allow_nan=False)
 
     target = tasks.run("profile", {"run_id": RUN_ID, "dataset": out["dataset"], "target": "prix"})["outputs"]
     assert target["profile"]["target"]["task_type"] == "regression"
-    assert target["profile_ref"]["key"].startswith(f"profiles/{RUN_ID}/target/prix-")
+    assert target["profile_ref"]["key"].startswith(f"profiles/{RUN_ID}/choices-")
     again = tasks.run("profile", {"run_id": RUN_ID, "dataset": out["dataset"], "target": "prix"})["outputs"]
     assert again["profile_ref"] == target["profile_ref"]  # same analysis: read back, not rewritten
+    retyped = tasks.run("profile", {"run_id": RUN_ID, "dataset": out["dataset"], "target": "prix",
+                                    "kinds": {"segment": "text"}})["outputs"]
+    assert retyped["profile_ref"]["key"] != target["profile_ref"]["key"]   # other choices, other file
+    assert kinds(retyped["profile"])["segment"] == "text"
 
 
 def test_ingest_refusal_stores_nothing(s3):

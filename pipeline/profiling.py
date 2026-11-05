@@ -38,6 +38,13 @@ almost perfectly correlated with a numeric or binary target (|r| >= 0.95), or (c
 classification target, with at most 50 distinct values, gives the right class in at least
 99% of rows and removes at least 90% of the errors of always guessing the most common
 class. A name that contains the target's name is a weaker, low-severity signal.
+
+The person can retype any column (build_profile(..., kinds={"zip": "categorical"})): each
+column keeps "inferred_kind" (the rules above) and "final_kind" (the person's choice, or
+the inferred kind); everything after the ingest step, the tool catalog included, reads
+final_kind only. A retyping is refused when the values cannot have that kind (see
+check_kind). Likewise the person may pick the target's task type among the detected one
+and its alternatives (target "inferred_task_type" and "task_type").
 """
 import math
 import re
@@ -45,8 +52,10 @@ import re
 import numpy as np
 import pandas as pd
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: inferred_kind and final_kind per column (person may retype), task type choice
 KINDS = ("numeric", "categorical", "boolean", "datetime", "text", "id", "constant")
+RETYPE_KINDS = ("numeric", "categorical", "boolean", "text", "id")   # what a person may retype a column to
+RETYPE_NUMERIC_SHARE = 0.5  # a column retyped numeric: at least half its values must read as numbers
 
 NUMERIC_SHARE = 0.95
 DATETIME_SHARE = 0.95
@@ -163,17 +172,40 @@ def infer_kind(name: str, values: pd.Series) -> tuple[str, dict]:
     return "categorical", evidence
 
 
-def profile_column(name: str, values: pd.Series, position: int) -> dict:
+class ProfileError(ValueError):
+    """A retyping or a task type the values do not allow. The message says why."""
+
+
+def check_kind(values: pd.Series, kind: str) -> str | None:
+    """Why a column cannot be retyped to kind, or None if it can."""
+    present = values.dropna().astype(str)
+    if kind not in RETYPE_KINDS:
+        return f"a column can be retyped to {', '.join(RETYPE_KINDS)}, not {kind!r}"
+    if kind == "numeric" and (as_numbers(present).notna().mean() if len(present) else 0) < RETYPE_NUMERIC_SHARE:
+        return "fewer than half of its values are numbers"
+    if kind == "boolean" and present.nunique() != 2:
+        return f"a boolean column has exactly two distinct values, this one has {present.nunique()}"
+    if kind == "categorical" and present.nunique() > MAX_CATEGORIES:
+        return f"{present.nunique()} distinct values: more than {MAX_CATEGORIES} categories (retype it to text)"
+    return None
+
+
+def profile_column(name: str, values: pd.Series, position: int, final_kind: str | None = None) -> dict:
+    """One column's facts. final_kind: the person's retyping (already checked), else inferred."""
     rows = len(values)
     present = values.dropna().astype(str)
     missing = rows - len(present)
-    kind, evidence = infer_kind(name, values)
-    column = {"name": name, "position": position, "kind": kind, "missing": int(missing),
+    inferred, evidence = infer_kind(name, values)
+    kind = final_kind or inferred
+    column = {"name": name, "position": position, "inferred_kind": inferred, "final_kind": kind,
+              "missing": int(missing),
               "missing_rate": _round(missing / rows if rows else 0), "unique": int(present.nunique()),
               "unique_ratio": _round(present.nunique() / len(present)) if len(present) else 0.0,
               "examples": [_short(v) for v in present.drop_duplicates().head(EXAMPLES)], "flags": []}
-    if evidence.get("id_reason"):
+    if evidence.get("id_reason") and kind == "id":
         column["id_reason"] = evidence["id_reason"]
+    elif kind == "id":
+        column["id_reason"] = "retyped by the person"
     if kind in ("categorical", "boolean"):
         column["top_values"] = _top_values(present)
         if present.str.lower().nunique() < present.nunique():
@@ -287,14 +319,23 @@ def leakage(frame: pd.DataFrame, target: str, task_type: str, kinds: dict[str, s
     return flags
 
 
-def target_analysis(frame: pd.DataFrame, target: str, kinds: dict[str, str]) -> dict:
-    """Task type, class balance or distribution, and suspected leakage for a chosen target."""
+def target_analysis(frame: pd.DataFrame, target: str, kinds: dict[str, str], task_type: str | None = None) -> dict:
+    """Task type, class balance or distribution, and suspected leakage for a chosen target.
+    task_type: the person's choice, which must be the detected type or one of its alternatives."""
     if target not in frame.columns:
-        raise ValueError(f"no column named {target!r}")
+        raise ProfileError(f"no column named {target!r}")
     y = frame[target]
     task = detect_task(y, kinds[target])
+    inferred = task["task_type"]
+    if task_type is not None and task_type != inferred:
+        if task_type not in task["alternatives"]:
+            allowed = [inferred, *task["alternatives"]]
+            raise ProfileError(f"target {target}: task type {task_type!r} is not possible here ({task['rule']}); "
+                               f"possible: {allowed}")
+        task = {**task, "task_type": task_type, "alternatives": [inferred] + [a for a in task["alternatives"]
+                                                                              if a != task_type]}
     present = y.dropna().astype(str)
-    out = {"column": target, **task, "missing": int(y.isna().sum())}
+    out = {"column": target, **task, "inferred_task_type": inferred, "missing": int(y.isna().sum())}
     if task["task_type"] in ("binary", "multiclass"):
         counts = present.value_counts()
         out["class_counts"] = [{"value": _short(v), "count": int(c), "share": _round(c / len(present))}
@@ -316,7 +357,7 @@ def target_candidates(frame: pd.DataFrame, columns: list[dict], n: int = 5) -> l
     last = len(columns) - 1
     scored = []
     for column in columns:
-        if column["kind"] in ("id", "constant", "text", "datetime"):
+        if column["final_kind"] in ("id", "constant", "text", "datetime"):
             continue
         signals, score = [], 0
         if column["position"] == last:
@@ -331,7 +372,7 @@ def target_candidates(frame: pd.DataFrame, columns: list[dict], n: int = 5) -> l
         if column["missing"] == 0:
             signals.append("no missing values")
             score += 1
-        task = detect_task(frame[column["name"]], column["kind"])
+        task = detect_task(frame[column["name"]], column["final_kind"])
         scored.append({"column": column["name"], "score": score, "signals": signals,
                        "task_type": task["task_type"]})
     scored.sort(key=lambda c: (-c["score"], -next(x["position"] for x in columns if x["name"] == c["column"])))
@@ -380,9 +421,9 @@ def find_issues(profile: dict) -> list[dict]:
             add("medium", "some_missing", f"{name}: {c['missing_rate']:.1%} missing", name)
         elif c["missing"]:
             add("low", "few_missing", f"{name}: {c['missing']} missing", name)
-        if c["kind"] == "id":
+        if c["final_kind"] == "id":
             add("medium", "id_column", f"{name}: looks like an identifier ({c['id_reason']})", name)
-        if c["kind"] == "constant" and "all_missing" not in c["flags"]:
+        if c["final_kind"] == "constant" and "all_missing" not in c["flags"]:
             add("medium", "constant", f"{name}: a single value, carries no information", name)
         if "mixed_types" in c["flags"]:
             bad = c.get("non_numeric")
@@ -391,10 +432,10 @@ def find_issues(profile: dict) -> list[dict]:
         if "mixed_case" in c["flags"]:
             add("medium", "mixed_case", f"{name}: some values differ only in letter case (e.g. 'Yes' and 'yes'); "
                                         "a model counts them as different values", name)
-        if c["kind"] == "text":
+        if c["final_kind"] == "text":
             add("medium", "high_cardinality", f"{name}: {c['unique']} distinct text values (free text or too "
                                                "many categories to encode)", name)
-        if c["kind"] == "datetime":
+        if c["final_kind"] == "datetime":
             add("low", "datetime", f"{name}: dates, not used by the models as they are", name)
         if "outliers" in c["flags"]:
             add("low", "outliers", f"{name}: {c['numeric']['outlier_share']:.1%} of values outside 1.5 IQR", name)
@@ -409,10 +450,19 @@ def find_issues(profile: dict) -> list[dict]:
 
 # --- profile ---------------------------------------------------------------------------------
 
-def build_profile(frame: pd.DataFrame, info: dict | None = None, target: str | None = None) -> dict:
-    """The full profile (JSON-safe). info: what load_csv recorded (name, sha256, encoding...)."""
-    columns = [profile_column(name, frame[name], i) for i, name in enumerate(frame.columns)]
-    kinds = {c["name"]: c["kind"] for c in columns}
+def build_profile(frame: pd.DataFrame, info: dict | None = None, target: str | None = None,
+                  kinds: dict[str, str] | None = None, task_type: str | None = None) -> dict:
+    """The full profile (JSON-safe). info: what load_csv recorded (name, sha256, encoding...).
+    kinds: the person's retypings {column: kind}; task_type: the person's choice for the target.
+    Raises ProfileError, with every problem, if a retyping or the task type is not possible."""
+    kinds = dict(kinds or {})
+    problems = [f"unknown column {c!r}" for c in kinds if c not in frame.columns]
+    problems += [f"{c}: {why}" for c, k in kinds.items() if c in frame.columns
+                 for why in [check_kind(frame[c], k)] if why]
+    if problems:
+        raise ProfileError("retyping refused: " + "; ".join(problems))
+    columns = [profile_column(name, frame[name], i, kinds.get(name)) for i, name in enumerate(frame.columns)]
+    kinds = {c["name"]: c["final_kind"] for c in columns}
     rows = len(frame)
     duplicates = int(frame.duplicated().sum())
     missing_cells = int(frame.isna().sum().sum())
@@ -425,13 +475,15 @@ def build_profile(frame: pd.DataFrame, info: dict | None = None, target: str | N
                     "missing_cells": missing_cells,
                     "missing_share": _round(missing_cells / frame.size if frame.size else 0),
                     "rows_with_missing": int(frame.isna().any(axis=1).sum()),
-                    "kinds": {k: sum(c["kind"] == k for c in columns) for k in KINDS if any(c["kind"] == k
-                                                                                           for c in columns)}},
+                    "kinds": {k: sum(c["final_kind"] == k for c in columns) for k in KINDS
+                              if any(c["final_kind"] == k for c in columns)},
+                    "retyped": {c["name"]: {"from": c["inferred_kind"], "to": c["final_kind"]} for c in columns
+                                if c["final_kind"] != c["inferred_kind"]}},
         "load": {k: info[k] for k in ("encoding", "separator", "bytes", "names_stripped", "decimal_comma_columns",
                                       "question_marks_as_missing") if k in info},
         "columns": columns,
         "target_candidates": target_candidates(frame, columns),
-        "target": target_analysis(frame, target, kinds) if target is not None else None,
+        "target": target_analysis(frame, target, kinds, task_type) if target is not None else None,
     }
     profile["issues"] = find_issues(profile)
     return profile
@@ -444,7 +496,8 @@ SUMMARY_MAX_CHARS = 7000  # about 2,300 tokens at agents/llm.py's 3 characters p
 
 
 def _column_line(c: dict) -> str:
-    parts = [f"{_short(c['name'])} | {c['kind']} | missing {c['missing_rate']:.1%} | {c['unique']} distinct"]
+    kind = c["final_kind"] + (f" (inferred {c['inferred_kind']})" if c["final_kind"] != c["inferred_kind"] else "")
+    parts = [f"{_short(c['name'])} | {kind} | missing {c['missing_rate']:.1%} | {c['unique']} distinct"]
     if c.get("numeric"):
         s = c["numeric"]
         parts.append(f"range {s['min']}..{s['max']}, mean {s['mean']}, median {s['median']}")
@@ -486,10 +539,15 @@ def summarize(profile: dict, max_chars: int = SUMMARY_MAX_CHARS) -> str:
     data = profile["dataset"]
     head = [f"Dataset {data['name'] or '(unnamed)'}: {data['rows']} rows, {data['columns']} columns, "
             f"{data['duplicate_rows']} duplicate rows, {data['missing_share']:.1%} of cells missing. "
-            "Kinds: " + ", ".join(f"{k} {n}" for k, n in data["kinds"].items()) + "."]
+            "Kinds: " + ", ".join(f"{k} {n}" for k, n in data["kinds"].items()) + "." +
+            (" Retyped by the person: " + ", ".join(f"{_short(c)} {r['from']}->{r['to']}"
+                                                   for c, r in data["retyped"].items()) + "." if data["retyped"] else "")]
     target = profile.get("target")
     if target:
-        line = f"Target {target['column']}: {target['task_type']} ({target['rule']})"
+        chosen = target["task_type"] != target["inferred_task_type"]
+        line = (f"Target {target['column']}: {target['task_type']}" +
+                (f" (chosen by the person; detected {target['inferred_task_type']}: {target['rule']})" if chosen
+                 else f" ({target['rule']})"))
         if target.get("class_counts"):
             line += "; classes " + ", ".join(f"{c['value']} {c['share']:.1%}" for c in target["class_counts"][:10])
         elif target.get("distribution"):

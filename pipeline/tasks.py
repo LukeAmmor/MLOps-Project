@@ -81,20 +81,21 @@ def load_gate_ref(ref: dict) -> dict:
 PROFILE_BUCKET = "processed-data"
 
 
-def profile_key(run_id: str, target: str | None = None) -> str:
-    from pipeline.ingest import safe_name
-
+def profile_key(run_id: str, choices: dict | None = None) -> str:
+    """profiles/<run>/profile.json before any choice; with the person's choices (target,
+    retypings, task type), one file per distinct set of choices, named by their hash."""
     base = f"profiles/{check_run_id(run_id)}/"
-    if target is None:
+    if not choices:
         return base + "profile.json"
-    return base + f"target/{safe_name(target)[:60]}-{sha256_bytes(target.encode())[:8]}.json"  # names may clash once cleaned
+    canonical = json.dumps(choices, sort_keys=True, separators=(",", ":"))
+    return base + f"choices-{sha256_bytes(canonical.encode())[:12]}.json"
 
 
-def _store_profile(s3, run_id: str, profile: dict, target: str | None = None) -> dict:
-    """Write-once next to the run; the same target analysed twice in a run is read back."""
+def _store_profile(s3, run_id: str, profile: dict, choices: dict | None = None) -> dict:
+    """Write-once next to the run; the same choices profiled twice in a run are read back."""
     from tools.storage import exists, put_json
 
-    key = profile_key(run_id, target)
+    key = profile_key(run_id, choices)
     if exists(s3, PROFILE_BUCKET, key):
         stored, info = get_json(s3, PROFILE_BUCKET, key)
         if stored != profile:
@@ -124,15 +125,17 @@ def task_ingest(inp: dict) -> dict:
 
 
 def task_profile(inp: dict) -> dict:
-    """{"run_id", "dataset": stored raw file ref, "target"} -> the profile with the target's
-    analysis (task type, class balance or distribution, suspected leakage)."""
+    """{"run_id", "dataset": stored raw file ref, "target", optional "kinds" (the person's
+    retypings) and "task_type"} -> the profile with the target's analysis (task type, class
+    balance or distribution, suspected leakage)."""
     from pipeline.ingest import load_raw
     from pipeline.profiling import build_profile
 
     s3 = s3_client()
     frame, info = load_raw(s3, inp["dataset"])
-    profile = build_profile(frame, info, target=inp["target"])
-    ref = _store_profile(s3, inp["run_id"], profile, inp["target"])
+    choices = {"target": inp["target"], "kinds": inp.get("kinds") or {}, "task_type": inp.get("task_type")}
+    profile = build_profile(frame, info, **choices)
+    ref = _store_profile(s3, inp["run_id"], profile, choices)
     return {"outputs": {"profile_ref": ref, "profile": profile}, "artifacts": [ref | {"kind": "target_profile"}]}
 
 
