@@ -200,6 +200,7 @@ def test_a_full_run_driven_by_scripted_decisions(setup):
     audit_run = runner.mlflow.search_runs([runner.mlflow.get_experiment_by_name(audit.EXPERIMENT).experiment_id],
                                           filter_string=f"tags.run_id = '{RUN_A}'")[0]
     assert len(runner.mlflow.list_artifacts(audit_run.info.run_id, "audit")) == 8
+    assert audit_run.info.status == "FINISHED"     # closed by the release record
 
     # what the run produced: cleaned and split data, a scored model, a registered candidate
     results = {r["step"]: r["result"]["summary"] for r in records}
@@ -375,10 +376,36 @@ def test_a_container_refuses_another_identitys_step(setup):
     watcher = Watcher(runner, runs, log=lambda *_: None)
     watcher.resync()
     drain(watcher)
-    result = runner.advance("training", {"run_id": RUN_A, "decision": {}})
+    pending = run.read("view.json")["pending"]["decision_id"]
+    decision = {"decision_id": pending, "option": "choose_target", "params": {"target": "churn"}, "by": "X"}
+    result = runner.advance("training", {"run_id": RUN_A, "decision": decision})
     assert result["status"] == "failed" and "runs with the data identity, not training" in result["error"]
     result = runner.advance("release", start_inputs(run.read("start.json")) | {"run_id": RUN_B})
     assert result["status"] == "failed" and "a run starts with the data identity" in result["error"]
+    assert runner.advance("qa", {"run_id": RUN_A})["result"]["outputs"]["step"] == "ingest"   # nothing run
+    assert runner.status()[RUN_A]["audit"] == []
+
+
+def test_a_container_that_outlived_a_stopped_watcher(setup):
+    """Seen live: the watcher was stopped, its container went on and applied the decision;
+    the restarted watcher read the folder before that container took the file's lock, so
+    it sends the same decision again. The second container changes nothing, and the watcher
+    catches up instead of counting a refusal."""
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    drain(watcher)
+    decide_as(run, runner, "choose_target", {"target": "churn"})
+    orphan = runner.advance("data", {"run_id": RUN_A, "decision": run.read("decision.json")})   # unseen by the host
+    assert orphan["result"]["outputs"]["step"] == "cleaning"
+    assert run.read("view.json")["step"] == "ingest"           # the folder still says ingest
+    drain(watcher)                                              # sends the ingest decision again
+    view = run.read("view.json")
+    assert view["status"] == "waiting_decision" and view["step"] == "cleaning"
+    assert run.read("rejected.json") is None and run.read("decision.json") is None
+    assert sorted(p.name for p in (run.path / "decisions").iterdir()) == ["001-ingest-applied.json"]
+    assert [r["step"] for r in runner.status()[RUN_A]["audit"]] == ["ingest"] and run.read("audit_stored.json") == [1]
 
 
 # --- several runs, stopping, failures --------------------------------------------------------------

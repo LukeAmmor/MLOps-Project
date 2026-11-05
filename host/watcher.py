@@ -160,13 +160,22 @@ class Watcher:
             return True
         view = result["result"]["outputs"]
         if view["status"] == "rejected":
-            attempts = run.read("rejected.json", [])
-            attempts.append({"at": rr.utc_now(), "by": decision.get("by"), "option": decision.get("option"),
-                             "errors": view["errors"]})
-            run.write("rejected.json", attempts)
-            run.archive_decision(decision, step, "rejected")
-            self.say(run, f"decision refused, the run stays paused at {step}: {'; '.join(view['errors'])}")
-            return True
+            truth, believed = view["run"], run.read("view.json") or {}
+            same_pause = truth.get("pending") and \
+                truth["pending"]["decision_id"] == (believed.get("pending") or {}).get("decision_id")
+            if not same_pause:
+                # The run had moved on (a container that outlived a stopped watcher applied
+                # this decision already): catch up instead of counting a refusal.
+                self.say(run, f"the run was no longer at that pause: {describe_view(truth)}")
+                view = truth
+            else:
+                attempts = run.read("rejected.json", [])
+                attempts.append({"at": rr.utc_now(), "by": decision.get("by"), "option": decision.get("option"),
+                                 "errors": view["errors"]})
+                run.write("rejected.json", attempts)
+                run.archive_decision(decision, step, "rejected")
+                self.say(run, f"decision refused, the run stays paused at {step}: {'; '.join(view['errors'])}")
+                return True
         try:
             self.after(run, view)
         except Exception as e:  # noqa: BLE001 - the recorder failed: stop the run, report

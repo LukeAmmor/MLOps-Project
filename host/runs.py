@@ -94,7 +94,7 @@ class DockerRunner:
     def status(self) -> dict:
         cmd = ["docker", "run", "--rm", "-i", "--network", "none", "-v", f"{GRAPH_VOLUME}:/state", containers.IMAGE,
                "python", "-m", "pipeline.flow", "status"]
-        res = containers.run_container(cmd, {}, "status", timeout=300)
+        res = containers.run_container(cmd, {}, "status", timeout=1900)  # may wait for a running container's lock
         if res["status"] != "completed":
             raise containers.PipelineError(f"could not read the runs' state: {res['error']}")
         return res["result"]

@@ -70,7 +70,7 @@ def test_an_extra_or_missing_field_is_refused():
 
 class FakeMlflow:
     def __init__(self):
-        self.runs, self.texts, self.tags = {}, {}, {}
+        self.runs, self.texts, self.tags, self.ended = {}, {}, {}, []
 
     def get_experiment_by_name(self, name):
         return type("E", (), {"experiment_id": "7"})() if name == audit.EXPERIMENT else None
@@ -89,6 +89,9 @@ class FakeMlflow:
     def set_tag(self, run, key, value):
         self.tags[(run, key)] = value
 
+    def set_terminated(self, run):
+        self.ended.append(run)
+
 
 def test_the_recorder_writes_once_and_logs_to_mlflow():
     s3, mlflow = MemoryS3(readable=False), FakeMlflow()   # the recorder is write-only
@@ -99,6 +102,10 @@ def test_the_recorder_writes_once_and_logs_to_mlflow():
     assert again[0]["status"] == "exists" and len(s3.versions[("reports", f"runs/{RUN}/audit/01-ingest.json")]) == 1
     assert ("mlflow-1", "audit/02-cleaning.json") in mlflow.texts and len(mlflow.runs) == 1
     assert mlflow.tags[("mlflow-1", "01_ingest")] == "choose_target (followed_agent: no_recommendation)"
+    assert mlflow.ended == []                              # the run goes on
+    stop = record(seq=3, step="split", **{"result.status": "stopped"})
+    audit.store([stop], s3, mlflow)
+    assert mlflow.ended == ["mlflow-1"]                    # its last record closes the MLflow run
     with pytest.raises(audit.AuditError):
         audit.store([record(seq=-1)], s3, mlflow)
 

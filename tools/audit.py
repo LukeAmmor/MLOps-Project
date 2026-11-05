@@ -54,6 +54,11 @@ def facts_sha256(facts) -> str:
     return hashlib.sha256(json.dumps(facts, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def is_last(record: dict) -> bool:
+    """The run's last decision: the release step's, or a stop."""
+    return record["step"] == STEPS[-1] or record["result"]["status"] == "stopped"
+
+
 def key(record: dict) -> str:
     return f"runs/{record['run_id']}/audit/{record['seq']:02d}-{record['step']}.json"
 
@@ -133,6 +138,8 @@ def store(records: list[dict], s3, client) -> list[dict]:
                         f"audit/{record['seq']:02d}-{record['step']}.json")
         client.set_tag(mlflow_run, f"{record['seq']:02d}_{record['step']}",
                        f"{record['decision']['option']} (followed_agent: {record['followed_agent']})")
+        if is_last(record):
+            client.set_terminated(mlflow_run)
         out.append({"seq": record["seq"], "step": record["step"], "bucket": BUCKET, "key": ref["key"],
                     "sha256": ref["sha256"], "status": status, "mlflow_run": mlflow_run})
     return out

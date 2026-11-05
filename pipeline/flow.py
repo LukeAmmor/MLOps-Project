@@ -48,7 +48,7 @@ STAGES = ("profile", "recommend", "decide", "execute", "record")
 ORDER = list(STEPS)                          # ingest, cleaning, split, model, train, gate, registry, release
 IDENTITY = {name: step.identity for name, step in STEPS.items()}
 DB_PATH = Path(os.environ.get("GRAPH_DB", "/state/graph.sqlite"))
-LOCK_WAIT_S = 120
+LOCK_WAIT_S = 1800  # the host's container time limit (host/containers.py TASK_TIMEOUT_S)
 FAIL_SAFE_NOTE = ("No agent recommendation (Block K: fail-safe path): the step's full catalog is shown unranked; "
                   "the person decides.")
 
@@ -318,8 +318,6 @@ def validate_decision(ctx: Ctx, state: dict, pending: dict, decision: dict) -> d
 # --- entry points (pipeline/tasks.py) ----------------------------------------------------------
 
 def _owner_check(ctx: Ctx, view: dict) -> None:
-    if view["status"] not in ("waiting_decision", "ready"):
-        raise FlowError(f"run {view['run_id']} has nothing to run ({view['status']})")
     if view["identity"] != ctx.identity:
         raise FlowError(f"run {view['run_id']} continues at step {view['step']}, which runs with the "
                         f"{view['identity']} identity, not {ctx.identity}")
@@ -330,7 +328,12 @@ def advance(ctx: Ctx, inputs: dict) -> dict:
     every node of this identity until the run needs a decision, another identity, or ends.
 
     inputs: {"run_id", "start": {"dataset", "trigger"}} for a new run (data identity);
-            {"run_id", "decision": {...}} at a DECIDE stage; {"run_id"} otherwise."""
+            {"run_id", "decision": {...}} at a DECIDE stage; {"run_id"} otherwise.
+
+    Safe to repeat: the host may resend what a container that outlived a stopped watcher
+    already did. A decision for a pause the run is no longer at is refused without running
+    anything ({"status": "rejected", "errors", "run": where the run stands}), and a
+    continue with nothing for this identity to run returns where the run stands."""
     from langgraph.types import Command
 
     run_id = inputs["run_id"]
@@ -344,21 +347,25 @@ def advance(ctx: Ctx, inputs: dict) -> dict:
                 raise FlowError(f"a run starts with the {IDENTITY[ORDER[0]]} identity")
             graph.invoke({"run_id": run_id, "trigger": inputs["start"]["trigger"],
                           "dataset": inputs["start"]["dataset"], "audit": []}, config, durability="sync")
-        else:
+        elif "decision" in inputs:
+            decision = inputs["decision"]
+            pending = view.get("pending") or {}
+            if not isinstance(decision, dict) or decision.get("decision_id") != pending.get("decision_id"):
+                where = f"waits for {pending['decision_id']!r} (step {view['step']})" if pending else \
+                    f"waits for no decision ({view['status']})"
+                answers = decision.get("decision_id") if isinstance(decision, dict) else None
+                return {"status": "rejected", "run": view,
+                        "errors": [f"this decision answers {answers!r}, but the run {where}"]}
             _owner_check(ctx, view)
-            if view["status"] == "waiting_decision":
-                if "decision" not in inputs:
-                    raise FlowError(f"run {run_id} waits for a decision at step {view['step']}")
-                state = graph.get_state(config).values
-                try:
-                    decision = validate_decision(ctx, state, view["pending"], inputs["decision"])
-                except DecisionRejected as e:
-                    return view | {"status": "rejected", "errors": e.errors}
-                graph.invoke(Command(resume=decision), config, durability="sync")
-            else:
-                if inputs.get("decision"):
-                    raise FlowError(f"run {run_id} waits for no decision (next: {view['node']})")
-                graph.invoke(None, config, durability="sync")
+            try:
+                decision = validate_decision(ctx, graph.get_state(config).values, pending, decision)
+            except DecisionRejected as e:
+                return {"status": "rejected", "run": view, "errors": e.errors}
+            graph.invoke(Command(resume=decision), config, durability="sync")
+        elif view["status"] == "ready" and view["identity"] == ctx.identity:
+            graph.invoke(None, config, durability="sync")
+        else:
+            return view  # nothing for this identity to run now
         while True:  # go on while the next step is this identity's
             view = describe(graph.get_state(config), run_id)
             if view["status"] != "ready" or view["identity"] != ctx.identity:
