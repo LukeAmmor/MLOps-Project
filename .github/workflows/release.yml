@@ -44,9 +44,13 @@ defaults:
 
 jobs:
   release:
+    # Only the owner's runs reach the self-hosted runner on the owner's PC: a collaborator
+    # with write access who pushes or starts the workflow gets a skipped job (Phase 6 Block 1,
+    # owner's rule; every new workflow job carries it too, tests/test_workflows.py).
+    if: github.actor == 'LukeAmmor'
     runs-on: [self-hosted, linux, x64, mlops-wsl]
     # Above the orchestrator's own task limit (15 min, host/release.py), so a stuck
-    # stage is killed and reported by the orchestrator first. The orchestrator step has no step
+    # task is killed and reported by the orchestrator first. The orchestrator step has no step
     # timeout: that would end as a failed step, which Notify takes as already reported; a job
     # timeout cancels the job instead, and Notify posts it.
     timeout-minutes: 30

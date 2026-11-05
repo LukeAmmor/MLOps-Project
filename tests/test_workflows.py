@@ -1,7 +1,8 @@
 """Static checks of the GitHub Actions workflows (.github/workflows/): what CI may do on
 the self-hosted runner. Human approval never runs in CI; actions are pinned by commit;
 the job token is read-only; workflow inputs never become script text; every job
-notifies when it fails before an orchestrator could; nothing waits without a limit."""
+notifies when it fails before an orchestrator could; nothing waits without a limit;
+every job runs only for the owner (the runner is on the owner's PC)."""
 import re
 from pathlib import Path
 
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 TRIGGERS = {"tests.yml": {"push", "workflow_dispatch"}, "release.yml": {"workflow_dispatch"}}
 MAX_JOB_MINUTES = 60
+OWNER_ONLY = "github.actor == 'LukeAmmor'"  # Phase 6 Block 1, owner's rule: every job, every workflow
 
 
 def load(path: Path) -> dict:
@@ -39,6 +41,14 @@ def test_triggers_runner_token_and_cluster_access(path):
     for job in workflow["jobs"].values():
         assert job["runs-on"] == ["self-hosted", "linux", "x64", "mlops-wsl"]
         assert 0 < job["timeout-minutes"] <= MAX_JOB_MINUTES
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+def test_every_job_runs_only_for_the_owner(path):
+    # A collaborator with write access could otherwise run code on the owner's machine,
+    # by pushing (Tests) or by starting a workflow by hand.
+    for name, job in load(path)["jobs"].items():
+        assert job.get("if") == OWNER_ONLY, f"{path.name} job {name}"
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)

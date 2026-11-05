@@ -21,6 +21,10 @@ defaults:
 
 jobs:
   tests:
+    # Only the owner's runs reach the self-hosted runner on the owner's PC: a collaborator
+    # with write access who pushes or starts the workflow gets a skipped job (Phase 6 Block 1,
+    # owner's rule; every new workflow job carries it too, tests/test_workflows.py).
+    if: github.actor == 'LukeAmmor'
     runs-on: [self-hosted, linux, x64, mlops-wsl]
     timeout-minutes: 20  # a normal run takes about 3 minutes
     steps:
