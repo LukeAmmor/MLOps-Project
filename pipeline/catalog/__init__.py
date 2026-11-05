@@ -98,14 +98,39 @@ def validate(name: str, params: dict | None = None, *, profile: dict | None = No
     return validated
 
 
+KEPT = ("type", "enum", "minimum", "maximum", "exclusiveMinimum", "default", "description", "items", "anyOf",
+        "minItems", "const", "properties", "required")
+
+
+def _compact(prop, defs: dict):
+    """A schema entry with only the keys above, and every $ref replaced by its definition, so
+    each tool's schema stands alone (pydantic puts nested models in $defs)."""
+    if isinstance(prop, list):
+        return [_compact(p, defs) for p in prop]
+    if not isinstance(prop, dict):
+        return prop
+    if "$ref" in prop:
+        return _compact(defs[prop["$ref"].split("/")[-1]], defs)
+    out = {}
+    for k in KEPT:
+        if k not in prop:
+            continue
+        if k == "properties":
+            out[k] = {name: _compact(v, defs) for name, v in prop[k].items()}
+        elif k in ("items", "anyOf"):
+            out[k] = _compact(prop[k], defs)
+        else:
+            out[k] = prop[k]
+    if isinstance(prop.get("additionalProperties"), dict):   # a mapping: the type of its values
+        out["additionalProperties"] = _compact(prop["additionalProperties"], defs)
+    return out
+
+
 def _schema(params: type[Params]) -> dict:
     """The parameters as the agent sees them: type, allowed values or range, default, meaning."""
     schema = params.model_json_schema()
-    properties = {}
-    for pname, prop in schema.get("properties", {}).items():
-        entry = {k: prop[k] for k in ("type", "enum", "minimum", "maximum", "exclusiveMinimum", "default",
-                                       "description", "items", "anyOf", "minItems", "const") if k in prop}
-        properties[pname] = entry
+    defs = schema.get("$defs", {})
+    properties = {pname: _compact(prop, defs) for pname, prop in schema.get("properties", {}).items()}
     return {"type": "object", "properties": properties, "required": schema.get("required", []),
             "additionalProperties": False}
 

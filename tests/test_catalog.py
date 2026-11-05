@@ -88,8 +88,16 @@ def test_every_tool_describes_itself_for_the_agent(name):
     assert d["name"] == name and d["kind"] in catalog.TOOL_KINDS and len(d["description"]) >= 60
     assert d["parameters"]["additionalProperties"] is False
     json.dumps(d)  # the agent receives it as JSON
+    assert "$ref" not in json.dumps(d), "nested models are written out: the schema stands alone"
     for pname, prop in d["parameters"]["properties"].items():
         assert prop.get("description"), f"{name}.{pname} has no description"
+
+
+def test_nested_parameters_are_written_out():
+    plan = describe("cleaning_plan")["parameters"]["properties"]["row_operations"]["items"]
+    assert plan["type"] == "object" and set(plan["properties"]) == {"tool", "params"} and plan["required"] == ["tool"]
+    kinds = describe("choose_target")["parameters"]["properties"]["kinds"]["additionalProperties"]
+    assert set(kinds["enum"]) >= {"numeric", "categorical"}          # what a column may be retyped to
 
 
 def test_an_unknown_tool_is_an_unsupported_request():
