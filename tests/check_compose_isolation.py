@@ -1,7 +1,7 @@
 """Static check of infra/docker-compose.yml: every pipeline step container (and the
 recorder) gets only its own credentials and only the networks it needs, and none mounts
-anything from the host (experiments/ holds the upload -> scenario mapping, which
-only setup and the unit tests may mount). Only release gets the cluster credential and
+anything from the host. No service mounts experiments/ (it holds the Phase 5 upload ->
+scenario mapping; setup and the unit tests mounted it until the Block L review). Only release gets the cluster credential and
 the image with kubectl; the image registry listens on localhost only; no service gets
 the Discord webhook URL, which stays on the host (host/notify.py). The five steps mount
 one named volume, graph-state at /state (the paused runs' checkpoints), and nothing else;
@@ -26,7 +26,7 @@ STEPS = ["data", "training", "qa", "registry", "release"]
 IDENTITIES = STEPS + ["recorder"]  # the recorder writes run records; same isolation rules
 MLFLOW_STEPS = {"training", "registry", "recorder"}  # the recorder logs audit records
 GRAPH_VOLUME = {"type": "volume", "source": "graph-state", "target": "/state"}
-EXPERIMENTS_MOUNTS = {"setup", "unit-tests"}  # services allowed to see experiments/datasets.yaml
+EXPERIMENTS_MOUNTS: set[str] = set()  # services allowed to see experiments/datasets.yaml: none
 CLUSTER_STEPS = {"release"}  # the only service with a cluster credential and kubectl
 KUBE_VARS = ("KUBE_API_SERVER", "KUBE_CA_DATA", "KUBE_TOKEN", "KUBECONFIG")
 WEBHOOK_VARIABLE = "DISCORD_WEBHOOK_URL"
@@ -140,7 +140,7 @@ def main() -> int:
             if not volume.get("source", "").rstrip("/").endswith("/experiments"):
                 continue
             if name not in EXPERIMENTS_MOUNTS:
-                failures.append(f"{name}: mounts experiments/ (only {sorted(EXPERIMENTS_MOUNTS)} may)")
+                failures.append(f"{name}: mounts experiments/ (no service may)")
             if not volume.get("read_only"):
                 failures.append(f"{name}: experiments/ is mounted writable")
 

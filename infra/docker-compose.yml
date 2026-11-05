@@ -356,11 +356,6 @@ services:
       rustfs:
         condition: service_healthy
     networks: [storage]
-    volumes:
-      # Blinding: datasets.yaml (upload id -> scenario) is kept out of the image
-      # (.dockerignore); only setup and the unit tests mount it. Pipeline steps
-      # never get this mount (tests/check_compose_isolation.py).
-      - ../experiments:/app/experiments:ro
     environment:
       S3_ENDPOINT_URL: http://rustfs:9000
       AWS_DEFAULT_REGION: us-east-1
@@ -372,8 +367,6 @@ services:
     <<: *pipeline-image
     profiles: ["test"]
     network_mode: none
-    volumes:
-      - ../experiments:/app/experiments:ro  # dataset and gate tests read datasets.yaml
     command: ["pytest", "-q"]
 
 networks:
