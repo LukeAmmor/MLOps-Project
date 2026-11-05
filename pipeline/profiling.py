@@ -11,13 +11,13 @@ constants below):
   boolean      exactly two distinct values, ignoring letter case, and they read as yes/no:
                0/1, true/false, yes/no, y/n, t/f. Two other labels (e.g. "M"/"F", or 1/2)
                are not boolean: categorical or numeric, by the rules below.
-  numeric      at least 95% of the values read as finite numbers (NUMERIC_SHARE). If some
-               do not, the column is flagged "mixed_types" with examples of the others.
   id           an identifier: either its name says so (a word such as id, key, uuid, code
                number... see ID_WORDS) and at least 90% of its values are distinct, or every
                value is distinct (20 values or more) and the values are whole numbers that
                count up without gaps (1, 2, 3, ...) or text codes without spaces.
                Checked before numeric and text, so a numeric or text ID is still an ID.
+  numeric      at least 95% of the values read as finite numbers (NUMERIC_SHARE). If some
+               do not, the column is flagged "mixed_types" with examples of the others.
   datetime     at least 95% of the values look like a date (2024-01-31, 31/01/2024 or
                31.01.2024, optionally with a time).
   text         free text or high-cardinality labels: more than 50 distinct values that are
