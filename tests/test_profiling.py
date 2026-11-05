@@ -116,6 +116,23 @@ def test_values_that_differ_only_in_case_are_flagged():
     assert any(i["code"] == "mixed_case" and i["column"] == "flag" for i in profile["issues"])
 
 
+def test_code_like_columns_are_flagged_as_a_fact():
+    n = 240
+    frame = pd.DataFrame({
+        "level": [i % 7 for i in range(n)],               # 7 whole values: code-like
+        "status": [i % 12 - 2 for i in range(n)],         # 12, with negatives: code-like
+        "count": [i % 13 for i in range(n)],              # 13: not
+        "rate": [(i % 5) / 2 for i in range(n)],          # not whole
+        "y": ["a", "b"] * (n // 2)})
+    profile = build_profile(frame, target="y")
+    flagged = [c["name"] for c in profile["columns"] if "code_like" in c["flags"]]
+    assert flagged == ["level", "status"]
+    retyped = build_profile(frame, target="y", kinds={"level": "categorical"})
+    assert [c["name"] for c in retyped["columns"] if "code_like" in c["flags"]] == ["status"]   # numeric only
+    text = summarize(profile)
+    assert "level: code-like, whole numbers with 7 distinct values (0 to 6)" in text and "flags code_like" in text
+
+
 def test_the_person_can_retype_a_column_and_both_kinds_are_kept(messy):
     frame, info = messy
     profile = build_profile(frame, info, kinds={"Client ID": "text", "code_postal": "categorical"})

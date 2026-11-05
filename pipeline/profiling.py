@@ -73,6 +73,7 @@ LEAK_ERROR_REDUCTION = 0.9
 HIGH_MISSING = 0.5
 SOME_MISSING = 0.05
 OUTLIER_SHARE = 0.05
+CODE_LIKE_MAX = 12          # numeric, whole numbers, 2 to this many distinct values: flagged code_like
 MINORITY_SHARE = 0.1
 FEW_PER_CLASS = 10
 EXAMPLES = 3
@@ -224,6 +225,8 @@ def profile_column(name: str, values: pd.Series, position: int, final_kind: str 
             column["non_numeric"] = {"count": int(len(bad)), "examples": [_short(v) for v in bad.unique()[:EXAMPLES]]}
         if (column["numeric"]["outlier_share"] or 0) > OUTLIER_SHARE:
             column["flags"].append("outliers")
+        if column["numeric"]["whole_numbers"] and 2 <= column["unique"] <= CODE_LIKE_MAX and not len(bad):
+            column["flags"].append("code_like")   # a fact for the agent (Block L review): maybe labels as numbers
     elif kind in ("categorical", "text") and 0.5 <= (evidence.get("numeric_share") or 0) < NUMERIC_SHARE:
         column["flags"].append("mixed_types")
     if missing == rows:
@@ -450,6 +453,10 @@ def find_issues(profile: dict) -> list[dict]:
             add("low", "datetime", f"{name}: dates, not used by the models as they are", name)
         if "outliers" in c["flags"]:
             add("low", "outliers", f"{name}: {c['numeric']['outlier_share']:.1%} of values outside 1.5 IQR", name)
+        if "code_like" in c["flags"]:
+            add("info", "code_like", f"{name}: code-like, whole numbers with {c['unique']} distinct values "
+                                     f"({int(c['numeric']['min'])} to {int(c['numeric']['max'])}); they may be codes for "
+                                     "categories rather than quantities", name)
     load = profile.get("load") or {}
     if load.get("question_marks_as_missing"):
         add("info", "question_marks", f"{load['question_marks_as_missing']} cells were '?' and are read as missing")
