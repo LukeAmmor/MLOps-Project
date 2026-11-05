@@ -50,14 +50,21 @@ EXPECTED = {
 # reads QA reports by exact key and may list only qa/, never the bucket root or
 # runs/: a Deny on runs/ alone would still let "" or "r" reveal run-record keys.
 LIST_PREFIX = {("registry", "reports"): "qa/"}
-# MLflow access per step. Absent = not on MLflow's network and no MLflow user.
-MLFLOW_ACCESS = {"training": "write", "registry": "read", "recorder": "read"}
-# Experiments only one identity may write (granted in infra/scripts/init_mlflow_users.py).
-EXPERIMENT_WRITERS = {"agentic-pipeline": "training", "pipeline-audit": "recorder"}
+# MLflow grants per identity and experiment (infra/scripts/init_mlflow_users.py). The server's
+# default permission is NO_PERMISSIONS (infra/mlflow/basic_auth.ini): an experiment absent here is
+# closed to that identity, reading included. An identity absent here is not on MLflow's network.
+MLFLOW_GRANTS = {
+    "training": {"access-tests": "EDIT", "credit-default": "EDIT", "agentic-pipeline": "EDIT"},
+    "registry": {"access-tests": "READ", "credit-default": "READ", "agentic-pipeline": "READ"},
+    "recorder": {"pipeline-audit": "EDIT"},
+}
+MLFLOW_EXPERIMENTS = ["Default", "smoke-tests", "access-tests", "credit-default", "agentic-pipeline", "pipeline-audit"]
+# Where an EDIT grant is proven by creating a run (tagged access_test); credit-default keeps the
+# old direction's runs, so there an EDIT grant is checked by reading only.
+WRITE_PROBES = {"access-tests", "agentic-pipeline", "pipeline-audit"}
 GRAPH_STEPS = {"data", "training", "qa", "registry", "release"}  # mount the graph-state volume
 
 MLFLOW_URL = "http://mlflow:5000"
-ACCESS_TEST_EXPERIMENT = "access-tests"  # created by mlflow-init, training has EDIT
 
 
 def mode(bucket: str) -> str:
@@ -250,7 +257,7 @@ def mlflow_get(path: str, auth: tuple[str, str] | None = None) -> int:
 
 
 def test_mlflow_access():
-    access = MLFLOW_ACCESS.get(STEP)
+    access = MLFLOW_GRANTS.get(STEP)
     if access is None:
         assert "MLFLOW_TRACKING_PASSWORD" not in os.environ
         # Not attached to MLflow's network: the name does not even resolve.
@@ -263,39 +270,37 @@ def test_mlflow_access():
     creds = (os.environ["MLFLOW_TRACKING_USERNAME"], os.environ["MLFLOW_TRACKING_PASSWORD"])
     assert mlflow_get("/api/2.0/mlflow/experiments/search?max_results=1", creds) == 200
 
-    from mlflow.exceptions import MlflowException
-    from mlflow.tracking import MlflowClient
 
-    client = MlflowClient(MLFLOW_URL)
-    experiment = client.get_experiment_by_name(ACCESS_TEST_EXPERIMENT)
-    assert experiment is not None, "run `docker compose up` so mlflow-init creates it"
-    if access == "write":
-        run = client.create_run(experiment.experiment_id, run_name=f"access-test-{STEP}")
-        client.log_param(run.info.run_id, "step", STEP)
-        client.set_terminated(run.info.run_id)
-    else:
-        with pytest.raises(MlflowException) as exc:
-            client.create_run(experiment.experiment_id, run_name=f"access-test-{STEP}")
-        assert "PERMISSION_DENIED" in str(exc.value) or "403" in str(exc.value), str(exc.value)
+def denied(exc) -> bool:
+    return "PERMISSION_DENIED" in str(exc) or "403" in str(exc)
 
 
-@pytest.mark.parametrize("experiment, writer", sorted(EXPERIMENT_WRITERS.items()))
-def test_mlflow_experiment_writers(experiment, writer):
-    if STEP not in MLFLOW_ACCESS:
+@pytest.mark.parametrize("experiment", MLFLOW_EXPERIMENTS)
+def test_mlflow_experiment_grants(experiment):
+    """Each identity reads only the experiments granted to it, and writes only where it holds
+    EDIT; with no grant, even the experiment's existence is hidden."""
+    if STEP not in MLFLOW_GRANTS:
         pytest.skip("no MLflow user")
     from mlflow.exceptions import MlflowException
     from mlflow.tracking import MlflowClient
 
     client = MlflowClient(MLFLOW_URL)
+    grant = MLFLOW_GRANTS[STEP].get(experiment)
+    if grant is None:
+        with pytest.raises(MlflowException) as exc:
+            client.get_experiment_by_name(experiment)
+        assert denied(exc.value), str(exc.value)
+        return
     found = client.get_experiment_by_name(experiment)
     assert found is not None, "run `docker compose up` so mlflow-init creates it"
-    if STEP == writer:
-        run = client.create_run(found.experiment_id, run_name=f"access-test-{STEP}", tags={"access_test": "1"})
-        client.set_terminated(run.info.run_id)
+    if grant == "EDIT":
+        if experiment in WRITE_PROBES:
+            run = client.create_run(found.experiment_id, run_name=f"access-test-{STEP}", tags={"access_test": "1"})
+            client.set_terminated(run.info.run_id)
     else:
         with pytest.raises(MlflowException) as exc:
             client.create_run(found.experiment_id, run_name=f"access-test-{STEP}")
-        assert "PERMISSION_DENIED" in str(exc.value) or "403" in str(exc.value), str(exc.value)
+        assert denied(exc.value), str(exc.value)
 
 
 def test_graph_state_volume():

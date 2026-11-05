@@ -5,8 +5,8 @@ authenticated as the admin user (MLFLOW_TRACKING_USERNAME / _PASSWORD).
 Idempotent: existing users get their password re-synced from .env, existing
 grants are reset to the configured permission.
 
-Every authenticated user can read (default_permission = READ in
-infra/mlflow/basic_auth.ini). Write access is granted per experiment here.
+No access without a grant (default_permission = NO_PERMISSIONS in
+infra/mlflow/basic_auth.ini): reading and writing are granted per experiment here.
 Steps without MLflow credentials (data, qa, release) get no user at all. The recorder
 gets one to log audit records (tools/audit.py), with write access to pipeline-audit only.
 """
@@ -25,11 +25,13 @@ USERS = {
 # experiment name -> {user: permission}
 EXPERIMENT_GRANTS = {
     # Target of tests/test_access.py: training may write, registry may only read.
-    "access-tests": {"training": "EDIT"},
-    # Training runs of the old pipelines (kept for their history); registry reads them.
-    "credit-default": {"training": "EDIT"},
-    # Training runs of the graph's train step (pipeline/steps.py); registry reads them.
-    "agentic-pipeline": {"training": "EDIT"},
+    "access-tests": {"training": "EDIT", "registry": "READ"},
+    # Training runs of the old pipelines (kept for their history); the registry's register
+    # task reads them.
+    "credit-default": {"training": "EDIT", "registry": "READ"},
+    # Training runs of the graph's train step (pipeline/steps.py); the registry step
+    # downloads the model from them.
+    "agentic-pipeline": {"training": "EDIT", "registry": "READ"},
     # One MLflow run per pipeline run holding its audit records (tools/audit.py).
     "pipeline-audit": {"recorder": "EDIT"},
 }
