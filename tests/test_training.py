@@ -67,8 +67,8 @@ def test_model_file_round_trip_and_trusted_types(trained, df):
     data = training.dump_model(model)
     loaded = training.load_model(data)
     assert np.array_equal(training.predict_scores(loaded, df), training.predict_scores(model, df))
-    # The allow-list holds exactly what a fitted model needs, nothing more.
-    assert set(sio.get_untrusted_types(data=data)) == training.TRUSTED_TYPES
+    # The allow-list holds what this model needs (and the catalog models, test_catalog.py).
+    assert set(sio.get_untrusted_types(data=data)) <= training.TRUSTED_TYPES
 
 
 def test_model_file_with_foreign_types_is_refused():
