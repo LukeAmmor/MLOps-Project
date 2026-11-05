@@ -1,5 +1,5 @@
 """Unit tests (no network) for the agent framework: the LangGraph loop and its fail-closed
-guards (agents/graph.py) and the Ollama client (agents/llm.py, with a fake HTTP opener).
+guards (agents/loop.py) and the Ollama client (agents/llm.py, with a fake HTTP opener).
 The v1 agents' definition and freeze tests are kept at tag agents-frozen-v1."""
 import io
 import json
@@ -7,7 +7,7 @@ import urllib.error
 
 import pytest
 
-from agents.graph import Limits, Tool, ToolError, run_agent
+from agents.loop import Limits, Tool, ToolError, run_agent
 from agents.llm import LLMError, OllamaChat
 from tests.fake_llm import FakeLLM, call, calls, text
 
