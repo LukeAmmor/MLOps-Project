@@ -184,7 +184,8 @@ def test_a_reason_may_quote_its_own_parameters_but_not_invent():
 def test_every_step_has_a_versioned_prompt():
     for step in recommend.RECOMMEND_STEPS + recommend.EXPLAIN_STEPS:
         p = recommend.prompt(step)
-        assert p["versions"] == {"common.md": 1, f"{step}.md": 1} and len(p["sha256"]) == 64
+        assert p["versions"]["common.md"] >= 1 and p["versions"][f"{step}.md"] >= 1 and len(p["sha256"]) == 64
+    assert recommend.prompt("cleaning")["versions"]["cleaning.md"] == 2      # one item per tool and setting
     assert recommend.prompt("model", extra="chat")["versions"]["chat.md"] == 1
     with pytest.raises(ValueError, match="no agent"):
         recommend.mode_of("deploy")

@@ -1,4 +1,4 @@
-<!-- prompt cleaning, version 1 -->
+<!-- prompt cleaning, version 2 -->
 Step: cleaning. Propose cleaning plans with the option cleaning_plan. A plan has two lists:
 - row_operations, run on all rows before the split, each {"tool": ..., "params": {...}}:
   drop_duplicates (no parameters) when the facts report duplicate rows; drop_missing_target with
@@ -12,6 +12,8 @@ Step: cleaning. Propose cleaning plans with the option cleaning_plan. A plan has
   with most_frequent only.
   scale: numeric columns (method standard); helps logistic regression, trees do not need it.
   drop_columns: columns that should not reach the model.
-ID columns and columns left out at ingest are dropped automatically: do not list them. Use one item per tool,
-listing all its columns. Every column name must come from the facts. Offer 2 or 3 plans that differ in a way
+ID columns and columns left out at ingest are dropped automatically: do not list them. A column gets each tool
+at most once. Use one item per tool and setting, listing all its columns: for example one impute item with
+median for the numeric columns that have missing values, and another impute item with most_frequent for the
+categorical ones. Every column name must come from the facts. Offer 2 or 3 plans that differ in a way
 that matters (for example median against mean imputation, with or without clipping, onehot against ordinal).
