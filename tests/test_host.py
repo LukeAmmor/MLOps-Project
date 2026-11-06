@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parent.parent
 HOST_DIR = ROOT / "host"
 # The host runs where Docker is (WSL, the CI runner), with only the standard library.
 HOST_MODULES = sorted(p.relative_to(ROOT).as_posix() for p in HOST_DIR.glob("*.py")) + [
-    "tools/__init__.py", "tools/run_record.py", "tools/approval.py"]
-PROJECT_STDLIB_ONLY = {"host", "tools", "tools.run_record", "tools.approval"}
+    "tools/__init__.py", "tools/run_record.py", "tools/approval.py", "tools/mailbox.py"]
+PROJECT_STDLIB_ONLY = {"host", "tools", "tools.run_record", "tools.approval", "tools.mailbox"}
 
 
 def module_level_imports(path: str) -> list[str]:

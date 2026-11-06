@@ -72,6 +72,16 @@
       ]
     },
     {
+      "Sid": "ReadInterfaceUploads",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::interface/uploads/*/data.csv"
+      ]
+    },
+    {
       "Sid": "DenyReferenceData",
       "Effect": "Deny",
       "Action": [

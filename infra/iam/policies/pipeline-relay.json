@@ -1,0 +1,46 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListUploadsAndDecisions",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
+      "Resource": [
+        "arn:aws:s3:::interface"
+      ],
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "uploads/*",
+            "decisions/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ReadRequestsDecisionsAndState",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::interface/uploads/*/request.json",
+        "arn:aws:s3:::interface/decisions/*",
+        "arn:aws:s3:::interface/state/*"
+      ]
+    },
+    {
+      "Sid": "WriteRunState",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::interface/state/*"
+      ]
+    }
+  ]
+}

@@ -14,7 +14,7 @@ import sys
 from tools.run_record import RUNS_PREFIX
 from tools.storage import PROBE_PREFIX, s3_client
 
-BUCKETS = ["raw-data", "processed-data", "models", "reports", "mlflow-artifacts"]
+BUCKETS = ["raw-data", "processed-data", "models", "reports", "mlflow-artifacts", "interface"]
 PROBE_KEY = PROBE_PREFIX + "probe.txt"  # read by tests/test_access.py
 # Inside the run-record prefix of reports, which no step may read, write or list.
 RUN_RECORD_PROBE_PREFIX = RUNS_PREFIX + PROBE_PREFIX
@@ -29,8 +29,16 @@ UI_PROBES = {
     "reports": [QA_PROBE_PREFIX + "evaluation.json", DEPLOYMENT_PROBE_PREFIX + "report.json"],
     "models": [CORRECTION_PROBE_PREFIX + name for name in ("metadata.json", "gate_decision.json", "model.skops")],
 }
+# The interface's mailbox (tools/mailbox.py): an upload (file and request), a decision item and a
+# run state, each where the real ones go, read or refused by approval-ui, the relay and data.
+MAILBOX_PROBES = {"upload_data": "uploads/" + PROBE_PREFIX + "data.csv",
+                  "upload_request": "uploads/" + PROBE_PREFIX + "request.json",
+                  "decision": "decisions/" + PROBE_PREFIX + "item.json",
+                  "state": "state/" + PROBE_PREFIX + "state.json"}
 EXTRA_PROBE_PREFIXES = {"reports": [RUN_RECORD_PROBE_PREFIX, QA_PROBE_PREFIX, DEPLOYMENT_PROBE_PREFIX],
-                        "models": [CORRECTION_PROBE_PREFIX]}
+                        "models": [CORRECTION_PROBE_PREFIX],
+                        "interface": ["uploads/" + PROBE_PREFIX, "decisions/" + PROBE_PREFIX,
+                                      "state/" + PROBE_PREFIX]}
 
 
 def probe_prefixes(bucket: str) -> list[str]:
@@ -47,6 +55,9 @@ def create(s3) -> None:
         for key in keys:
             s3.put_object(Bucket=bucket, Key=key, Body=b'{"probe": "see tests/test_access_ui.py"}\n')
         print(f"{bucket:<18} {len(keys)} approval-interface probes created")
+    for key in MAILBOX_PROBES.values():
+        s3.put_object(Bucket="interface", Key=key, Body=b'{"probe": "see tests/test_access.py"}\n')
+    print(f"{'interface':<18} {len(MAILBOX_PROBES)} mailbox probes created")
 
 
 def probe_versions(s3, bucket: str) -> list[dict]:

@@ -11,7 +11,7 @@ commands to start a run and look at it (standard library only).
 A run's folder, runs/<run_id>/ (MLOPS_RUNS_DIR, default <repo>/runs, not in git), is the
 mailbox between people and the watcher; the run itself (its checkpoint) is in the SQLite
 file on the graph-state volume, which only containers open:
-    start.json        the start request (file path, its SHA-256, who)
+    start.json        the start request (file path or interface upload, its SHA-256, who)
     view.json         where the run stands, as the last container left it (status, step, the
                       pending decision with its facts and options)
     decision.json     a decision filed by host/decide.py, waiting for the watcher
@@ -98,6 +98,13 @@ class DockerRunner:
     def chat(self, identity: str, inputs: dict) -> dict:
         return containers.run_task("chat", identity, inputs, timeout=600)
 
+    def relay(self, inputs: dict) -> dict:
+        """The interface's mailbox (tools/mailbox.py), with the relay identity only."""
+        res = containers.run_task("relay_sync", "relay", inputs, timeout=300)
+        if res["status"] != "completed":
+            raise containers.PipelineError(f"relay failed: {res['error']}")
+        return res["result"]["outputs"]
+
     def status(self) -> dict:
         cmd = ["docker", "run", "--rm", "-i", "--network", "none", "-v", f"{GRAPH_VOLUME}:/state", containers.IMAGE,
                "python", "-m", "pipeline.flow", "status"]
@@ -124,6 +131,33 @@ class DockerRunner:
 
 # --- commands ----------------------------------------------------------------------------------
 
+def build_images() -> dict:
+    """Build the images stamped with the commit, refusing uncommitted changes to what they contain."""
+    commit, dirty = containers.git_state()
+    if dirty:
+        raise containers.PipelineError("uncommitted changes in what the images contain: commit them first")
+    code = {"git_commit": commit, "git_dirty": dirty, "image_id": containers.build_image(commit)}
+    subprocess.run(containers.COMPOSE + ["--profile", "pipeline", "build", "--quiet", "--build-arg",
+                                         f"GIT_COMMIT={commit}", "release"], check=True)
+    return code
+
+
+def request_upload_start(request: dict, root: Path = RUNS_DIR, *, build: bool = True) -> str:
+    """A start request for a file uploaded through the interface (host/mailbox.py): the data
+    step reads the file from the mailbox; the approver named in the upload form starts the run."""
+    code = build_images() if build else {"git_commit": None, "git_dirty": None, "image_id": None}  # tests
+    run_id = rr.new_run_id("agentic")
+    trigger = {"by": request["by"], "via": "interface", "upload_id": request["upload_id"]}
+    run = RunDir(root, run_id)
+    run.write("start.json", {"run_id": run_id, "name": request["name"], "sha256": request["sha256"],
+                             "upload": {k: request[k] for k in ("upload_id", "name", "sha256")},
+                             "trigger": trigger | ({"is_test": True} if request["is_test"] else {}) | {"code": code},
+                             "requested_at": rr.utc_now()})
+    run.event(f"start requested from the interface by {request['by']}: {request['name']} ({request['upload_id']})"
+              + (" (test run)" if request["is_test"] else ""))
+    return run_id
+
+
 def request_start(csv: Path, by: str | None = None, root: Path = RUNS_DIR, *, build: bool = True,
                   is_test: bool = False) -> str:
     """File a start request; the watcher starts the run. Builds the images first (stamped
@@ -134,11 +168,7 @@ def request_start(csv: Path, by: str | None = None, root: Path = RUNS_DIR, *, bu
     commit, dirty = containers.git_state()
     code = {"git_commit": commit, "git_dirty": dirty, "image_id": None}
     if build:
-        if dirty:
-            raise containers.PipelineError("uncommitted changes in what the images contain: commit them first")
-        code["image_id"] = containers.build_image(commit)
-        subprocess.run(containers.COMPOSE + ["--profile", "pipeline", "build", "--quiet", "--build-arg",
-                                             f"GIT_COMMIT={commit}", "release"], check=True)
+        code = build_images()
     run_id = rr.new_run_id("agentic")
     run = RunDir(root, run_id)
     run.write("start.json", {"run_id": run_id, "csv": str(csv), "name": csv.name,
@@ -151,7 +181,10 @@ def request_start(csv: Path, by: str | None = None, root: Path = RUNS_DIR, *, bu
 
 def start_inputs(start: dict) -> dict:
     """What the data container receives to start the run: the file itself, checked against
-    the hash taken when the start was requested."""
+    the hash taken when the start was requested; or, for an interface upload, its reference
+    (the data step reads it from the mailbox and checks the hash)."""
+    if "upload" in start:
+        return {"run_id": start["run_id"], "start": {"upload": start["upload"], "trigger": start["trigger"]}}
     data = Path(start["csv"]).read_bytes()
     if hashlib.sha256(data).hexdigest() != start["sha256"]:
         raise containers.PipelineError(f"{start['csv']} changed since the start was requested")

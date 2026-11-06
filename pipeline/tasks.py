@@ -19,6 +19,7 @@ registry step (pipeline/steps.py Registry) and deleted at the Block L review.
                                                                        this identity write (pipeline/steps.py)
     check_decision        any step  the run's checkpoint, the data     -
     chat                  any step  the run's checkpoint, the data     - (asks the agent, Ollama)
+    relay_sync            relay     interface/uploads/, decisions/     interface/state/ (tools/mailbox.py)
     ingest                data      the CSV file (in its inputs)       raw-data/datasets/<sha256>/<name>,
                                                                        processed-data/profiles/<run>/profile.json
     profile               data      raw-data/datasets/<sha256>/<name>  processed-data/profiles/<run>/choices-<hash>.json
@@ -57,6 +58,7 @@ STEP_OF = {
     "advance": GRAPH_STEPS,
     "check_decision": GRAPH_STEPS,
     "chat": GRAPH_STEPS,
+    "relay_sync": "relay",
     "ingest": "data",
     "profile": "data",
     "approve": "registry",
@@ -67,6 +69,7 @@ STEP_OF = {
     "release_status": "release",
 }
 RELEASE_TASKS = {task for task, step in STEP_OF.items() if step == "release"}
+NO_RUN_ID = RELEASE_TASKS | {"relay_sync"}   # release tasks check their own ids; the relay serves every run
 
 
 def runs_in(task: str, step: str | None) -> bool:
@@ -103,6 +106,21 @@ def store_profile(s3, run_id: str, profile: dict, choices: dict | None = None) -
     return {k: ref[k] for k in ("bucket", "key", "sha256", "version_id")}
 
 
+def mailbox_file(s3, upload: dict) -> dict:
+    """A file uploaded through the interface (tools/mailbox.py), read by the data step itself
+    and refused unless its SHA-256 is the one in the upload's request."""
+    import base64
+
+    from tools.mailbox import BUCKET, upload_keys
+    from tools.storage import get_verified
+
+    data_key, _ = upload_keys(upload["upload_id"])
+    data, info = get_verified(s3, BUCKET, data_key)
+    if info["sha256"] != upload["sha256"]:
+        raise ValueError(f"upload {upload['upload_id']}: sha256 {info['sha256']} != requested {upload['sha256']}")
+    return {"name": upload["name"], "data_b64": base64.b64encode(data).decode()}
+
+
 def stored_upload(s3, file: dict) -> dict:
     """Read the uploaded CSV (refusing what load_csv refuses) and keep it as received, by hash."""
     import base64
@@ -119,14 +137,17 @@ def stored_upload(s3, file: dict) -> dict:
 
 def task_advance(inp: dict, ctx=None) -> dict:
     """{"run_id", "start": {"file": {"name", "data_b64"}, "trigger"}} to start a run (data step):
-    the file is stored first, so only its reference enters the run's state.
+    the file is stored first, so only its reference enters the run's state. A file uploaded
+    through the interface comes as "upload": {"upload_id", "name", "sha256"} instead, and the
+    data step reads it from the mailbox.
     {"run_id", "decision": {...}} or {"run_id"} to continue it (flow.advance)."""
     from pipeline.flow import advance, default_ctx
 
     ctx = ctx or default_ctx(os.environ["PIPELINE_STEP"])
     if "start" in inp:
         start = inp["start"]
-        dataset = start.get("dataset") or stored_upload(ctx.s3(), start["file"])
+        file = start.get("file") or (mailbox_file(ctx.s3(), start["upload"]) if "upload" in start else None)
+        dataset = start.get("dataset") or stored_upload(ctx.s3(), file)
         inp = {"run_id": inp["run_id"], "start": {"dataset": dataset, "trigger": start["trigger"]}}
     return {"outputs": advance(ctx, inp)}
 
@@ -174,6 +195,22 @@ def task_profile(inp: dict) -> dict:
     profile = build_profile(frame, info, **choices)
     ref = store_profile(s3, inp["run_id"], profile, choices)
     return {"outputs": {"profile_ref": ref, "profile": profile}, "artifacts": [ref | {"kind": "target_profile"}]}
+
+
+# --- the interface's relay (Block M, tools/mailbox.py) ------------------------------------------
+
+def task_relay_sync(inp: dict, s3=None) -> dict:
+    """{"publish": {state key: document}, "seen_uploads": [ids], "seen_items": [keys], "wait_s"}
+    -> {"published", "uploads", "items"}: write the run states the host gives, then return the
+    uploads and decision items it has not handled yet (waiting up to wait_s for one). Moves
+    messages only: what to do with them is the host's (host/mailbox.py)."""
+    from tools import mailbox
+
+    s3 = s3 or s3_client()
+    published = mailbox.publish(s3, inp.get("publish") or {})
+    found = mailbox.new_items(s3, inp.get("seen_uploads") or [], inp.get("seen_items") or [],
+                              float(inp.get("wait_s") or 0))
+    return {"outputs": {"published": published} | found}
 
 
 # --- registry -------------------------------------------------------------------------------
@@ -253,6 +290,7 @@ def task_release_status(inp: dict) -> dict:
 TASKS = {
     "advance": task_advance,
     "check_decision": task_check_decision,
+    "relay_sync": task_relay_sync,
     "chat": task_chat,
     "ingest": task_ingest,
     "profile": task_profile,
@@ -266,7 +304,7 @@ TASKS = {
 
 
 def run(task: str, inputs: dict) -> dict:
-    if task not in RELEASE_TASKS:  # release tasks check their own ids (tools/release.py)
+    if task not in NO_RUN_ID:
         check_run_id(inputs["run_id"])
     result = {"artifacts": []} | TASKS[task](inputs)
     usage = resource.getrusage(resource.RUSAGE_SELF)

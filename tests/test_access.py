@@ -26,6 +26,7 @@ from botocore.exceptions import ClientError
 
 from tests.access_probes import (  # created by run_access_tests.sh, removed afterwards
     CORRECTION_PROBE_PREFIX,
+    MAILBOX_PROBES,
     PROBE_KEY,
     RUN_RECORD_PROBE_KEY,
     RUN_RECORD_PROBE_PREFIX,
@@ -36,8 +37,9 @@ from tools.storage import AlreadyExistsError, put_new
 STEP = os.environ.get("PIPELINE_STEP")
 pytestmark = pytest.mark.skipif(not STEP, reason="runs inside a pipeline step container only")
 
-BUCKETS = ["raw-data", "processed-data", "models", "reports", "mlflow-artifacts"]
+BUCKETS = ["raw-data", "processed-data", "models", "reports", "mlflow-artifacts", "interface"]
 # Bucket permissions per step: r = list + read objects, w = write objects. Absent = nothing.
+# The interface bucket is open to nobody as a whole: see the mailbox tests below.
 EXPECTED = {
     "data": {"raw-data": "rw", "processed-data": "rw"},
     "training": {"processed-data": "r"},
@@ -45,6 +47,7 @@ EXPECTED = {
     "registry": {"reports": "r", "models": "rw"},
     "release": {"models": "r", "reports": "w"},
     "recorder": {},  # only reports/runs/, write-only: see the run-record tests below
+    "relay": {},     # only the interface's mailbox, by prefix: see the mailbox tests below
 }
 # Listing restricted to one prefix (policy condition on s3:prefix). The registry
 # reads QA reports by exact key and may list only qa/, never the bucket root or
@@ -126,6 +129,8 @@ def test_write_once_is_enforced_by_the_server(s3):
     # Run records, registry facts and corrections rely on it.
     if STEP == "recorder":
         key, bucket = f"{RUN_RECORD_PROBE_PREFIX}write-once.json", "reports"
+    elif STEP == "relay":
+        key, bucket = "state/_access-probe/write-once-relay.json", "interface"
     else:
         writable = [b for b in BUCKETS if "w" in mode(b)]
         if not writable:
@@ -149,7 +154,12 @@ def test_bucket_listing_shows_only_readable_buckets(s3):
     # may list no bucket at all (the recorder) is denied outright.
     expected = {b for b in BUCKETS if "r" in mode(b) and (STEP, b) not in LIST_PREFIX}
     if not expected:
-        assert_denied(s3.list_buckets)
+        try:  # the relay may list two prefixes of one bucket: RustFS may answer with no bucket
+            listed = {b["Name"] for b in s3.list_buckets()["Buckets"]}
+        except ClientError as e:
+            assert e.response["Error"]["Code"] == "AccessDenied"
+            return
+        assert listed == set()
         return
     listed = {b["Name"] for b in s3.list_buckets()["Buckets"]}
     assert listed == expected
@@ -217,6 +227,42 @@ def test_run_records_written_only_by_recorder(s3):
         s3.put_object(Bucket="reports", Key=key, Body=b"{}")
     else:
         assert_denied(s3.put_object, Bucket="reports", Key=key, Body=b"must be denied")
+
+
+# --- the interface's mailbox (Block M, tools/mailbox.py) ---------------------------------------
+
+# Who may read which mailbox object: the relay reads upload requests, decision items and run
+# states (it publishes the states); the data step reads only the uploaded file (it ingests it).
+# approval-ui (tests/test_access_ui.py) reads states and writes uploads and decisions.
+MAILBOX_READS = {"relay": {"upload_request", "decision", "state"}, "data": {"upload_data"}}
+MAILBOX_LISTS = {"relay": ["uploads/", "decisions/"]}
+
+
+@pytest.mark.parametrize("probe", sorted(MAILBOX_PROBES))
+def test_mailbox_reads(s3, probe):
+    if probe in MAILBOX_READS.get(STEP, set()):
+        assert s3.get_object(Bucket="interface", Key=MAILBOX_PROBES[probe])["Body"].read()
+    else:
+        assert_denied(s3.get_object, Bucket="interface", Key=MAILBOX_PROBES[probe])
+
+
+@pytest.mark.parametrize("prefix", ["uploads/", "decisions/", "state/", ""])
+def test_mailbox_listing(s3, prefix):
+    if prefix in MAILBOX_LISTS.get(STEP, []):
+        s3.list_objects_v2(Bucket="interface", Prefix=prefix, MaxKeys=1)
+    else:
+        assert_denied(s3.list_objects_v2, Bucket="interface", Prefix=prefix, MaxKeys=1)
+
+
+@pytest.mark.parametrize("prefix", ["uploads/", "decisions/", "state/"])
+def test_mailbox_writes(s3, prefix):
+    # Only the relay writes, and only run states: no identity of the pipeline can forge an
+    # upload or a person's decision.
+    key = f"{prefix}_access-probe/written-by-{STEP}.json"
+    if STEP == "relay" and prefix == "state/":
+        s3.put_object(Bucket="interface", Key=key, Body=b"{}")
+    else:
+        assert_denied(s3.put_object, Bucket="interface", Key=key, Body=b"must be denied")
 
 
 # --- registry corrections ----------------------------------------------------------
@@ -319,8 +365,9 @@ def test_graph_state_volume():
 # --- Ollama --------------------------------------------------------------------
 
 def test_ollama_reachable():
-    if STEP == "recorder":
-        pytest.skip("the recorder never calls the LLM and gets no OLLAMA_URL")
+    if STEP in ("recorder", "relay"):
+        assert "OLLAMA_URL" not in os.environ
+        pytest.skip(f"the {STEP} never calls the LLM and gets no OLLAMA_URL")
     # Phase 1 decision: pipeline code reaches Ollama from containers only.
     with urllib.request.urlopen(os.environ["OLLAMA_URL"] + "/api/version", timeout=5) as r:
         assert json.load(r)["version"]

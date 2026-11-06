@@ -5,9 +5,9 @@ scenario mapping; setup and the unit tests mounted it until the Block L review).
 the image with kubectl; the image registry listens on localhost only; no service gets
 the Discord webhook URL, which stays on the host (host/notify.py). The five steps mount
 one named volume, graph-state at /state (the paused runs' checkpoints), and nothing else;
-the recorder mounts nothing. The
-approval interface has its own identity, the storage network only, its own image, no
-mount, and a port bound to localhost.
+the recorder and the relay mount nothing. The
+interface has its own identity, the storage network only, its own image, no mount (no
+Docker socket), and a port bound to localhost.
 
 Runs on the host (standard library only), reading the fully interpolated
 `docker compose config`. Secret values are compared in memory, never printed.
@@ -23,7 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = Path(os.environ.get("MLOPS_ENV_FILE") or ROOT / ".env")  # as host/containers.py
 STEPS = ["data", "training", "qa", "registry", "release"]
-IDENTITIES = STEPS + ["recorder"]  # the recorder writes run records; same isolation rules
+IDENTITIES = STEPS + ["recorder", "relay"]  # the recorder writes run records, the relay the interface's
+                                            # mailbox (Block M); same isolation rules, no graph state
 MLFLOW_STEPS = {"training", "registry", "recorder"}  # the recorder logs audit records
 GRAPH_VOLUME = {"type": "volume", "source": "graph-state", "target": "/state"}
 EXPERIMENTS_MOUNTS: set[str] = set()  # services allowed to see experiments/datasets.yaml: none
@@ -155,7 +156,7 @@ def main() -> int:
     for line in failures:
         print(f"FAIL  {line}")
     print(f"compose isolation: {'OK' if not failures else f'{len(failures)} problem(s)'} "
-          f"for {len(STEPS)} steps, the recorder and the approval interface")
+          f"for {len(STEPS)} steps, the recorder, the relay and the interface")
     return 1 if failures else 0
 
 

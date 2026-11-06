@@ -28,7 +28,7 @@ trap 'cleanup_probes; exit 1' INT TERM
 echo "== probe setup"
 "${PROBES[@]}" create || status=1
 
-for step in data training qa registry release recorder; do
+for step in data training qa registry release recorder relay; do
   echo "== $step"
   if ! "${COMPOSE[@]}" run --rm --no-deps -T "$step" pytest -q -rN tests/test_access.py tests/test_runtime.py; then
     status=1

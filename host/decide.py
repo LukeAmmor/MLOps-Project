@@ -1,5 +1,6 @@
-"""File a person's decision for a paused run (standard library only). Streamlit takes this
-role in Block M; the checks are the same, because they run in the step's container.
+"""File a person's decision for a paused run (standard library only). The interface's
+decisions (Block M, host/mailbox.py) go through file_decision below: the checks are the same,
+because they run in the step's container.
 
     python -m host.decide <run_id> <option> ['<JSON parameters>'] [--by NAME] [--note TEXT]
     python -m host.decide <run_id> '<JSON parameters>'      (the step's one option, if it has one)
@@ -68,11 +69,24 @@ def decide(run: RunDir, choice: str, params: str | None, by: str, note: str | No
     view = run.read("view.json")
     if not view or view["status"] != "waiting_decision":
         raise DecideError(f"run {run.run_id} is not waiting for a decision")
+    option, parsed = parse_choice(view, choice, params)
+    return file_decision(run, option, parsed, by, note, runner)
+
+
+def file_decision(run: RunDir, option: str, params: dict, by: str, note: str | None, runner,
+                  decision_id: str | None = None) -> dict:
+    """Have the decision checked by the container of the step the run waits at; file it for
+    the watcher if valid, else record the refusal for the pause's audit record. decision_id
+    (from the interface) must be the pause's: an answer to an earlier pause is refused."""
+    view = run.read("view.json")
+    if not view or view["status"] != "waiting_decision":
+        raise DecideError(f"run {run.run_id} is not waiting for a decision")
+    if decision_id is not None and decision_id != view["pending"]["decision_id"]:
+        raise DecideError(f"this decision answers an earlier pause; the run now waits at step {view['step']}")
     if run.read("decision.json"):
         raise DecideError("a decision is already filed and not yet applied (is the watcher running?)")
-    option, parsed = parse_choice(view, choice, params)
     decision = {"decision_id": view["pending"]["decision_id"], "step": view["step"], "option": option,
-                "params": parsed, "by": by, "at": rr.utc_now(), "note": note}
+                "params": params, "by": by, "at": rr.utc_now(), "note": note}
     result = runner.check_decision(view["identity"], {"run_id": run.run_id, "decision": decision})
     if result["status"] != "completed":
         raise containers.PipelineError(f"the check failed to run: {result['error']}")

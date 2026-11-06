@@ -88,7 +88,7 @@ services:
         condition: service_healthy
     environment:
       <<: *root-s3-env
-      BUCKETS: raw-data,processed-data,models,reports,mlflow-artifacts
+      BUCKETS: raw-data,processed-data,models,reports,mlflow-artifacts,interface
       VERSIONED_BUCKETS: raw-data,processed-data,models
     volumes:
       # Directory, not single-file mounts: those break when an editor replaces the file.
@@ -115,6 +115,7 @@ services:
       PIPELINE_RELEASE_SECRET_KEY: ${RELEASE_S3_SECRET_KEY:?RELEASE_S3_SECRET_KEY missing, run infra/init_env.py}
       PIPELINE_RECORDER_SECRET_KEY: ${RECORDER_S3_SECRET_KEY:?RECORDER_S3_SECRET_KEY missing, run infra/init_env.py}
       APPROVAL_UI_SECRET_KEY: ${APPROVAL_UI_S3_SECRET_KEY:?APPROVAL_UI_S3_SECRET_KEY missing, run infra/init_env.py}
+      PIPELINE_RELAY_SECRET_KEY: ${RELAY_S3_SECRET_KEY:?RELAY_S3_SECRET_KEY missing, run infra/init_env.py}
       MLFLOW_SERVER_SECRET_KEY: ${MLFLOW_SERVER_S3_SECRET_KEY:?MLFLOW_SERVER_S3_SECRET_KEY missing, run infra/init_env.py}
     volumes:
       - ./iam:/iam:ro
@@ -286,12 +287,31 @@ services:
       start_period: 5s
     restart: unless-stopped
 
-  # Approval interface (Streamlit, Block H): runs, gate results per rule, reports,
-  # deployment status, and Approve/Reject through tools/approval.py, the command line's
-  # path. Its own storage identity reads what it shows and writes only the approval
-  # facts (infra/iam/policies/approval-ui.json): no data, no model files, no MLflow, no
-  # cluster. Start: docker compose ... --profile ui up -d --build approval-ui, then
-  # http://localhost:8501 (localhost only).
+  # The mailbox relay (Block M, tools/mailbox.py): started by the host watcher (--interface)
+  # like a step, it publishes the runs' state to the interface bucket and hands the host the
+  # uploads and decisions written there. Interface bucket only (infra/iam/policies/
+  # pipeline-relay.json): no data, no models, no reports, no MLflow, no graph state.
+  relay:
+    <<: *pipeline-image
+    profiles: ["pipeline"]
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    networks: [storage]
+    environment:
+      S3_ENDPOINT_URL: http://rustfs:9000
+      AWS_DEFAULT_REGION: us-east-1
+      PIPELINE_STEP: relay
+      S3_ACCESS_KEY: pipeline-relay
+      S3_SECRET_KEY: ${RELAY_S3_SECRET_KEY:?RELAY_S3_SECRET_KEY missing, run infra/init_env.py}
+
+  # The interface (Streamlit, Block M): runs and their progress, each pause with its facts,
+  # the agent's options, a parameter editor, the full catalog and a chat with the agent, and
+  # each run's history. Its own storage identity reads the runs' state and writes only
+  # uploads and decisions to the mailbox (infra/iam/policies/approval-ui.json): no data, no
+  # model files, no reports, no MLflow, no cluster, no Docker. The chat calls Ollama
+  # directly (no secret involved). Start: docker compose ... --profile ui up -d --build
+  # approval-ui, then http://localhost:8501 (localhost only); the watcher runs with --interface.
   approval-ui:
     image: mlops-approval-ui:local
     build:
@@ -311,9 +331,8 @@ services:
       MLOPS_IDENTITY: approval-ui  # selects tests/test_access_ui.py
       S3_ACCESS_KEY: approval-ui
       S3_SECRET_KEY: ${APPROVAL_UI_S3_SECRET_KEY:?APPROVAL_UI_S3_SECRET_KEY missing, run infra/init_env.py}
-      SERVING_URL: http://host.docker.internal:8080  # the model API's public health endpoint
-      MLFLOW_UI_URL: http://localhost:5000            # links opened by the viewer's browser
-      GITHUB_REPO_URL: https://github.com/LukeAmmor/MLOps-Project
+      OLLAMA_URL: http://host.docker.internal:11434   # the chat with the agent
+      OLLAMA_MODEL: qwen3.5:9b
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
       interval: 10s

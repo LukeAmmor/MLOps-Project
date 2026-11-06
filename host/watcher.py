@@ -1,6 +1,6 @@
 """The watcher: the host-side loop that moves runs forward (standard library only).
 
-    python -m host.watcher [--once] [--poll SECONDS] [--notify]
+    python -m host.watcher [--once] [--poll SECONDS] [--notify] [--interface]
 
 It never decides and never touches data. It looks at the runs' folders (host/runs.py) and,
 one action at a time (so one run is processed at a time), starts the container that owns
@@ -21,6 +21,11 @@ stored, a run left between two steps is continued.
 
 Any failure (a container, the recorder) stops that run: failed.json, an event line, and a
 Discord message with --notify. `python -m host.runs retry <run_id>` lets it go on.
+
+With --interface (Block M), the watcher also serves the Streamlit interface through its
+mailbox (host/mailbox.py): when idle, a relay container publishes the runs' state and waits
+for uploads and decisions, which are then handled as the command line would handle them;
+before each long action the state is published, so the interface shows the run as running.
 """
 import argparse
 import fcntl
@@ -29,13 +34,16 @@ import time
 from pathlib import Path
 
 from host import containers
+from host.mailbox import WAIT_S, Mailbox
 from host.runs import RUNS_DIR, DockerRunner, RunDir, describe_view, run_dirs, start_inputs
 from tools import run_record as rr
 
 
 class Watcher:
-    def __init__(self, runner, root: Path = RUNS_DIR, notify_enabled: bool = False, log=print):
+    def __init__(self, runner, root: Path = RUNS_DIR, notify_enabled: bool = False, log=print,
+                 mailbox: Mailbox | None = None):
         self.runner, self.root, self.notify_enabled, self.log = runner, root, notify_enabled, log
+        self.mailbox = mailbox
 
     def say(self, run: RunDir, text: str, announce: bool = False) -> None:
         run.event(text)
@@ -83,8 +91,9 @@ class Watcher:
         self.settle_decision(run, view)
         self.store_audit(run, view.get("audit") or [])
         if view["status"] == "waiting_decision":
-            self.say(run, f"waiting for a decision at step {view['step']}: python -m host.runs show {run.run_id}",
-                     announce=True)
+            where = "in the interface (http://localhost:8501)" if self.mailbox else \
+                f"python -m host.runs show {run.run_id}"
+            self.say(run, f"waiting for a decision at step {view['step']}: {where}", announce=True)
         elif view["status"] in ("finished", "stopped"):
             self.say(run, describe_view(view), announce=True)
 
@@ -151,6 +160,7 @@ class Watcher:
         what = "starting the run" if step == "start" else (
             f"applying the decision at step {step}" if decision else f"continuing at step {step}")
         self.say(run, f"{what} ({identity} container)")
+        self.sync_mailbox(0)   # the interface shows the run as running before a long container
         try:
             result = self.runner.advance(identity, inputs)
         except containers.PipelineError as e:
@@ -184,13 +194,26 @@ class Watcher:
             self.fail(run, step, f"after the container: {e}")
         return True
 
+    def sync_mailbox(self, wait_s: float) -> bool:
+        """One mailbox sync (host/mailbox.py); a relay failure is logged, never fatal."""
+        if not self.mailbox:
+            return False
+        try:
+            return self.mailbox.sync(wait_s)
+        except Exception as e:  # noqa: BLE001 - the interface waits; the runs go on
+            self.log(f"[mailbox] sync failed: {e}")
+            return False
+
     def run_forever(self, poll: float = 2.0, once: bool = False) -> None:
         self.resync()
         while True:
             busy = self.tick()
+            if not busy and self.mailbox:
+                busy = self.sync_mailbox(0 if once else WAIT_S)
             if once and not busy:
+                self.sync_mailbox(0)   # publish the last state
                 return
-            if not busy:
+            if not busy and not self.mailbox:
                 time.sleep(poll)
 
 
@@ -199,6 +222,8 @@ def main(argv=None) -> int:
     parser.add_argument("--once", action="store_true", help="do what can be done now, then exit")
     parser.add_argument("--poll", type=float, default=2.0, help="seconds between looks when idle")
     parser.add_argument("--notify", action="store_true", help="post to Discord when a run waits, ends or fails")
+    parser.add_argument("--interface", action="store_true", help="serve the Streamlit interface's mailbox "
+                                                                  "(uploads, decisions, chat; host/mailbox.py)")
     args = parser.parse_args(argv)
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     with open(RUNS_DIR / ".watcher.lock", "w") as lock:
@@ -210,7 +235,9 @@ def main(argv=None) -> int:
         containers.check_services()
         print(f"watching {RUNS_DIR} (Ctrl+C to stop; nothing is lost)", flush=True)
         try:
-            Watcher(DockerRunner(), notify_enabled=args.notify).run_forever(args.poll, args.once)
+            runner = DockerRunner()
+            box = Mailbox(runner, RUNS_DIR) if args.interface else None
+            Watcher(runner, notify_enabled=args.notify, mailbox=box).run_forever(args.poll, args.once)
         except KeyboardInterrupt:
             print("stopped", file=sys.stderr)
     return 0

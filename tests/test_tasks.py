@@ -30,12 +30,14 @@ def test_tasks_check_the_run_id_except_release_tasks(s3):
 
 def test_every_task_has_a_step():
     assert set(tasks.TASKS) == set(tasks.STEP_OF)
-    assert set(tasks.STEP_OF.values()) == {"data", "registry", "release", tasks.GRAPH_STEPS}
+    assert set(tasks.STEP_OF.values()) == {"data", "registry", "release", "relay", tasks.GRAPH_STEPS}
+    assert tasks.STEP_OF["relay_sync"] == "relay" and "relay" not in tasks.GRAPH_STEPS   # never runs the graph
     assert tasks.GRAPH_STEPS == {"data", "training", "qa", "registry", "release"}   # never setup or recorder
     assert tasks.STEP_OF["advance"] == tasks.STEP_OF["check_decision"] == tasks.GRAPH_STEPS
 
 
 @pytest.mark.parametrize("step, task", [("data", "approve"), ("qa", "release_deploy"), (None, "approve"),
+                                        ("relay", "advance"), ("data", "relay_sync"),
                                         ("recorder", "advance"), ("setup", "check_decision"), (None, "advance")])
 def test_task_refuses_the_wrong_step_identity(monkeypatch, step, task):
     if step:
