@@ -168,10 +168,13 @@ class BadOutput(ValueError):
     pass
 
 
+PLAIN_TEXT = "the model answered in plain text, without calling the tool"
+
+
 def _arguments(reply: dict, tool_name: str) -> dict:
     calls = (reply.get("message") or {}).get("tool_calls") or []
     if not calls:
-        raise BadOutput("the model answered in plain text, without calling the tool")
+        raise BadOutput(PLAIN_TEXT)
     function = calls[0].get("function") or {}
     if function.get("name") != tool_name:
         raise BadOutput(f"the model called {function.get('name')!r}, not {tool_name}")
@@ -367,14 +370,19 @@ def recommend(step: str, context: dict, llm_factory, validate: Validator) -> dic
 
 def chat(step: str, context: dict, question: str, history: list[dict], llm_factory, validate: Validator) -> dict:
     """One chat turn at a pause: the agent answers the person's question and may return a new
-    or re-ranked list of options, validated like a recommendation. Nothing is executed."""
+    or re-ranked list of options, validated like a recommendation. Nothing is executed.
+
+    An answer written as plain text, without the tool call, is kept as the answer (marked
+    answered_in_text, number-checked like any answer) with no options: in the chat the tool only
+    carries options, which can come from nowhere else. Turns that got no answer are left out of
+    the history sent to the model, or it would answer the earlier question."""
     if not isinstance(question, str) or not question.strip():
         raise ValueError("a question is required")
     system = prompt(step, extra="chat")
     message = user_message(step, context)
     names = [o["name"] for o in context["options"]]
     messages = [{"role": "system", "content": system["text"]}, {"role": "user", "content": message}]
-    for turn in history[-CHAT_HISTORY_TURNS:]:
+    for turn in [t for t in history if t.get("answer")][-CHAT_HISTORY_TURNS:]:
         messages.append({"role": "user", "content": turn["question"]})
         answer = turn.get("answer") or "(no answer)"
         if turn.get("options"):
@@ -382,8 +390,12 @@ def chat(step: str, context: dict, question: str, history: list[dict], llm_facto
         messages.append({"role": "assistant", "content": answer})
     messages.append({"role": "user", "content": question.strip()})
     arguments, agent, error = _call(llm_factory, "chat", messages, names, system)
+    text = ((agent or {}).get("raw_response") or {}).get("content")
+    in_text = bool(error and error.endswith(PLAIN_TEXT) and isinstance(text, str) and text.strip())
+    if in_text:
+        arguments, error = {"answer": text.strip()}, None
     turn = {"question": question.strip(), "answer": None, "options": None, "dropped": [], "number_flags": [],
-            "error": error, "agent": agent}
+            "error": error, "agent": agent, "answered_in_text": in_text}
     if error:
         return turn
     try:

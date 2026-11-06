@@ -277,8 +277,20 @@ def test_the_chat_answers_and_may_rerank():
     kept = recommend.chat("split", CONTEXT, "Which size?", [], lambda **_: unreadable, validate)
     assert kept["answer"] == "Keep 0.2." and kept["options"] is None and kept["error"] is None
     assert kept["dropped"][0]["errors"] == ["options unreadable: options: not a list"]
-    failed = recommend.chat("split", CONTEXT, "Why?", [], lambda **_: FakeLLM(None, content="Because."), validate)
-    assert failed["answer"] is None and "plain text" in failed["error"]
+    # an answer in plain text (no tool call) is kept, without options, and number-checked
+    words = recommend.chat("split", CONTEXT, "Why?", [], lambda **_: FakeLLM(None, content=" Because 598 rows. "),
+                           validate)
+    assert words["answer"] == "Because 598 rows." and words["answered_in_text"] is True and words["error"] is None
+    assert words["options"] is None and words["number_flags"] == []
+    invented = recommend.chat("split", CONTEXT, "Why?", [], lambda **_: FakeLLM(None, content="About 512 rows."),
+                              validate)
+    assert [f["number"] for f in invented["number_flags"]] == ["512"]
+    failed = recommend.chat("split", CONTEXT, "Why?", [], lambda **_: FakeLLM(None, content="  "), validate)
+    assert failed["answer"] is None and "plain text" in failed["error"] and failed["answered_in_text"] is False
+    # a turn that got no answer is not sent back: the model would answer it instead of the new question
+    later = FakeLLM({"answer": "Yes."}, tool="submit_answer")
+    recommend.chat("split", CONTEXT, "And now?", [failed, words], lambda **_: later, validate)
+    assert [m["content"] for m in later.sent[0]["messages"]][2:] == ["Why?", "Because 598 rows.", "And now?"]
     with pytest.raises(ValueError):
         recommend.chat("split", CONTEXT, " ", [], lambda **_: llm, validate)
 
