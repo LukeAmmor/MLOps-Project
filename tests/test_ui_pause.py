@@ -1,0 +1,192 @@
+"""Interface page 2, Decision (approval_ui/pages.py pause_page): one pause of a run, with the
+facts, the agent's options and number flags, the parameter editor, the full catalog, the chat,
+and every way to decide. Each action must become a mailbox item that the step's container
+checks, exactly as host.decide does. AppTest against the in-process world (tests/ui_pages.py);
+runs in the ui image (tests/run_unit_tests.sh)."""
+import json
+
+import pytest
+
+pytest.importorskip("streamlit")
+from tests.mailbox_world import APPROVER  # noqa: E402
+from tests.test_flow import SCRIPT, mlflow_client  # noqa: E402,F401 - fixture
+from tests.ui_pages import at_step, check, click, frames, items, page, text, world  # noqa: E402,F401 - fixture
+
+FOLLOW_TOP_INGEST = [("ingest", "choose_target", {"target": "churn", "kinds": {"plan_code": "categorical"},
+                                                  "drop": ["signup", "source"], "sensitive": "group"})] + SCRIPT[1:]
+
+
+def test_ingest_pause_shows_the_facts_the_options_and_who_decides(world):
+    at, did = at_step(world, "ingest")
+    words = text(at)
+    assert "Step 1 of 8 · Ingest" in words and "Which column is the target" in words
+    assert f"Deciding as **{APPROVER}**" in words
+    columns = next(f for f in frames(at) if "code-like" in f.columns)
+    assert columns.set_index("column").loc["plan_code", "code-like"] == "yes"
+    assert columns.set_index("column").loc["age", "missing"] == "7.1%"
+    candidates = next(f for f in frames(at) if "signals" in f.columns)
+    assert candidates.iloc[0]["column"] == "churn"
+    assert "churn is the outcome" in at.info[0].value                     # the agent's analysis
+    assert "Option 1 · choose target" in words and "Option 2 · choose target" in words
+    assert "Option 3" not in words
+    assert "kinds: plan_code → categorical" in words and "task_type: none" not in words   # defaults left out
+    assert "**choose_target**: no column named 'nope'" in words          # refused by the catalog, shown apart
+    assert "plan_code: code-like, whole numbers with 4 distinct values" in words
+    assert [t.label for t in at.tabs] == ["Edit or pick another option", "Full catalog", "Custom request",
+                                         "Stop the run"]
+    assert any(c.value.startswith("- choose_target:") for c in at.code)   # the full catalog
+
+
+def test_choosing_an_option_sends_it_and_the_step_container_files_it(world):
+    at, did = at_step(world, "ingest")
+    ranked = world.view()["pending"]["payload"]["recommendation"]["ranked"]
+    click(at, f"{did}-choose-1")
+    assert "Decision sent: choose_target" in at.success[0].value
+    (item,) = items(world)
+    assert item["kind"] == "decision" and item["decision_id"] == did and item["by"] == APPROVER
+    assert item["option"] == "choose_target" and item["params"] == ranked[0]["params"]
+    at.run()
+    assert "Sent: choose_target. The watcher has it checked" in text(at)
+    assert at.button(key=f"{did}-choose-2").disabled                       # one decision at a time
+
+    world.settle()
+    at.run()
+    check(at)
+    assert "Step 2 of 8 · Cleaning plan" in text(at)
+    record = world.view()["audit"][0]
+    assert record["followed_agent"] == "yes" and record["decision"]["by"] == APPROVER
+
+
+def test_edit_loads_an_option_into_the_editor_and_sends_the_edited_version(world):
+    at, did = at_step(world, "ingest")
+    click(at, f"{did}-edit-2")
+    assert at.selectbox(key=f"{did}-option").value == "choose_target"
+    assert at.selectbox(key=f"{did}-choose_target-v1-target").value == "churn"
+    assert at.multiselect(key=f"{did}-choose_target-v1-drop").value == ["signup", "source"]
+    at.selectbox(key=f"{did}-choose_target-v1-sensitive").select("group")
+    at.text_input(key=f"{did}-note").input("group is the fairness attribute")
+    at.run()
+    click(at, f"{did}-send")
+    item = items(world)[-1]
+    assert item["params"]["sensitive"] == "group" and item["params"]["drop"] == ["signup", "source"]
+    assert item["note"] == "group is the fairness attribute"
+    world.settle()
+    record = world.view()["audit"][0]
+    assert record["decision"]["params"]["sensitive"] == "group" and record["followed_agent"] == "edited"
+    assert record["decision"]["note"] == "group is the fairness attribute"
+
+
+def test_a_decision_refused_by_the_step_container_is_shown_and_the_run_stays_paused(world):
+    at, did = at_step(world, "ingest")
+    world.send("decision", option="choose_target", params={"target": "nope"})
+    at.run()
+    check(at)
+    refused = at.error[0].value
+    assert "Decision refused" in refused and "no column named 'nope'" in refused and "decide again" in refused
+    assert "paused at step ingest" in text(at)
+    assert not at.button(key=f"{did}-choose-1").disabled
+
+
+def test_no_recommendation_bad_json_and_catalog_refusals_never_leave_the_page(world):
+    at, did = at_step(world, "cleaning")              # the agent's plans miss signup and source: fail-safe
+    sent = len(items(world))
+    assert "No recommendation from the agent" in at.warning[0].value and "unranked" in at.warning[0].value
+    assert not [b for b in at.button if b.key and b.key.startswith(f"{did}-choose-")]
+    transforms = at.text_area(key=f"{did}-cleaning_plan-v0-transforms")
+    transforms.input("[{").run()
+    check(at)
+    assert any("transforms: not valid JSON" in e.value for e in at.error)
+    assert at.button(key=f"{did}-send").disabled
+    transforms = at.text_area(key=f"{did}-cleaning_plan-v0-transforms")
+    transforms.input(json.dumps([{"tool": "impute", "params": {"columns": ["age"], "strategy": "fancy"}}])).run()
+    click(at, f"{did}-send")
+    refusal = next(e.value for e in at.error if "Not sent, the catalog refuses" in e.value)
+    assert "transforms item 1: impute: strategy" in refusal
+    assert len(items(world)) == sent                   # nothing reached the mailbox
+
+
+def test_a_custom_request_is_logged_and_never_executed(world):
+    at, did = at_step(world, "split")
+    assert at.button(key=f"{did}-custom-send").disabled
+    at.text_area(key=f"{did}-custom").input("Split by signup date instead").run()
+    click(at, f"{did}-custom-send")
+    assert "Logged as an unsupported request (not executed)." in at.success[0].value
+    world.settle()
+    at.run()
+    assert "Logged, not executed" in at.info[0].value and "Split by signup date instead" in at.info[0].value
+    assert world.view()["step"] == "split" and items(world)[-1]["kind"] == "custom"
+
+
+def test_stopping_needs_a_reason_and_ends_the_run(world):
+    at, did = at_step(world, "split")
+    assert at.button(key=f"{did}-stop").disabled
+    at.text_input(key=f"{did}-stop-reason").input("wrong file uploaded").run()
+    click(at, f"{did}-stop")
+    assert items(world)[-1] | {"at": None} == items(world)[-1] | {
+        "option": "stop_run", "params": {"reason": "wrong file uploaded"}, "at": None}
+    world.settle()
+    at.run()
+    check(at)
+    assert "This run waits for no decision" in text(at) and "stopped at step split" in text(at)
+
+
+def test_explaining_steps_offer_confirm_or_stop_and_show_unsupported_numbers(world):
+    at, did = at_step(world, "gate", FOLLOW_TOP_INGEST)
+    words = text(at)
+    assert "The quality gate PASSED." in at.success[0].value
+    rules = next(f for f in frames(at) if "rule" in f.columns)
+    assert set(rules["verdict"]) <= {"passed", "off", "not applicable"} and "beats baseline" in set(rules["rule"])
+    flags = next(w.value for w in at.warning if "Numbers to check" in w.value)
+    assert "0.999 (explanation): not found in the facts, please verify" in flags
+    assert "Step 6 of 8 · Quality gate" in words
+    assert [t.label for t in at.tabs] == ["Full catalog", "Custom request", "Stop the run"]   # nothing to edit
+    click(at, f"{did}-confirm-approve_registration")
+    assert items(world)[-1]["option"] == "approve_registration"
+    world.settle()
+    at.run()
+    assert "Step 7 of 8 · Registry" in text(at)
+    metrics = next(f for f in frames(at) if "metric" in f.columns)
+    assert set(metrics["metric"]) == {"roc_auc", "f1_macro", "balanced_accuracy"}
+
+
+def test_the_chat_answers_and_its_option_can_be_chosen(world):
+    at, did = at_step(world, "model", FOLLOW_TOP_INGEST)
+    at.chat_input(key=f"{did}-ask").set_value("Is there a non-linear option?").run()
+    check(at)
+    words = text(at)
+    assert "A random forest also handles non-linear effects." in words
+    assert "**random forest** — Non-linear, robust." in words
+    chat = items(world)[-1]
+    assert chat["kind"] == "chat" and chat["turn"]["question"] == "Is there a non-linear option?"
+    world.settle()
+    at.run()
+    assert words.count("A random forest also handles") == text(at).count("A random forest also handles")  # once
+    click(at, f"{did}-chat-0-1")
+    assert at.selectbox(key=f"{did}-option").value == "random_forest"
+    click(at, f"{did}-send")
+    assert items(world)[-1]["option"] == "random_forest"
+    world.settle()
+    record = world.view()["audit"][3]
+    assert record["ranking_source"] == "chat" and record["followed_agent"] == "yes"
+    assert record["first_ranking"]["followed_agent"] == "no"
+    assert record["chat"][0]["by"] == APPROVER and record["chat"][0]["question"] == "Is there a non-linear option?"
+
+
+def test_someone_else_can_decide_under_their_own_name(world):
+    at, did = at_step(world, "split")
+    at.sidebar.text_input(key="approver_override").input("Second Person").run()
+    assert "Deciding as **Second Person**" in text(at)
+    click(at, f"{did}-choose-1")
+    assert items(world)[-1]["by"] == "Second Person"
+    world.settle()
+    assert world.view()["audit"][-1]["decision"]["by"] == "Second Person"
+
+
+def test_a_run_that_is_not_paused_has_no_decision_page(world):
+    world.upload()
+    world.advance_to(None)
+    at = page("pause", world.run().run_id)
+    assert "This run waits for no decision" in text(at)
+    at.button[0].click().run()
+    check(at)
+    assert at.session_state["page"] == "history" and "1 · Ingest" in text(at)

@@ -1,5 +1,6 @@
-"""The one way to record a human decision on a run awaiting approval, shared by the
-command line (host/approve.py) and the approval interface (approval_ui/).
+"""The one way to record a human decision on a run awaiting approval: the command line
+(host/approve.py). (The Block H interface called it too; Block M replaced that page with the
+registry and release steps of the graph. Promotion approval at release returns in Block N.)
 
 Two steps, always in this order:
   1. the registry decision (tools.registry.record_approval): refused unless the run is
@@ -8,10 +9,8 @@ Two steps, always in this order:
   2. the approval record built from what the registry returned, checked by
      tools.run_record.validate_approval and stored once in reports/runs/<run_id>/.
 
-Callers differ only in the identity that performs each step: the command line runs the
-registry step and the recorder in two containers; the interface holds one identity
-limited to exactly these writes (infra/iam/policies/approval-ui.json). No pipeline,
-classic or agentic, calls this.
+The command line runs the registry step and the recorder in two containers. No pipeline
+step calls this.
 
 Standard library only: the command line imports it on the host.
 """

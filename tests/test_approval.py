@@ -1,11 +1,12 @@
-"""The one approval path (tools/approval.py), used by the command line and by the approval
-interface: the registry decision first, then the approval record, each written once."""
+"""The one approval path (tools/approval.py), used by the command line (host/approve.py): the
+registry decision first, then the approval record, each written once. The Block H interface
+that also called it was replaced in Block M; ui_decide keeps its in-process wiring (both writes
+in one store) as a second caller, so the path stays checked independently of the containers."""
 import json
 import sys
 
 import pytest
 
-from approval_ui import data
 from host import approve
 from tests.fakes import MemoryS3
 from tools import approval, registry
@@ -25,8 +26,12 @@ def awaiting(s3, run_id=RUN):
 
 
 def ui_decide(s3, run_id=RUN, **kwargs):
+    """The shared path with both writes in one store (as the Block H interface called it)."""
     args = {"decision": "approve", "approver": "Amine Ammor", "reason": "checks and reports read"} | kwargs
-    return data.decide(s3, run_id, **args)
+    return approval.decide(run_id, decision=args["decision"], approver=args["approver"].strip(),
+                           reason=args["reason"].strip(),
+                           record_decision=lambda run, **kw: registry.record_approval(s3, run, **kw),
+                           store_record=lambda document: rr.write("approval", document, s3=s3))
 
 
 def test_interface_approval_records_both_facts_and_moves_production():
@@ -105,4 +110,3 @@ def test_command_line_and_interface_store_the_same_records(monkeypatch, capsys):
 
 def test_both_callers_go_through_the_shared_function():
     assert approve.decide is approval.decide
-    assert data.approval.decide is approval.decide

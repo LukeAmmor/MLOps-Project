@@ -145,7 +145,7 @@ class Ingest(Step):
             "target_candidates": profile["target_candidates"],
             "issues": _issues(profile),
             "columns": [{"name": c["name"], "kind": c["final_kind"], "missing_rate": c["missing_rate"],
-                         "unique": c["unique"]} for c in profile["columns"][:FACT_COLUMNS]],
+                         "unique": c["unique"], "flags": c["flags"]} for c in profile["columns"][:FACT_COLUMNS]],
             "columns_not_listed": max(0, len(profile["columns"]) - FACT_COLUMNS),
         }
         return facts, summarize(profile), ref

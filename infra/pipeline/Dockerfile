@@ -81,7 +81,7 @@ RUN pip install --no-deps -r /tmp/ui-requirements.lock.txt \
 COPY approval_ui/ approval_ui/
 # streamlit run puts only the script's folder on the import path: /app makes the
 # approval_ui and tools packages importable. No usage statistics, no file watcher, no
-# developer menu, no uploads.
+# developer menu; uploads up to 50 MB (tools/mailbox.py MAX_UPLOAD_BYTES).
 ENV PYTHONPATH=/app \
     STREAMLIT_BROWSER_GATHER_USAGE_STATS=false \
     STREAMLIT_SERVER_HEADLESS=true \
@@ -89,7 +89,7 @@ ENV PYTHONPATH=/app \
     STREAMLIT_SERVER_PORT=8501 \
     STREAMLIT_SERVER_FILE_WATCHER_TYPE=none \
     STREAMLIT_CLIENT_TOOLBAR_MODE=viewer \
-    STREAMLIT_SERVER_MAX_UPLOAD_SIZE=1
+    STREAMLIT_SERVER_MAX_UPLOAD_SIZE=50
 USER pipeline
 EXPOSE 8501
 CMD ["streamlit", "run", "approval_ui/app.py"]

@@ -5,9 +5,8 @@
 The registry step checks that the candidate passed the QA gate and has no decision
 yet, records the approval and, on approve, points models/production.json at the
 candidate. The recorder then stores reports/runs/<run_id>/approval.json next to the
-run record. Both steps follow tools/approval.py, the path the approval interface
-(approval_ui/) uses too. This is the only way into production, and only a person
-runs it: no pipeline calls it.
+run record. Both steps follow tools/approval.py. This is the only way into production,
+and only a person runs it: no pipeline calls it (a test run's candidate is refused).
 
 Exit code: 0 recorded, 1 refused or failed.
 """

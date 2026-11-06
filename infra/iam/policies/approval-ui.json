@@ -2,44 +2,24 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ListReportsAndRegistry",
-      "Effect": "Allow",
-      "Action": [
-        "s3:ListBucket",
-        "s3:GetBucketLocation"
-      ],
-      "Resource": [
-        "arn:aws:s3:::reports",
-        "arn:aws:s3:::models"
-      ]
-    },
-    {
-      "Sid": "ReadWhatTheInterfaceShows",
+      "Sid": "ReadRunState",
       "Effect": "Allow",
       "Action": [
         "s3:GetObject"
       ],
       "Resource": [
-        "arn:aws:s3:::reports/runs/*",
-        "arn:aws:s3:::reports/qa/*",
-        "arn:aws:s3:::reports/deployments/*",
-        "arn:aws:s3:::models/production.json",
-        "arn:aws:s3:::models/candidates/*/metadata.json",
-        "arn:aws:s3:::models/candidates/*/gate_decision.json",
-        "arn:aws:s3:::models/candidates/*/approval.json",
-        "arn:aws:s3:::models/candidates/*/approval_correction.json"
+        "arn:aws:s3:::interface/state/*"
       ]
     },
     {
-      "Sid": "WriteOnlyTheApprovalPath",
+      "Sid": "WriteUploadsAndDecisions",
       "Effect": "Allow",
       "Action": [
         "s3:PutObject"
       ],
       "Resource": [
-        "arn:aws:s3:::models/candidates/*/approval.json",
-        "arn:aws:s3:::models/production.json",
-        "arn:aws:s3:::reports/runs/*/approval.json"
+        "arn:aws:s3:::interface/uploads/*",
+        "arn:aws:s3:::interface/decisions/*"
       ]
     }
   ]
