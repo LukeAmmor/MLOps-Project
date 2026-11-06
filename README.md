@@ -50,7 +50,7 @@ at tag `classic-final` (agents as frozen for Phase 5: `agents-frozen-v1`); its l
 - [x] Phase 3: completing the classic pipeline
   - [x] Block F: model API, canary release on Kubernetes with automatic and manual rollback, deployment reports (see [Release](#release-kubernetes); runs in [`experiments/deployments.md`](experiments/deployments.md))
   - [x] Block G: CI/CD on a self-hosted runner and Discord notifications (see [CI/CD](#cicd-github-actions); runs in [`experiments/ci.md`](experiments/ci.md))
-  - [x] Block H: approval interface (see [Approval interface](#approval-interface); live check in [`experiments/approval_ui.md`](experiments/approval_ui.md))
+  - [x] Block H: approval interface (replaced by the Block M [interface](#interface); live check in [`experiments/approval_ui.md`](experiments/approval_ui.md))
 - [x] Phase 4: agentic pipeline (see [Agent framework](#agent-framework); runs in [`experiments/agentic.md`](experiments/agentic.md))
   - [x] Block I: agent framework (LangGraph loop, fail closed, gate floor, visibility), data agent, smoke runs
   - [x] Block J: training and QA agents, approval summary, concerns in the interface and on Discord, smoke runs
@@ -68,7 +68,7 @@ at tag `classic-final` (agents as frozen for Phase 5: `agents-frozen-v1`); its l
 | `agents/` | `recommend.py` (the step agents: one recommender, step instructions in `prompts/`, validation, fail-safe, chat), `numbers.py` (flags numbers in an agent's text that it was not given), `llm.py` (Ollama client, the fixed LLM settings), `loop.py` (LangGraph tool loop that fails closed; kept, unused by the step agents) |
 | `tools/` | Shared tools: `storage`, `datasets`, `run_record`, `audit` (one record per decision), `registry`, `approval` (the one approval path), `release`, `model_file`; credit-dataset tools made generic in place during Phase 7: `data`, `training`, `evaluation`, `quality_gate` |
 | `serving/` | FastAPI model API (`app.py`), its image (one approved model baked in), and deliberately broken variants for the failing-deployment scenarios (`faults/`) |
-| `approval_ui/` | Streamlit approval interface: `app.py` (the page), `data.py` (what it reads, and the decision through `tools/approval.py`), `text.py` (plain-language statuses and checks) |
+| `approval_ui/` | Streamlit interface (Block M): `pages.py` (Runs, Decision, History), `view.py` (wording), `editor.py` (parameter editor from the catalog), `agent_chat.py`, `store.py` (the mailbox, its only storage) |
 | `.github/workflows/` | CI/CD on the self-hosted runner, every job for the owner only: `tests.yml` (every push), `release.yml` (started by hand) |
 | `experiments/` | History of the old direction: logs (`*.md`), results, dataset design (`datasets.yaml`), manifests, `canary_routing_probe.py`. Not in the pipeline image; mounted only into `setup` and `unit-tests` |
 | `docs/` | Restructure notes and report material |
@@ -96,11 +96,11 @@ python3 -m host.decide <run_id> <option> ['<JSON parameters>'] --by "Full Name"
 python3 -m host.decide <run_id> --custom "a request in your own words"   # logged, never executed
 python3 -m host.runs retry <run_id>                 # after a failure has been looked at
 
-# Human approval of a run awaiting it: the only way into production. Same path in the approval
-# interface (http://localhost:8501, started below)
+# Human approval of a run awaiting it: the only way into production (a person's command)
 python3 -m host.approve <run_id> --decision approve|reject --approver "Full Name" --reason "..."
 
-# Approval interface (Streamlit, own identity, localhost only); restarts with Docker once started
+# Interface (Streamlit, own identity, localhost only); restarts with Docker once started. The watcher
+# serves it with --interface: python3 -m host.watcher --interface
 docker compose --env-file .env -f infra/docker-compose.yml --profile ui up -d --build --wait approval-ui
 
 # Correct the approver's name of a recorded approval (operator, setup credentials). Adds
@@ -183,8 +183,8 @@ servers and the live cluster.
   still lets a listing with an empty or partial prefix (`""`, `"r"`) show run-record keys, while an
   allow-list on `s3:prefix` blocks every listing outside `qa/` (tested live). No pipeline identity, the
   recorder included, can read or list run records; `tests/test_access.py` proves all of it in every
-  container. Only the approval interface, which is not a step and serves a person, reads them to show
-  them (`tests/test_access_ui.py`).
+  container. Since Block M no identity reads them; the interface shows the audit records the watcher
+  publishes to its mailbox.
 - **Write-once records**: run records, approval records and registry facts are stored with a conditional
   write (`If-None-Match: *`, `tools.storage.put_new`), so the server refuses to replace an existing object,
   even for the write-only recorder, which cannot see whether the key exists (RustFS 1.0.3, tested live in
@@ -229,8 +229,7 @@ person's decision, or the fixed canary rule). The pipeline image holds `pipeline
 | approve | registry | records a person's decision; on approve, `models/production.json` points at the candidate |
 | release_prepare, release_deploy, release_rollback, release_failed, release_status | release | see [Release](#release-kubernetes) |
 
-Production changes only through `host/approve.py` or the approval interface, both through
-`tools/approval.py` and both run by a person: the registry refuses a candidate that did not pass the QA
+Production changes only through `host/approve.py` (`tools/approval.py`), run by a person: the registry refuses a candidate that did not pass the QA
 gate, records the approval, and moves `models/production.json` (versioned: the promotion history).
 `tests/test_host.py` checks that the host names only tasks that exist, each in its own step, and that the
 image's dirty-tree check covers everything the image copies.
@@ -377,8 +376,8 @@ Block N (a run that pauses at each human decision and resumes from Streamlit).
   carries `if: github.actor == 'LukeAmmor'`: anyone else's push or manual start gives a skipped job.
   `tests/test_workflows.py` checks every job of every workflow for exactly this condition.
 
-- **Human approval stays outside CI**: the owner approves or rejects in the
-  [approval interface](#approval-interface) or on the host (`host.approve`, the same path), then starts the
+- **Human approval stays outside CI**: the owner approves or rejects on the host (`host.approve`), then
+  starts the
   Release workflow, which refuses anything without a recorded approval. No workflow step runs `approve`
   (`tests/test_workflows.py`).
 - **Triggers**: a push starts the tests, so every change is tested on this machine before anything uses
@@ -412,51 +411,44 @@ Block N (a run that pauses at each human decision and resumes from Streamlit).
 - **Shared stack**: CI uses the running `mlops` compose stack and the same image tags as manual commands,
   and never starts or recreates services. Do not run pipeline or release commands by hand while a job runs.
 
-## Approval interface
+## Interface
 
-The human step between the automatic checks and a release, built for a viewer who is not an engineer
-(`approval_ui/`, Streamlit 1.66, http://localhost:8501).
+The human in the loop at every step (Block M; `approval_ui/`, Streamlit 1.66, http://localhost:8501).
+Screenshots of a live run: [`docs/screenshots/`](docs/screenshots/).
 
-- **Runs** (the recorded runs of the old direction until the new pipeline writes its own; Block M builds the
-  new screens): every run, newest first (or only those waiting), with the pipeline that produced it (classic or
-  agentic), a plain-language status (waiting for a
-  decision; approved, waiting for release; approved, in production; rejected; stopped by the checks;
-  failed), the reason in one line, how long it took and who started it. For the selected run: a short
-  summary, the steps with their times, the **checks per rule** (measured value, limit, what it measures),
-  the reports (Evidently drift reports shown in the page, evaluation and run record as JSON, links to the
-  MLflow training run and the CI run) and the decision. For an agentic run, also the concerns the agents
-  raised (in a warning box, with the agent and the step) and the QA agent's approval summary, both shown as
-  the agents wrote them, as text (never rendered as Markdown); a run an agent stopped says which agent; and
-  "How the agents decided": each agent's own decision and rationale, step by step, noting when the gate or
-  the safety guard overrode it.
-- **Approve / Reject**: decision, full name and reason, then a confirmation step that repeats the run, the
-  decision and the name; only then is anything written. It calls `tools/approval.py`, the function the
-  command line uses: the registry checks (awaiting approval, name and reason required, written once;
-  on approve, `models/production.json` points at the candidate), then the approval record, validated and
-  written once. A refusal (for example, someone decided in the meantime) is shown as is. After an
-  approval it links to the Release workflow; it never deploys anything itself.
-- **Releases**: what serves now (from the latest deployment report), a live check of the model API's
-  `/health`, and every release with its outcome in words, its pipeline, who decided and its canary checks;
-  for an agentic release, the release agent's concerns, release summary and decision, as text.
-- **What it does not show**: the gate configuration (file, hash, switched-off rules). Only rules that ran
-  are listed, as in the Discord messages; upload ids stay neutral (no scenario names).
-- **Least privilege** (`infra/iam/policies/approval-ui.json`, user `approval-ui`): reads run records,
-  QA reports, deployment reports and the registry's facts (never a model file, never any data); writes only
-  the two `approval.json` files and `production.json`; no delete, no MLflow (not on its network), no cluster
-  credential, only the `storage` network, port bound to `127.0.0.1`. `tests/test_access_ui.py` proves it
-  live in its container, including that it may move the production pointer, without moving it (a
-  conditional write that the existing pointer refuses, after a denied key showed the permission is checked
-  first), and renders the real page from the image. `tests/check_compose_isolation.py` checks the service.
-- **Image**: the `ui` target of `infra/pipeline/Dockerfile`, the pipeline image plus Streamlit and 7
-  dependencies from `infra/ui/requirements.lock.txt`, resolved against the pipeline lock
-  (`infra/ui/update_lock.sh`), so it runs the same code and no pipeline package moves; the step images
-  never contain a web server. Usage statistics, file watcher and developer menu are off.
-- **Tests**: `tests/test_approval.py` (the shared path: the command line and the interface store the same
-  documents), `tests/test_approval_ui.py` (statuses, checks in words, the gate configuration never shown,
-  the policy) and `tests/test_approval_ui_app.py` (the page driven headless: confirmation before any write,
-  reject, go back, missing fields, a refused decision).
-- **Trust**: no login. Like the command line, it is for the person at this machine: the port is bound to
-  localhost, and every decision records the name typed and is kept for good.
+- **Runs**: every run with its status in words (paused at step X, running, finished, stopped, failed) and
+  a progress line of the eight steps; a form uploads a CSV (up to 50 MB) with the approver's name, which is
+  recorded in every decision of that run.
+- **Decision** (one page per pause): the step's facts as tables (columns with kind, missing share,
+  code-like flag and warnings; target candidates; missing values by kind with the fill strategies allowed;
+  rows per test share; gate rules; metrics), the issues found, the agent's analysis, ranked option cards
+  with reasons, numbers the agent wrote that are not in its facts ("not found in the facts, please
+  verify"), a parameter editor generated from the catalog schema, the full catalog, a chat with the agent,
+  and the decisions: choose an option, edit it, pick another catalog option, a custom request (logged,
+  never executed), stop the run. Explaining steps (train, gate, registry, release) offer Confirm or Stop.
+  A refused decision is shown with the step container's reasons; the run stays paused.
+- **History**: every pause of a run told as a story: the question, what the agent proposed, what the
+  person chose (followed_agent in words, chat re-rankings included), refusals, the chat and the result.
+- **Mailbox, not Docker** (`tools/mailbox.py`, bucket `interface`): the interface writes uploads and
+  decision items once (`uploads/`, `decisions/`) and reads the runs' state (`state/`). The watcher, run
+  with `--interface`, starts the relay container (identity `pipeline-relay`, interface bucket only), which
+  publishes the state and returns what arrived; the host then handles each item as the command line does:
+  a decision is checked by the step's container (`host/decide.py file_decision`), a custom request is
+  logged, a chat turn is kept for the audit record, an upload becomes a start request. The data step reads
+  the uploaded file itself and checks its SHA-256.
+- **Chat**: the interface calls Ollama directly with the same agent code as the steps
+  (`agents/recommend.py chat`); options it proposes are checked against the catalog, and again with the
+  data when chosen. Nothing in the chat executes anything.
+- **Least privilege** (`infra/iam/policies/approval-ui.json`): reads only `interface/state/`, writes only
+  `interface/uploads/` and `interface/decisions/` (write-once), lists nothing, deletes nothing; no data,
+  model, report, MLflow, cluster or Docker access; port bound to `127.0.0.1`. `tests/test_access_ui.py`
+  proves it live and renders the page from the image; `tests/test_access.py` covers the relay and the
+  interface bucket for every identity.
+- **Tests**: `tests/test_ui_runs.py`, `test_ui_pause.py`, `test_ui_history.py` (each page driven with
+  AppTest against an in-process pipeline), `test_ui_end_to_end.py` (a whole run through the pages with a
+  scripted LLM), `test_ui_view.py` (the wording), `test_mailbox.py` (formats, relay, the host side).
+- **Production**: the Block H approve/reject page is gone; registration and release are steps of the run.
+  Promoting a model to production stays a person's command (`host.approve`) until Block N.
 
 ## Step agents
 
