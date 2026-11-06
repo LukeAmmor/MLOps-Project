@@ -66,6 +66,9 @@ def _value(value) -> str:
         return "none"
     if isinstance(value, list):
         return ", ".join(str(v) for v in value) if value else "none"
+    if isinstance(value, dict) and value and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                                                 for v in value.values()):
+        return ", ".join(f"{k}: {v}" for k, v in value.items())   # counts per class
     if isinstance(value, dict):
         return ", ".join(f"{k} → {v}" for k, v in value.items()) if value else "none"
     return str(value)
@@ -82,7 +85,8 @@ TOOL_WORDS = {
     "clip_outliers": lambda p: f"clip outliers of {_value(p.get('columns'))} ({p.get('method', 'iqr')}"
                                + (f", factor {p['factor']}" if p.get("factor") is not None else "") + ")",
     "encode": lambda p: f"encode {_value(p.get('columns'))} ({p.get('method', 'onehot')})",
-    "scale": lambda p: f"scale {_value(p.get('columns'))} ({p.get('method', 'standard')})",
+    "scale": lambda p: f"leave {_value(p.get('columns'))} unscaled" if p.get("method") == "none" else
+                       f"scale {_value(p.get('columns'))} ({p.get('method', 'standard')})",
     "drop_columns": lambda p: f"drop columns {_value(p.get('columns'))}",
 }
 
@@ -159,26 +163,34 @@ def _fmt(key: str, value) -> str:
         return f"{value['tool']} ({', '.join(f'{k} {v}' for k, v in (value.get('params') or {}).items()) or 'defaults'})"
     if isinstance(value, dict) and {"path", "sha256"} <= set(value):
         return f"{value['path']} (SHA-256 {value['sha256'][:12]}…)"
+    if isinstance(value, dict) and value and all(isinstance(v, int) and not isinstance(v, bool) for v in value.values()):
+        return ", ".join(f"{k}: {v}" for k, v in sorted(value.items(), key=lambda kv: -kv[1]))   # counts, largest first
     if isinstance(value, list) and value and all(isinstance(v, dict) and {"value", "count"} <= set(v) for v in value):
-        return ", ".join(f"{v['value']} {v['count']}" + (f" ({v['share']:.1%})" if v.get("share") is not None else "")
+        return ", ".join(f"{v['value']}: {v['count']}" + (f" ({v['share']:.1%})" if v.get("share") is not None else "")
                          for v in value)
     return _value(value)
 
 
+def _rank(name: str) -> int:
+    """Where a fact goes in the table: the order of LABELS (the published state's keys are sorted)."""
+    order = list(LABELS)
+    return order.index(name) if name in order else len(order)
+
+
 def key_facts(facts: dict) -> list[dict]:
-    """The step's facts that are single values, in words: one row each."""
+    """The step's facts that are single values, in words: one row each, in a reading order."""
     rows = []
     for key, value in facts.items():
-        if key in TABLES:
+        if key in TABLES or (key == "columns_not_listed" and not value):
             continue
         if key in NESTED and isinstance(value, dict):
-            rows += [{"fact": _label(k, key), "value": _fmt(k, v)} for k, v in value.items()
-                     if v is not None and k not in TABLES]
+            rows += [(_rank(f"{key}.{k}"), {"fact": _label(k, key), "value": _fmt(k, v)}) for k, v in value.items()
+                     if v is not None and not (k in TABLES and isinstance(v, (list, dict)))]
         elif key == "passed":
-            rows.append({"fact": _label(key), "value": "passed" if value else "FAILED"})
+            rows.append((_rank(key), {"fact": _label(key), "value": "passed" if value else "FAILED"}))
         else:
-            rows.append({"fact": _label(key), "value": _fmt(key, value)})
-    return rows
+            rows.append((_rank(key), {"fact": _label(key), "value": _fmt(key, value)}))
+    return [row for _, row in sorted(rows, key=lambda r: r[0])]
 
 
 def column_rows(facts: dict) -> list[dict]:
@@ -253,19 +265,38 @@ def agent_sentence(record: dict) -> str:
     return f"The agent proposed {count} option{'s' if count != 1 else ''}{retry}."
 
 
+def _followed(followed: str | None, rank: int | None) -> str:
+    words = FOLLOWED.get(followed, followed or "")
+    return words + (f" (its option {rank})" if followed == "no" and rank else "")
+
+
 def choice_sentence(record: dict) -> str:
-    decision = record["decision"]
+    decision, rec = record["decision"], record.get("recommendation") or {}
     who = decision.get("by") or "someone"
-    what = decision["option"].replace("_", " ")
-    sentence = f"{who} chose “{what}”"
-    if record.get("followed_agent"):
-        sentence += f": {FOLLOWED.get(record['followed_agent'], record['followed_agent'])}"
-        if record.get("chosen_rank") and record["followed_agent"] == "no":
-            sentence += f" (its option {record['chosen_rank']})"
+    sentence = f"{who} chose “{decision['option'].replace('_', ' ')}”"
+    followed = record.get("followed_agent")
+    if followed == "no_recommendation" and rec.get("mode") == "explain" and rec.get("source") == "agent":
+        return sentence + ": confirmed after the agent's explanation (nothing to rank)."
+    if followed:
+        sentence += ": " + _followed(followed, record.get("chosen_rank"))
     first = record.get("first_ranking") or {}
-    if record.get("ranking_source") == "chat" and first.get("followed_agent") != record.get("followed_agent"):
-        sentence += f"; against the agent's first ranking, before the chat: {FOLLOWED.get(first.get('followed_agent'), '')}"
+    if record.get("ranking_source") == "chat":
+        sentence += ", as re-ranked in the chat"
+        if first.get("followed_agent") != followed:
+            sentence += "; in the agent's first ranking, before the chat: " + \
+                _followed(first.get("followed_agent"), first.get("chosen_rank"))
     return sentence + "."
+
+
+def retyped_words(retyped) -> str:
+    """{column: {"from", "to"}} as "EDUCATION, SEX → categorical", grouped by the new kind."""
+    if not retyped:
+        return "none"
+    groups = {}
+    for column, change in retyped.items():
+        kind = change.get("to") if isinstance(change, dict) else change
+        groups.setdefault(kind, []).append(column)
+    return "; ".join(f"{', '.join(columns)} → {kind}" for kind, columns in groups.items())
 
 
 def result_lines(record: dict) -> list[str]:
@@ -273,7 +304,7 @@ def result_lines(record: dict) -> list[str]:
     step = record["step"]
     if step == "ingest":
         return [f"target {summary.get('target')} ({summary.get('task_type')})",
-                f"retyped: {_value(summary.get('retyped'))}", f"left out: {_value(summary.get('dropped'))}"]
+                f"retyped: {retyped_words(summary.get('retyped'))}", f"left out: {_value(summary.get('dropped'))}"]
     if step == "cleaning":
         removed = ", ".join(f"{r['tool']} removed {r['rows_removed']}" for r in summary.get("row_operations") or [])
         return [f"{summary.get('rows_after')} rows after the row operations" + (f" ({removed})" if removed else ""),

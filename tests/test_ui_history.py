@@ -30,7 +30,8 @@ def test_a_finished_run_reads_as_a_story(world):
     assert f":orange[{APPROVER} chose “choose target”: edited the agent's top option.]" in words
     assert "decided without an agent recommendation" in words                  # cleaning fell to fail-safe
     assert f":blue[{APPROVER} chose “split”: chose differently from the agent (its option 2).]" in words
-    assert ":red[Refused before]: split" in words and "Split by signup date" in words
+    assert ":red[Refused before]: split" in words
+    assert ":violet[Asked, not executed]: “Split by signup date” — no catalog option does this" in words
     assert "**Test Approver:** Why a quarter for testing?" in words
     assert "**Agent:** More test rows make the estimate steadier." in words
     assert "238 training rows, 80 test rows (stratified)" in words

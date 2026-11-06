@@ -132,10 +132,15 @@ def runs_page(s3, index: dict) -> None:
 
 # --- page 2: a pause ------------------------------------------------------------------------------
 
+ROW_PX, HEADER_PX, MAX_ROWS_SHOWN = 35, 38, 30
+
+
 def table(title: str, rows: list[dict], caption: str | None = None) -> None:
+    """A titled table showing every row (up to 30, then it scrolls)."""
     if rows:
         st.markdown(f"**{title}**")
-        st.dataframe(rows, hide_index=True, width="stretch")
+        st.dataframe(rows, hide_index=True, width="stretch",
+                     height=min(len(rows), MAX_ROWS_SHOWN) * ROW_PX + HEADER_PX)
         if caption:
             st.caption(caption)
 
@@ -148,6 +153,12 @@ def facts_section(payload: dict) -> None:
             "The quality gate FAILED: it is a hard floor, registration is not offered.")
         table("Gate rules", view.rule_rows(facts))
     table("Key facts", view.key_facts(facts))
+    issues = facts.get("issues") or []
+    if issues:
+        icons = {"high": "🔴", "medium": "🟠", "low": "🟡", "info": "🔵"}
+        st.markdown("**Issues found** (most important first)")
+        st.markdown("\n".join(f"- {icons.get(i.get('severity'), '')} {i['message']}" for i in issues[:12])
+                    + (f"\n- … and {len(issues) - 12} more" if len(issues) > 12 else ""))
     table("Target candidates (the profiler's guess, best first)", view.candidate_rows(facts))
     columns = view.column_rows(facts)
     table(f"Columns ({len(columns)})", columns,
@@ -155,12 +166,6 @@ def facts_section(payload: dict) -> None:
     table("Missing values by kind, and the fill strategies allowed", view.missing_rows(facts))
     table("Rows for each test share (exact, computed with the run's seed)", view.split_rows(facts))
     table("Test metrics", view.metric_rows(facts))
-    issues = facts.get("issues") or []
-    if issues:
-        icons = {"high": "🔴", "medium": "🟠", "low": "🟡", "info": "🔵"}
-        st.markdown("**Issues found** (most important first)")
-        st.markdown("\n".join(f"- {icons.get(i.get('severity'), '')} {i['message']}" for i in issues[:12])
-                    + (f"\n- … and {len(issues) - 12} more" if len(issues) > 12 else ""))
     with st.expander("The facts exactly as the agent read them"):
         st.code(payload.get("summary") or "", language=None, wrap_lines=True)
 
@@ -230,8 +235,9 @@ def recommendation_section(s3, state, payload, did, by, locked) -> None:
                    "step is below, unranked: you decide.")
         return
     st.info(rec["analysis"] or "")
-    st.caption(f"Agent {agent.get('model') or ''} · {agent.get('latency_s')} s · it reads only the facts above and "
-               "proposes catalog options; it runs nothing.")
+    latency = f"{agent['latency_s']:.1f} s" if isinstance(agent.get("latency_s"), (int, float)) else "time unknown"
+    st.caption(f"Agent {agent.get('model') or ''} · {latency} · it reads only the facts above and proposes catalog "
+               "options; it runs nothing.")
     if rec.get("number_flags"):
         st.warning("**Numbers to check** (not found in the facts the agent was given):\n"
                    + "\n".join(f"- {view.flag_text(f)}" for f in rec["number_flags"]))
@@ -332,13 +338,16 @@ def chat_section(s3, state, payload, did, by) -> None:
                 st.warning(f"The agent could not answer: {turn['error']}")
                 continue
             st.markdown(turn.get("answer") or "")
+            if turn.get("answered_in_text"):
+                st.caption("Answered in plain text, without the structured format: no options came with it.")
             for rank, option in enumerate(turn.get("options") or [], 1):
                 st.markdown(f"{rank}. **{option['option'].replace('_', ' ')}** — {option['reason']}")
                 st.button(f"Load chat option {rank} into the editor", key=f"{did}-chat-{i}-{rank}", on_click=prefill,
                           args=(did, option["option"], option["params"]))
             if turn.get("number_flags"):
                 st.warning("Numbers to check:\n" + "\n".join(f"- {view.flag_text(f)}" for f in turn["number_flags"]))
-    question = st.chat_input("Ask the agent about this step", key=f"{did}-ask")
+    with st.container():   # nested: shown here, not pinned to the bottom (which scrolls the page down)
+        question = st.chat_input("Ask the agent about this step", key=f"{did}-ask")
     if question:
         with st.spinner("The agent is answering…"):
             turn = agent_chat.ask(state["view"], question, turns)
@@ -386,18 +395,18 @@ def pause_page(s3, run_id: str | None) -> None:
     locked = _locked(state, did)
     if locked:
         st.info(locked)
-    st.header("1 · What the data says")
+    st.header("1 · What the data says", anchor="facts")
     facts_section(payload)
     blocked = locked or (None if by else "no approver name")
-    st.header("2 · What the agent says")
+    st.header("2 · What the agent says", anchor="agent")
     recommendation_section(s3, state, payload, did, by, blocked)
-    st.header("3 · Your decision")
+    st.header("3 · Your decision", anchor="decision")
     st.markdown(f"Deciding as **{by or '— enter a name in the sidebar —'}** (the approver named when the run "
                 "was started, unless someone else is named in the sidebar)")
     if step in EXPLAIN_STEPS:
         confirm_section(s3, state, payload, did, by, blocked)
     decision_section(s3, state, payload, did, by, blocked, editable=step not in EXPLAIN_STEPS)
-    st.header("4 · Ask the agent")
+    st.header("4 · Ask the agent", anchor="chat")
     chat_section(s3, state, payload, did, by)
     _watch(run_id, state.get("published_at"))
 
@@ -421,7 +430,7 @@ def history_page(s3, run_id: str | None) -> None:
     for record in records:
         rec, decision = record["recommendation"], record["decision"]
         with st.container(border=True):
-            st.subheader(f"{record['seq']} · {view.title(record['step'])}")
+            st.subheader(f"{record['seq']} · {view.title(record['step'])}", anchor=record["step"])
             st.caption(f"decided {decision['at'][:19].replace('T', ' ')} UTC · step run by the {record['identity']} "
                        "identity")
             st.markdown(f"**Question.** {view.QUESTIONS.get(record['step'], '')}")
@@ -436,8 +445,11 @@ def history_page(s3, run_id: str | None) -> None:
             if decision.get("note"):
                 st.markdown(f"*Note:* {decision['note']}")
             for attempt in record.get("rejected") or []:
-                st.markdown(f"- :red[Refused before]: {attempt.get('option') or attempt.get('request')} — "
-                            + "; ".join(attempt["errors"]))
+                if attempt.get("followed_agent") == "custom":
+                    st.markdown(f"- :violet[Asked, not executed]: “{attempt.get('request')}” — no catalog option "
+                                "does this")
+                else:
+                    st.markdown(f"- :red[Refused before]: {attempt.get('option')} — " + "; ".join(attempt["errors"]))
             if record.get("chat"):
                 turns = len(record["chat"])
                 with st.expander(f"Chat with the agent ({turns} turn{'s' if turns != 1 else ''})"):

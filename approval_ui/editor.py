@@ -67,13 +67,13 @@ def field(name: str, prop: dict, value, required: bool, key: str, columns: list[
         current = dict(value or {})
         picked = st.multiselect(label, columns + [c for c in current if c not in columns], default=list(current),
                                 key=key, help=help_text)
-        mapping = {}
-        for column in picked:
+        mapping, grid = {}, st.columns(3) if picked else []
+        for i, column in enumerate(picked):
             options = list(additional["enum"])
             default = current.get(column, options[0])
-            mapping[column] = st.selectbox(f"{column} becomes", options,
-                                           index=options.index(default) if default in options else 0,
-                                           key=f"{key}-{column}")
+            mapping[column] = grid[i % 3].selectbox(f"{column} becomes", options,
+                                                    index=options.index(default) if default in options else 0,
+                                                    key=f"{key}-{column}")
         return mapping, None
     text = st.text_area(label + " (JSON)", value=json.dumps(value if value is not None else
                                                              ([] if kind == "array" else {}), indent=2),

@@ -33,17 +33,18 @@ def test_number_flags_keep_the_check_message():
 
 
 def test_key_facts_are_readable():
-    facts = {"dataset": {"name": "a.csv", "sha256": "ab" * 32, "missing_share": 0.0144, "kinds": {"numeric": 3}},
+    facts = {"dataset": {"name": "a.csv", "sha256": "ab" * 32, "columns": 9, "missing_share": 0.0144, "kinds": {"numeric": 3}},
              "minority_share": 0.36, "stratified": True, "production": None, "passed": False,
              "model": {"tool": "ridge", "params": {"alpha": 1.0}},
              "gate": {"path": "configs/quality_gate.yaml", "sha256": "f4" * 32},
              "class_counts": [{"value": "no", "count": 206}, {"value": "yes", "count": 112}],
              "columns": [{"name": "x"}], "report": {"bucket": "reports"}}
-    rows = {r["fact"]: r["value"] for r in view.key_facts(facts)}
-    assert rows == {"file": "a.csv", "file SHA-256": "abababababab…", "missing cells": "1.4%",
-                    "column kinds": "numeric → 3", "smallest class": "36.0%", "stratified split": "yes",
+    rows = {r["fact"]: r["value"] for r in view.key_facts(facts | {"columns_not_listed": 0})}
+    assert list(rows)[:2] == ["file", "file SHA-256"]                       # reading order, not alphabetical
+    assert rows == {"file": "a.csv", "file SHA-256": "abababababab…", "columns": "9", "missing cells": "1.4%",
+                    "column kinds": "numeric: 3", "smallest class": "36.0%", "stratified split": "yes",
                     "production model": "none", "gate verdict": "FAILED", "model": "ridge (alpha 1.0)",
-                    "gate file": "configs/quality_gate.yaml (SHA-256 f4f4f4f4f4f4…)", "classes": "no 206, yes 112"}
+                    "gate file": "configs/quality_gate.yaml (SHA-256 f4f4f4f4f4f4…)", "classes": "no: 206, yes: 112"}
 
 
 def test_fact_tables():
@@ -72,9 +73,23 @@ def test_the_story_sentences():
               "recommendation": {"source": "agent", "mode": "rank", "ranked": [{}, {}], "retry": {"reason": "x"}},
               "result": {"summary": {"model": "random_forest", "params": {"n_estimators": 200}}}}
     assert view.choice_sentence(record) == (
-        "A. Person chose “random forest”: followed the agent (its option 1); against the agent's first ranking, "
-        "before the chat: chose differently from the agent.")
+        "A. Person chose “random forest”: followed the agent (its option 1), as re-ranked in the chat; in the "
+        "agent's first ranking, before the chat: chose differently from the agent.")
+    record["first_ranking"]["chosen_rank"] = 3
+    assert view.choice_sentence(record).endswith("chose differently from the agent (its option 3).")
+    explained = {"decision": {"by": "A. Person", "option": "train_and_evaluate"}, "followed_agent": "no_recommendation",
+                 "recommendation": {"source": "agent", "mode": "explain"}}
+    assert view.choice_sentence(explained) == \
+        "A. Person chose “train and evaluate”: confirmed after the agent's explanation (nothing to rank)."
     assert view.agent_sentence(record) == "The agent proposed 2 options after one retry (its first options were all refused)."
     assert view.result_lines(record) == ['random_forest {"n_estimators": 200}']
     fail_safe = {"recommendation": {"source": "fail_safe", "fallback_reason": "Ollama timed out"}}
     assert view.agent_sentence(fail_safe).startswith("The agent gave no recommendation (Ollama timed out)")
+
+
+def test_retyped_columns_in_words():
+    record = {"step": "ingest", "result": {"summary": {"target": "y", "task_type": "binary", "dropped": ["ID"],
+              "retyped": {"SEX": {"from": "numeric", "to": "categorical"}, "PAY_0": {"from": "numeric",
+                          "to": "categorical"}, "CODE": {"from": "id", "to": "numeric"}}}}}
+    assert view.result_lines(record) == ["target y (binary)", "retyped: SEX, PAY_0 → categorical; CODE → numeric",
+                                         "left out: ID"]

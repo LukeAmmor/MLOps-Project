@@ -142,5 +142,7 @@ class Mailbox:
             run.event(f"interface decision by {item['by']} not filed: {e}")
             return result | {"status": "not_filed", "errors": [str(e)]}
         if checked["status"] == "valid":
+            self.log(f"[mailbox] {run_id}: decision {item['option']} by {item['by']} filed")
             return result | {"status": "filed", "option": item["option"], "errors": []}
+        self.log(f"[mailbox] {run_id}: decision {item['option']} by {item['by']} refused: {'; '.join(checked['errors'])}")
         return result | {"status": "refused", "option": item["option"], "errors": checked["errors"]}
