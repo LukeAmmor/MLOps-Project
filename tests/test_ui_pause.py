@@ -41,13 +41,12 @@ def test_choosing_an_option_sends_it_and_the_step_container_files_it(world):
     at, did = at_step(world, "ingest")
     ranked = world.view()["pending"]["payload"]["recommendation"]["ranked"]
     click(at, f"{did}-choose-1")
-    assert "Decision sent: choose_target" in at.success[0].value
+    assert "Sent: choose target. The step's container is checking it" in text(at)   # the working screen, at once
     (item,) = items(world)
     assert item["kind"] == "decision" and item["decision_id"] == did and item["by"] == APPROVER
     assert item["option"] == "choose_target" and item["params"] == ranked[0]["params"]
     at.run()
-    assert "Sent: choose_target. The watcher has it checked" in text(at)
-    assert at.button(key=f"{did}-choose-2").disabled                       # one decision at a time
+    assert not [b for b in at.button if b.key == f"{did}-choose-2"]        # one decision at a time: no forms now
 
     world.settle()
     at.run()

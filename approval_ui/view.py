@@ -17,6 +17,19 @@ QUESTIONS = {
     "registry": "Store the model in the registry as a candidate?",
     "release": "Finish the run (release comes back in Block N)?",
 }
+WORKING = {
+    "ingest": "Reading the file and profiling its columns; the agent then reads the profile.",
+    "cleaning": "Applying the row operations; the agent then looks at the split.",
+    "split": "Splitting the rows into training and test sets; the agent then compares the models.",
+    "model": "Saving your choice; the agent then prepares the training step.",
+    "train": "Training the model and its baseline, scoring both on the test rows and logging them to MLflow. "
+             "This is usually the longest step.",
+    "gate": "Recording the gate's result; the agent then prepares the registry step.",
+    "registry": "Storing the model and its metadata in the registry; the serving image is then built.",
+    "release": "Deploying the canary on Kubernetes and checking it (health, smoke predictions, traffic). "
+               "This takes a minute or two.",
+    "promote": "Applying your decision on Kubernetes and checking the result.",
+}
 STATUS_ICONS = {"paused": "⏸️", "running": "⏳", "starting": "🕓", "finished": "✅", "stopped": "⏹️", "failed": "❌"}
 FOLLOWED = {
     "yes": "followed the agent (its option 1)",

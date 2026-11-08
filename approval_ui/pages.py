@@ -9,7 +9,7 @@ decision."""
 import streamlit as st
 
 from approval_ui import agent_chat, editor, store, view
-from tools.mailbox import HEARTBEAT_LATE_S, MAX_UPLOAD_BYTES, MailboxError   # the index: at least about every 60 s
+from tools.mailbox import HEARTBEAT_LATE_S, MAX_UPLOAD_BYTES, STEPS, MailboxError   # the index: at least about every 60 s
 
 PAGES = {"runs": "Runs", "pause": "Decision", "history": "History"}
 REFRESH_S = 4          # the Decision and Runs pages look for news this often (None: never, in tests)
@@ -50,6 +50,34 @@ def header(state: dict) -> None:
                + (" · test run" if start.get("is_test") else ""))
     st.markdown(view.progress_markdown(status))
     st.markdown(f"**{view.status_line(status)}**")
+
+
+SCROLL_TOP = """<script>
+for (const wait of [0, 150, 500]) setTimeout(() => {
+  const main = document.querySelector('[data-testid="stMain"]');
+  if (main) main.scrollTo({top: 0, behavior: "instant"});
+}, wait);
+</script>"""
+
+
+def scroll_to_top(*where) -> None:
+    """Back to the top when what is shown changes (a page, a run, a new pause): Streamlit reuses
+    the page and keeps its scroll position. Once per change, so a refresh never moves the page.
+    In the sidebar: it shows nothing, and takes no room above the content."""
+    if st.session_state.get("scrolled_for") != where:
+        st.session_state["scrolled_for"] = where
+        st.sidebar.html(SCROLL_TOP, unsafe_allow_javascript=True)
+
+
+def working_panel(step: str | None, message: str, since: str | None = None) -> None:
+    """What the page shows while the run works, in place of the decision forms: what was
+    sent, what is happening now, a spinner, and how long it has been."""
+    with st.status(f"Working: {view.title(step)}" if step else "Working…", state="running", expanded=True):
+        st.markdown(f"**{message}**")
+        if view.WORKING.get(step):
+            st.markdown(view.WORKING[step])
+        st.caption("Nothing to do here for now: this page changes by itself when the run needs you."
+                   + (f" Started {since[11:19]} UTC." if since else ""))
 
 
 def _watch(run_id: str | None, published_at: str | None) -> None:
@@ -173,12 +201,13 @@ def _locked(state: dict, did: str) -> str | None:
     """Why no new decision can be sent now, or None."""
     if state.get("decision_filed"):
         filed = state["decision_filed"]
-        return f"A decision is accepted and being applied: {filed['option']} by {filed['by']}."
+        return f"Your decision is accepted and being applied: {filed['option'].replace('_', ' ')} ({filed['by']})."
     sent = st.session_state.get(f"sent-{did}")
     if sent and sent["kind"] == "decision":
         handled = {h["key"]: h for h in state.get("handled") or []}.get(sent["key"])
         if not handled:
-            return f"Sent: {sent['option']}. The watcher has it checked by the step's container…"
+            return f"Sent: {sent['option'].replace('_', ' ')}. The step's container is checking it against the catalog " \
+                   "and the data…"
     return None
 
 
@@ -202,8 +231,7 @@ def decide(s3, state, payload, did, by, option, params, note=None) -> None:
         st.error("Not sent, the catalog refuses these parameters: " + "; ".join(problems))
         return
     if send(s3, state, payload, did, by, "decision", option=option, params=params, note=note or None):
-        st.success(f"Decision sent: {option}. The {payload['identity']} step's container checks it against the "
-                   "catalog and the data; this page follows the run.")
+        st.rerun()   # the page turns into the working screen at once
 
 
 def prefill(did: str, option: str, params: dict) -> None:
@@ -377,23 +405,29 @@ def pause_page(s3, run_id: str | None) -> None:
         return
     header(state)
     status, current = state["status"], state["view"] or {}
+    if status["code"] in ("finished", "stopped", "failed"):
+        scroll_to_top("pause", run_id, status["code"])
+        st.info("This run waits for no decision. Its story is on the History page.")
+        st.button("Open the history", on_click=go, args=("history", run_id))
+        _watch(run_id, state.get("published_at"))
+        return
     if status["code"] != "paused" and not state.get("decision_filed"):
-        if status["code"] in ("finished", "stopped", "failed"):
-            st.info("This run waits for no decision. Its story is on the History page.")
-            st.button("Open the history", on_click=go, args=("history", run_id))
-        else:
-            st.info("The run is working; this page shows the next decision when it gets there.")
+        scroll_to_top("pause", run_id, "working")
+        working_panel(status.get("step"), "The run is working on the next step.")
         _watch(run_id, state.get("published_at"))
         return
     payload, did = current["pending"]["payload"], current["pending"]["decision_id"]
     step = payload["step"]
-    by = (st.session_state.get("approver_override") or "").strip() or state["start"].get("by") or ""
-    st.subheader(f"Step {view.step_number(step)} of 8 · {view.title(step)}")
-    st.markdown(f"*{view.QUESTIONS.get(step, '')}*")
-    refusals(state, did)
+    scroll_to_top("pause", run_id, did)
     locked = _locked(state, did)
     if locked:
-        st.info(locked)
+        working_panel(step, locked, (state.get("decision_filed") or {}).get("at"))
+        _watch(run_id, state.get("published_at"))
+        return
+    by = (st.session_state.get("approver_override") or "").strip() or state["start"].get("by") or ""
+    st.subheader(f"Step {view.step_number(step)} of {len(STEPS)} · {view.title(step)}")
+    st.markdown(f"*{view.QUESTIONS.get(step, '')}*")
+    refusals(state, did)
     st.header("1 · What the data says", anchor="facts")
     facts_section(payload)
     blocked = locked or (None if by else "no approver name")
@@ -493,6 +527,8 @@ def main() -> None:
             st.caption(f"Watcher: last news {int(age)} s ago.")
     page, run_id = st.session_state["page"], st.session_state.get("run_id")
     st.query_params.update({"page": page, **({"run": run_id} if run_id else {})})
+    if page != "pause":   # the Decision page does it itself: a new pause counts as a change too
+        scroll_to_top(page, run_id)
     if page == "runs":
         runs_page(s3, index)
     elif page == "pause":
