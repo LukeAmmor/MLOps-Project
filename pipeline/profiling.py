@@ -467,6 +467,9 @@ def find_issues(profile: dict) -> list[dict]:
             add("info", "code_like", f"{name}: code-like, whole numbers with {c['unique']} distinct values "
                                      f"({int(c['numeric']['min'])} to {int(c['numeric']['max'])}); they may be codes for "
                                      "categories rather than quantities", name)
+    if load.get("rows_with_blank_extra_values"):
+        add("info", "blank_extra_values", f"{load['rows_with_blank_extra_values']} rows end with extra empty values, "
+                                          "ignored (likely trailing delimiters)")
     if load.get("question_marks_as_missing"):
         add("info", "question_marks", f"{load['question_marks_as_missing']} cells were '?' and are read as missing")
     if load.get("decimal_comma_columns"):
@@ -510,7 +513,8 @@ def build_profile(frame: pd.DataFrame, info: dict | None = None, target: str | N
                     "retyped": {c["name"]: {"from": c["inferred_kind"], "to": c["final_kind"]} for c in columns
                                 if c["final_kind"] != c["inferred_kind"]}},
         "load": {k: info[k] for k in ("encoding", "separator", "bytes", "names_stripped", "empty_columns_removed",
-                                      "unnamed_columns", "decimal_comma_columns", "question_marks_as_missing")
+                                      "rows_with_blank_extra_values", "unnamed_columns", "decimal_comma_columns",
+                                      "question_marks_as_missing")
                  if k in info},
         "columns": columns,
         "target_candidates": target_candidates(frame, columns),

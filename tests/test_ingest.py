@@ -2,6 +2,7 @@
 and separator detection, the missing-value and decimal-comma rules, every refusal, and
 the raw file stored write-once under its SHA-256 (in-memory S3)."""
 import hashlib
+import warnings
 
 import pandas as pd
 import pytest
@@ -77,6 +78,58 @@ def test_a_malformed_line_is_explained_without_the_parser_s_words():
     with pytest.raises(IngestError) as refused:
         load_csv(b"a;b\n1;2\n3;4;5\n", "bad.csv")
     assert str(refused.value) == "the file is not a well-formed CSV (separator: semicolon): line 3 has 3 values where 2 are expected"
+
+
+@pytest.mark.parametrize("data, line, values, expected", [
+    (b"a,b\n1,2,x\n3,4,y\n", 2, 3, 2),                # the first data row: pandas alone would drop the x silently
+    (b"a,b\n1,2\n3,4,5\n", 3, 3, 2),                  # a later row
+    (b"a,b\n1,2,,x\n", 2, 4, 2),                      # a value after a blank extra
+    (b"a,b\n1,2,\n3,4,NA\n", 3, 3, 2),                # "NA" is not blank
+    (b"a,b\n\n1,2\n3,4,5\n", 4, 3, 2),               # blank lines count, as in a text editor
+    (b'a,b\n"x\ny",2\n3,4,5\n', 4, 3, 2),             # so do the lines of a quoted value
+    (b"a,b,\n1,2,,x\n", 2, 4, 3),                     # the header's own trailing comma is a column
+])
+def test_a_non_blank_extra_value_refuses_the_file_naming_the_line(data, line, values, expected):
+    with pytest.raises(IngestError) as refused:
+        load_csv(data, "bad.csv")
+    assert str(refused.value) == (f"the file is not a well-formed CSV (separator: comma): "
+                                  f"line {line} has {values} values where {expected} are expected")
+
+
+@pytest.mark.parametrize("data, rows, count", [
+    (b"a,b\n1,2,\n3,4,\n", [["1", "2"], ["3", "4"]], 2),       # every row, header without the comma
+    (b"a,b\n1,2\n3,4,\n", [["1", "2"], ["3", "4"]], 1),        # a later row only
+    (b"a,b\n1,2,\n3,4\n", [["1", "2"], ["3", "4"]], 1),        # the first row only
+    (b'a,b\n1,2,, ,""\n3,4\n', [["1", "2"], ["3", "4"]], 1),   # several, spaces and an empty quoted value
+    (b'a,b\n"1,5", "x,y",\n', [["1,5", "x,y"]], 1),            # separators inside quotes are not extras
+])
+def test_blank_extra_values_are_ignored_and_counted(data, rows, count):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")   # pandas's "loss of data" warning must not come back
+        frame, info = load_csv(data, "t.csv")
+    assert list(frame.columns) == ["a", "b"] and frame.to_numpy().tolist() == rows
+    assert info["rows_with_blank_extra_values"] == count and info["columns"] == 2
+
+
+def test_no_extra_values_counts_nothing():
+    assert load_csv(b"a,b\n1,2\n3\n", "t.csv")[1]["rows_with_blank_extra_values"] == 0
+
+
+def test_blank_extras_and_an_empty_unnamed_column_together():
+    frame, info = load_csv(b"a,b,\n1,2,,\n3,4,\n", "t.csv")
+    assert list(frame.columns) == ["a", "b"] and info["empty_columns_removed"] == [3]
+    assert info["rows_with_blank_extra_values"] == 1
+
+
+def test_a_header_the_rows_do_not_match_stays_a_clear_refusal():
+    with pytest.raises(IngestError, match="the header has 3 names but the rows have 2 fields"):
+        load_csv(b'a, "b,c"\n1,2,\n', "t.csv")
+
+
+def test_a_line_that_cannot_be_split_refuses_the_file_naming_the_line(monkeypatch):
+    monkeypatch.setattr(ingest, "SNIFF_CHARS", 8)        # past what the separator detection reads
+    with pytest.raises(IngestError, match="line 3 cannot be read"):
+        load_csv(b"a,b\n1,2\n3,4\r5,6\n7,8\n", "t.csv")
 
 
 def test_a_trailing_comma_on_every_line_removes_the_empty_column():

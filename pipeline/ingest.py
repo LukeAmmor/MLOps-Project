@@ -23,7 +23,10 @@ Reading rules (each one is what the code does, nothing more):
      missing by rule 4; usually a delimiter at the end of every line), it is removed and
      its position recorded. If it has values, it is named unnamed_<position> (counted from
      1) and recorded: the profile flags it and the ingest step decides, agent and person.
-  7. Refused: an empty file, no data rows, more than MAX_ROWS rows (scope limit),
+  7. A row with more values than the header. If every extra value is blank (usually a
+     delimiter at the end of the line), the extras are ignored and the rows counted. A
+     non-blank extra value refuses the file, naming the line.
+  8. Refused: an empty file, no data rows, more than MAX_ROWS rows (scope limit),
      more than MAX_BYTES bytes, a malformed line, duplicate column names (after removing
      spaces; a real column already called unnamed_<position> is one), fewer than two
      columns once the empty ones are removed.
@@ -48,7 +51,6 @@ RAW_BUCKET = "raw-data"
 RAW_PREFIX = "datasets/"
 SEPARATOR_NAMES = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
 _DECIMAL_COMMA = re.compile(r"[+-]?\d+(,\d+)?")
-_BAD_LINE = re.compile(r"Expected (\d+) fields in line (\d+), saw (\d+)")
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 _NOT_CSV = {b"PK\x03\x04": "a zip archive (an .xlsx Excel file is one)",
             b"\xd0\xcf\x11\xe0": "an Excel .xls file", b"PAR1": "a Parquet file"}
@@ -109,6 +111,31 @@ def _header(text: str, sep: str) -> tuple[list[str], list[str], list[str]]:
     return names, [raw for raw in first if raw.strip() and raw != raw.strip()], made_up
 
 
+def _malformed(sep: str, why: str) -> IngestError:
+    return IngestError(f"the file is not a well-formed CSV (separator: {SEPARATOR_NAMES[sep]}): {why}")
+
+
+def _check_extra_values(text: str, sep: str) -> tuple[int, int]:
+    """(fields of the header line, rows with more fields whose extra values are all blank).
+    A non-blank extra value refuses the file, naming its line: left to itself, pandas drops
+    it silently when the first data row is the long one. Records are split as pandas splits
+    them (spaces after a separator skipped), and the line number is the one a text editor shows."""
+    reader = csv.reader(io.StringIO(text), delimiter=sep, skipinitialspace=True)
+    blank_extra_rows = 0
+    try:
+        fields = len(next(reader))
+        for record in reader:
+            if len(record) > fields:
+                if any(value.strip() for value in record[fields:]):
+                    raise _malformed(sep, f"line {reader.line_num} has {len(record)} values where "
+                                          f"{fields} are expected")
+                blank_extra_rows += 1
+    except csv.Error:
+        raise _malformed(sep, f"line {reader.line_num} cannot be read "
+                              "(a stray line break or a very long value)") from None
+    return fields, blank_extra_rows
+
+
 def load_csv(data: bytes, name: str) -> tuple[pd.DataFrame, dict]:
     """(frame, info): the table with every value as text or missing, and how it was read."""
     if not data:
@@ -126,14 +153,14 @@ def load_csv(data: bytes, name: str) -> tuple[pd.DataFrame, dict]:
     text, encoding = decode(data)
     sep = detect_separator(text)
     names, renamed, unnamed = _header(text, sep)
+    header_fields, blank_extra_rows = _check_extra_values(text, sep)
     try:
-        # index_col=False: a row with an extra field is an error, never a silent index column.
+        # index_col=False: never a silent index column. usecols: only blank extras are left to ignore.
         frame = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=True, skipinitialspace=True,
-                            index_col=False, nrows=MAX_ROWS + 1)
+                            index_col=False, nrows=MAX_ROWS + 1,
+                            usecols=list(range(header_fields)) if blank_extra_rows else None)
     except pd.errors.ParserError as e:
-        bad = _BAD_LINE.search(str(e))   # the parser's own message names its C internals
-        why = f"line {bad[2]} has {bad[3]} values where {bad[1]} are expected" if bad else str(e).strip()
-        raise IngestError(f"the file is not a well-formed CSV (separator: {SEPARATOR_NAMES[sep]}): {why}") from None
+        raise _malformed(sep, str(e).strip()) from None
     except pd.errors.EmptyDataError:
         raise IngestError("the file has no header line") from None
     if len(frame) > MAX_ROWS:
@@ -170,6 +197,7 @@ def load_csv(data: bytes, name: str) -> tuple[pd.DataFrame, dict]:
     info = {"name": PurePath(name).name, "sha256": sha256_bytes(data), "bytes": len(data), "encoding": encoding,
             "separator": sep, "rows": int(len(frame)), "columns": int(frame.shape[1]),
             "names_stripped": renamed, "empty_columns_removed": empty_removed,
+            "rows_with_blank_extra_values": blank_extra_rows,
             "unnamed_columns": [name for name in unnamed if name in frame.columns],
             "decimal_comma_columns": decimal_comma,
             "question_marks_as_missing": question_marks}

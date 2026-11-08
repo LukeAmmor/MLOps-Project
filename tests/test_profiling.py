@@ -437,3 +437,11 @@ def test_an_unnamed_row_number_column_is_still_seen_as_an_id():
     profile = build_profile(*load_csv(f",a\n{rows}".encode(), "t.csv"))
     assert profile["columns"][0]["name"] == "unnamed_1" and profile["columns"][0]["final_kind"] == "id"
     assert "unnamed" in profile["columns"][0]["flags"]
+
+
+def test_ignored_blank_extra_values_are_reported_in_the_facts():
+    profile = build_profile(*load_csv(b"a,b\n1,x,\n2,y,\n3,z\n", "t.csv"))
+    assert profile["load"]["rows_with_blank_extra_values"] == 2
+    issue = next(i for i in profile["issues"] if i["code"] == "blank_extra_values")
+    assert issue["severity"] == "info" and issue["message"].startswith("2 rows end with extra empty values")
+    assert issue["message"] in summarize(profile)
