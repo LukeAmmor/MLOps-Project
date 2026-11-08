@@ -52,6 +52,20 @@ def test_upload_starts_a_run_that_appears_paused_with_its_progress(world):
     assert at.sidebar.radio[0].value == "pause"
 
 
+def test_a_refused_file_reads_in_plain_words_and_marks_the_ingest_step(world):
+    at = page("runs")
+    at.file_uploader[0].upload("dup.csv", b"a,a \n1,2\n", "text/csv")
+    at.text_input[0].input(APPROVER)
+    at.form_submit_button[0].click().run()
+    check(at)
+    world.settle()
+    at.run()
+    check(at)
+    words = text(at)
+    assert "The file was not accepted: duplicate column names" in words and "Correct it and upload it again." in words
+    assert "IngestError" not in words and ":red[**✖ Ingest**]" in words
+
+
 def test_a_refused_upload_is_shown_to_its_sender(world):
     upload_id = mailbox.new_upload_id()
     data_key, request_key = mailbox.upload_keys(upload_id)

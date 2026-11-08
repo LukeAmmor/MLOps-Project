@@ -146,6 +146,20 @@ def test_an_upload_changed_after_its_request_fails_the_run(box):
     assert mailbox.read_state(runner.s3, run.run_id)["status"]["code"] == "failed"
 
 
+def test_a_file_the_pipeline_refuses_is_told_in_plain_words(box):
+    runner, runs, mail, world = box
+    mailbox.put_upload(runner.s3, b"a,a \n1,2\n", "dup.csv", APPROVER, False)
+    settle(world)
+    run = only_run(runs)
+    failed = run.read("failed.json")
+    assert failed["file_refused"] is True and failed["step"] == "ingest"
+    assert failed["error"] == "duplicate column names (after removing spaces): ['a']"
+    status = mailbox.read_state(runner.s3, run.run_id)["status"]
+    assert status["code"] == "failed" and status["step"] == "ingest"
+    assert status["text"] == ("The file was not accepted: duplicate column names (after removing spaces): ['a']. "
+                              "Correct it and upload it again.")
+
+
 def test_a_bad_upload_request_is_refused_and_shown(box):
     runner, runs, mail, world = box
     upload_id = mailbox.new_upload_id()

@@ -97,8 +97,8 @@ class Watcher:
         elif view["status"] in ("finished", "stopped"):
             self.say(run, describe_view(view), announce=True)
 
-    def fail(self, run: RunDir, step: str, error: str) -> None:
-        run.write("failed.json", {"at": rr.utc_now(), "step": step, "error": error})
+    def fail(self, run: RunDir, step: str, error: str, file_refused: bool = False) -> None:
+        run.write("failed.json", {"at": rr.utc_now(), "step": step, "error": error, "file_refused": file_refused})
         self.say(run, f"FAILED at {step}: {error.splitlines()[-1] if error else 'unknown error'}", announce=True)
         # The failed container may have taken the decision before failing: keep the run's
         # real position, so that a retry continues from there instead of re-sending it.
@@ -170,6 +170,9 @@ class Watcher:
             self.fail(run, step, result["error"] or "container failed")
             return True
         view = result["result"]["outputs"]
+        if view["status"] == "file_refused":
+            self.fail(run, "ingest", view["reason"], file_refused=True)
+            return True
         if view["status"] == "rejected":
             truth, believed = view["run"], run.read("view.json") or {}
             same_pause = truth.get("pending") and \

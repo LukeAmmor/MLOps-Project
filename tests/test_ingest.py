@@ -73,6 +73,12 @@ def test_refusals_say_why(data, name, message):
         load_csv(data, name)
 
 
+def test_a_malformed_line_is_explained_without_the_parser_s_words():
+    with pytest.raises(IngestError) as refused:
+        load_csv(b"a;b\n1;2\n3;4;5\n", "bad.csv")
+    assert str(refused.value) == "the file is not a well-formed CSV (separator: semicolon): line 3 has 3 values where 2 are expected"
+
+
 def test_a_trailing_comma_on_every_line_removes_the_empty_column():
     # The Kaggle Breast Cancer Wisconsin file: quoted names, every line ends with a comma.
     names = ",".join(f'"{n}"' for n in ["id", "diagnosis", "radius_mean"])

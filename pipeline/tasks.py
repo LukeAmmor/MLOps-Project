@@ -140,14 +140,19 @@ def task_advance(inp: dict, ctx=None) -> dict:
     the file is stored first, so only its reference enters the run's state. A file uploaded
     through the interface comes as "upload": {"upload_id", "name", "sha256"} instead, and the
     data step reads it from the mailbox.
-    {"run_id", "decision": {...}} or {"run_id"} to continue it (flow.advance)."""
+    {"run_id", "decision": {...}} or {"run_id"} to continue it (flow.advance).
+    A file that cannot be ingested is an answer, not a crash: {"status": "file_refused", "reason"}."""
     from pipeline.flow import advance, default_ctx
+    from pipeline.ingest import IngestError
 
     ctx = ctx or default_ctx(os.environ["PIPELINE_STEP"])
     if "start" in inp:
         start = inp["start"]
         file = start.get("file") or (mailbox_file(ctx.s3(), start["upload"]) if "upload" in start else None)
-        dataset = start.get("dataset") or stored_upload(ctx.s3(), file)
+        try:
+            dataset = start.get("dataset") or stored_upload(ctx.s3(), file)
+        except IngestError as e:
+            return {"outputs": {"status": "file_refused", "reason": str(e)}}
         inp = {"run_id": inp["run_id"], "start": {"dataset": dataset, "trigger": start["trigger"]}}
     return {"outputs": advance(ctx, inp)}
 

@@ -93,8 +93,10 @@ def run_status(view: dict | None, failed: dict | None = None, decision_filed: bo
     step = view.get("step")
     if failed:
         error = (failed.get("error") or "unknown error").strip().splitlines()
-        return {"code": "failed", "step": failed.get("step") or step, "done": done,
-                "text": f"failed at step {failed.get('step') or step}: {error[-1] if error else 'unknown error'}"}
+        reason = error[-1] if error else "unknown error"
+        text = (f"The file was not accepted: {reason}. Correct it and upload it again." if failed.get("file_refused")
+                else f"failed at step {failed.get('step') or step}: {reason}")
+        return {"code": "failed", "step": failed.get("step") or step, "done": done, "text": text}
     status = view.get("status")
     if status in (None, "unknown"):
         return {"code": "starting", "step": None, "done": 0, "text": "starting (the watcher picks it up)"}

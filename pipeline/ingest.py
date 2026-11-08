@@ -46,7 +46,9 @@ SNIFF_CHARS = 256 * 1024
 EXTRA_MISSING = "?"
 RAW_BUCKET = "raw-data"
 RAW_PREFIX = "datasets/"
+SEPARATOR_NAMES = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
 _DECIMAL_COMMA = re.compile(r"[+-]?\d+(,\d+)?")
+_BAD_LINE = re.compile(r"Expected (\d+) fields in line (\d+), saw (\d+)")
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 _NOT_CSV = {b"PK\x03\x04": "a zip archive (an .xlsx Excel file is one)",
             b"\xd0\xcf\x11\xe0": "an Excel .xls file", b"PAR1": "a Parquet file"}
@@ -129,7 +131,9 @@ def load_csv(data: bytes, name: str) -> tuple[pd.DataFrame, dict]:
         frame = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=True, skipinitialspace=True,
                             index_col=False, nrows=MAX_ROWS + 1)
     except pd.errors.ParserError as e:
-        raise IngestError(f"the file is not a well-formed CSV with separator {sep!r}: {e}") from None
+        bad = _BAD_LINE.search(str(e))   # the parser's own message names its C internals
+        why = f"line {bad[2]} has {bad[3]} values where {bad[1]} are expected" if bad else str(e).strip()
+        raise IngestError(f"the file is not a well-formed CSV (separator: {SEPARATOR_NAMES[sep]}): {why}") from None
     except pd.errors.EmptyDataError:
         raise IngestError("the file has no header line") from None
     if len(frame) > MAX_ROWS:
