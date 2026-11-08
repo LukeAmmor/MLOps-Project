@@ -64,7 +64,6 @@ def test_a_decimal_comma_is_never_guessed_in_a_comma_separated_file():
     (b"a,b\n", "h.csv", "no data rows"),
     (b"a,b\n1,2\n3,4,5\n", "bad.csv", "not a well-formed CSV"),
     (b"a,a \n1,2\n", "dup.csv", "duplicate column names"),
-    (b"a,,c\n1,2,3\n", "noname.csv", "has no name"),
     (b"PK\x03\x04rest", "book.xlsx", "zip archive"),
     (b"\xd0\xcf\x11\xe0rest", "book.xls", "Excel .xls"),
     (b"a,b\n1,2\n", "table.parquet", "not supported"),
@@ -72,6 +71,65 @@ def test_a_decimal_comma_is_never_guessed_in_a_comma_separated_file():
 def test_refusals_say_why(data, name, message):
     with pytest.raises(IngestError, match=message):
         load_csv(data, name)
+
+
+def test_a_trailing_comma_on_every_line_removes_the_empty_column():
+    # The Kaggle Breast Cancer Wisconsin file: quoted names, every line ends with a comma.
+    names = ",".join(f'"{n}"' for n in ["id", "diagnosis", "radius_mean"])
+    data = f"{names},\n842302,M,17.99,\n842517,B,20.57,\n".encode()
+    frame, info = load_csv(data, "wdbc.csv")
+    assert list(frame.columns) == ["id", "diagnosis", "radius_mean"] and frame.shape == (2, 3)
+    assert frame.loc[1, "radius_mean"] == "20.57"
+    assert info["empty_columns_removed"] == [4] and info["unnamed_columns"] == [] and info["columns"] == 3
+    assert info["names_stripped"] == [] and info["sha256"] == hashlib.sha256(data).hexdigest()
+
+
+@pytest.mark.parametrize("sep", [",", ";", "\t", "|"])
+def test_a_trailing_delimiter_is_removed_with_every_separator(sep):
+    rows = [["a", "b", ""], ["1", "x", ""], ["2", "y", ""]]
+    frame, info = load_csv(("\n".join(sep.join(r) for r in rows) + "\n").encode(), "t.csv")
+    assert list(frame.columns) == ["a", "b"] and info["empty_columns_removed"] == [3] and info["separator"] == sep
+
+
+def test_several_empty_columns_and_one_in_the_middle_are_all_removed():
+    frame, info = load_csv(b"a,,b,  ,\n1,,2,,\n3,, ,NA,?\n", "t.csv")
+    assert list(frame.columns) == ["a", "b"] and frame["a"].tolist() == ["1", "3"]
+    assert info["empty_columns_removed"] == [2, 4, 5] and info["unnamed_columns"] == []
+    assert info["question_marks_as_missing"] == 0   # the only "?" was in a removed column
+
+
+def test_an_unnamed_column_with_values_is_named_after_its_position():
+    frame, info = load_csv(b",a,,c\n0,1,x,3\n1,4,,6\n2,7,y,9\n", "t.csv")
+    assert list(frame.columns) == ["unnamed_1", "a", "unnamed_3", "c"]
+    assert frame["unnamed_1"].tolist() == ["0", "1", "2"] and pd.isna(frame.loc[1, "unnamed_3"])
+    assert info["unnamed_columns"] == ["unnamed_1", "unnamed_3"] and info["empty_columns_removed"] == []
+
+
+def test_one_value_is_enough_to_keep_an_unnamed_column():
+    frame, info = load_csv(b"a,b,\n1,2,\n3,4,kept\n", "t.csv")
+    assert list(frame.columns) == ["a", "b", "unnamed_3"] and info["unnamed_columns"] == ["unnamed_3"]
+    assert frame.loc[1, "unnamed_3"] == "kept"
+
+
+def test_a_stored_trailing_comma_file_reads_back_the_same():
+    s3 = MemoryS3()
+    data = b"a,b,\n1,2,\n3,4,\n"
+    frame, info = load_csv(data, "t.csv")
+    back, back_info = load_raw(s3, store_raw(s3, data, info))
+    pd.testing.assert_frame_equal(back, frame)
+    assert back_info["empty_columns_removed"] == [3]
+    assert next(iter(s3.versions.values()))[-1]["Body"] == data   # stored as received, comma included
+
+
+@pytest.mark.parametrize("data, message", [
+    (b"a,\n1,\n2,\n", "fewer than two columns"),          # the comma made it look like two columns
+    (b",,\n,,\n", "fewer than two columns"),
+    (b"a,a,\n1,2,\n", "duplicate column names"),           # duplicates stay refused
+    (b"unnamed_2,,c\n1,2,3\n", "duplicate column names"),  # a real column has the name made up
+])
+def test_unnamed_columns_do_not_open_a_way_around_the_refusals(data, message):
+    with pytest.raises(IngestError, match=message):
+        load_csv(data, "t.csv")
 
 
 def test_the_row_cap_refuses_larger_files(monkeypatch):

@@ -401,6 +401,16 @@ def find_issues(profile: dict) -> list[dict]:
 
     data = profile["dataset"]
     target = profile.get("target")
+    load = profile.get("load") or {}
+    # What reading the file changed: first within their level, so the cap on a step's facts keeps them.
+    removed = load.get("empty_columns_removed")
+    if removed:
+        which = f"column {removed[0]}" if len(removed) == 1 else (
+            "columns " + ", ".join(map(str, removed[:12])) + (", ..." if len(removed) > 12 else ""))
+        add("medium", "empty_column_removed", f"empty unnamed {which} removed, likely trailing delimiter")
+    for name in load.get("unnamed_columns") or ():
+        add("medium", "unnamed_column", f"{name}: the file gives this column no name, so it is named after its "
+                                        "position; decide whether to keep or drop it", name)
     if target:
         if target["task_type"] == "unusable":
             add("high", "target_unusable", f"target {target['column']}: {target['rule']}", target["column"])
@@ -457,7 +467,6 @@ def find_issues(profile: dict) -> list[dict]:
             add("info", "code_like", f"{name}: code-like, whole numbers with {c['unique']} distinct values "
                                      f"({int(c['numeric']['min'])} to {int(c['numeric']['max'])}); they may be codes for "
                                      "categories rather than quantities", name)
-    load = profile.get("load") or {}
     if load.get("question_marks_as_missing"):
         add("info", "question_marks", f"{load['question_marks_as_missing']} cells were '?' and are read as missing")
     if load.get("decimal_comma_columns"):
@@ -474,17 +483,20 @@ def build_profile(frame: pd.DataFrame, info: dict | None = None, target: str | N
     kinds: the person's retypings {column: kind}; task_type: the person's choice for the target.
     Raises ProfileError, with every problem, if a retyping or the task type is not possible."""
     kinds = dict(kinds or {})
+    info = info or {}
     problems = [f"unknown column {c!r}" for c in kinds if c not in frame.columns]
     problems += [f"{c}: {why}" for c, k in kinds.items() if c in frame.columns
                  for why in [check_kind(frame[c], k)] if why]
     if problems:
         raise ProfileError("retyping refused: " + "; ".join(problems))
     columns = [profile_column(name, frame[name], i, kinds.get(name)) for i, name in enumerate(frame.columns)]
+    for column in columns:
+        if column["name"] in (info.get("unnamed_columns") or ()):
+            column["flags"].append("unnamed")
     kinds = {c["name"]: c["final_kind"] for c in columns}
     rows = len(frame)
     duplicates = int(frame.duplicated().sum())
     missing_cells = int(frame.isna().sum().sum())
-    info = info or {}
     profile = {
         "schema_version": SCHEMA_VERSION,
         "dataset": {"name": info.get("name"), "sha256": info.get("sha256"), "rows": rows,
@@ -497,8 +509,9 @@ def build_profile(frame: pd.DataFrame, info: dict | None = None, target: str | N
                               if any(c["final_kind"] == k for c in columns)},
                     "retyped": {c["name"]: {"from": c["inferred_kind"], "to": c["final_kind"]} for c in columns
                                 if c["final_kind"] != c["inferred_kind"]}},
-        "load": {k: info[k] for k in ("encoding", "separator", "bytes", "names_stripped", "decimal_comma_columns",
-                                      "question_marks_as_missing") if k in info},
+        "load": {k: info[k] for k in ("encoding", "separator", "bytes", "names_stripped", "empty_columns_removed",
+                                      "unnamed_columns", "decimal_comma_columns", "question_marks_as_missing")
+                 if k in info},
         "columns": columns,
         "target_candidates": target_candidates(frame, columns),
         "target": target_analysis(frame, target, kinds, task_type) if target is not None else None,

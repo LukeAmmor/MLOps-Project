@@ -398,3 +398,42 @@ def test_ingest_refusal_stores_nothing(s3):
 
 def test_ingest_runs_in_the_data_step():
     assert tasks.STEP_OF["ingest"] == tasks.STEP_OF["profile"] == "data"
+
+
+def test_a_removed_empty_column_is_a_warning_in_the_facts_and_for_the_agent():
+    profile = build_profile(*load_csv(b"a,b,\n1,x,\n2,y,\n3,z,\n", "t.csv"))
+    assert profile["load"]["empty_columns_removed"] == [3] and profile["dataset"]["columns"] == 2
+    warning = next(i for i in profile["issues"] if i["code"] == "empty_column_removed")
+    assert warning["message"] == "empty unnamed column 3 removed, likely trailing delimiter"
+    assert warning["severity"] == "medium" and warning["message"] in summarize(profile)
+
+
+def test_many_removed_columns_make_one_compact_warning():
+    extra = b"," * 20
+    profile = build_profile(*load_csv(b"a,b" + extra + b"\n1,x" + extra + b"\n2,y" + extra + b"\n", "t.csv"))
+    warnings = [i for i in profile["issues"] if i["code"] == "empty_column_removed"]
+    assert len(warnings) == 1 and "columns 3, 4, 5" in warnings[0]["message"] and warnings[0]["message"].count(",") < 15
+
+
+def test_the_warning_comes_before_other_issues_of_its_level_so_the_facts_keep_it():
+    rows = "".join(f"{i},{i % 3},\n" for i in range(1, 31))
+    profile = build_profile(*load_csv(f"id,plan,\n{rows}".encode(), "t.csv"))
+    medium = [i["code"] for i in profile["issues"] if i["severity"] == "medium"]
+    assert medium[0] == "empty_column_removed" and "id_column" in medium
+
+
+def test_an_unnamed_column_with_values_is_flagged_for_the_ingest_step():
+    profile = build_profile(*load_csv(b"a,,c\n1,x,3\n2,y,4\n5,x,6\n", "t.csv"))
+    column = next(c for c in profile["columns"] if c["name"] == "unnamed_2")
+    assert column["flags"] == ["unnamed"] and profile["load"]["unnamed_columns"] == ["unnamed_2"]
+    issue = next(i for i in profile["issues"] if i["code"] == "unnamed_column")
+    assert issue["column"] == "unnamed_2" and "keep or drop" in issue["message"]
+    assert issue["message"] in summarize(profile)
+    assert not [i for i in profile["issues"] if i["code"] == "empty_column_removed"]
+
+
+def test_an_unnamed_row_number_column_is_still_seen_as_an_id():
+    rows = "".join(f"{i},{i % 4}\n" for i in range(30))
+    profile = build_profile(*load_csv(f",a\n{rows}".encode(), "t.csv"))
+    assert profile["columns"][0]["name"] == "unnamed_1" and profile["columns"][0]["final_kind"] == "id"
+    assert "unnamed" in profile["columns"][0]["flags"]

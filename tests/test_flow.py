@@ -489,6 +489,21 @@ def test_stop_run_ends_the_run_at_that_step(setup):
     assert "runs/" not in " ".join(runner.s3.keys("processed-data")).replace(f"profiles/{RUN_A}", "")
 
 
+def test_a_trailing_comma_file_reaches_the_ingest_pause_with_the_warning(setup):
+    runner, runs, tmp_path = setup
+    lines = churn_csv().splitlines()
+    run = request(runs, tmp_path, RUN_A, b"\n".join(line + b"," for line in lines) + b"\n")
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    drain(watcher)
+    view = run.read("view.json")
+    assert view["status"] == "waiting_decision" and view["step"] == "ingest"
+    facts = view["pending"]["payload"]["facts"]
+    position = lines[0].count(b",") + 2
+    assert f"empty unnamed column {position} removed, likely trailing delimiter" in [i["message"] for i in facts["issues"]]
+    assert not [c for c in facts["columns"] if c["name"].startswith("unnamed")]
+
+
 def test_a_failed_container_stops_the_run_until_retry(setup, monkeypatch):
     runner, runs, tmp_path = setup
     run = request(runs, tmp_path, RUN_A, churn_csv())

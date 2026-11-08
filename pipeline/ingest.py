@@ -19,9 +19,14 @@ Reading rules (each one is what the code does, nothing more):
   5. Decimal commas: when the separator is not a comma, a column whose values are all
      numbers written with a decimal comma ("3,5") is read with a decimal point ("3.5").
      The columns converted are recorded.
-  6. Refused: an empty file, no data rows, more than MAX_ROWS rows (scope limit),
+  6. A column with no name in the header line. If it has no values at all (every cell is
+     missing by rule 4; usually a delimiter at the end of every line), it is removed and
+     its position recorded. If it has values, it is named unnamed_<position> (counted from
+     1) and recorded: the profile flags it and the ingest step decides, agent and person.
+  7. Refused: an empty file, no data rows, more than MAX_ROWS rows (scope limit),
      more than MAX_BYTES bytes, a malformed line, duplicate column names (after removing
-     spaces), an empty column name.
+     spaces; a real column already called unnamed_<position> is one), fewer than two
+     columns once the empty ones are removed.
 """
 import csv
 import io
@@ -86,12 +91,11 @@ def detect_separator(text: str) -> str:
     return best
 
 
-def _header(text: str, sep: str) -> tuple[list[str], list[str]]:
-    """(names without surrounding spaces, the names that had some)."""
+def _header(text: str, sep: str) -> tuple[list[str], list[str], list[str]]:
+    """(names without surrounding spaces, the names that had some, the names made up for the
+    columns that have none: unnamed_<position>)."""
     first = next(csv.reader(io.StringIO(text), delimiter=sep))
-    names = [name.strip() for name in first]
-    if any(not name for name in names):
-        raise IngestError(f"column {names.index('') + 1} has no name in the header line")
+    names = [raw.strip() or f"unnamed_{position}" for position, raw in enumerate(first, 1)]
     seen, duplicates = set(), []
     for name in names:
         if name in seen and name not in duplicates:
@@ -99,7 +103,8 @@ def _header(text: str, sep: str) -> tuple[list[str], list[str]]:
         seen.add(name)
     if duplicates:
         raise IngestError(f"duplicate column names (after removing spaces): {duplicates}")
-    return names, [raw for raw in first if raw != raw.strip()]
+    made_up = [name for name, raw in zip(names, first) if not raw.strip()]
+    return names, [raw for raw in first if raw.strip() and raw != raw.strip()], made_up
 
 
 def load_csv(data: bytes, name: str) -> tuple[pd.DataFrame, dict]:
@@ -118,7 +123,7 @@ def load_csv(data: bytes, name: str) -> tuple[pd.DataFrame, dict]:
 
     text, encoding = decode(data)
     sep = detect_separator(text)
-    names, renamed = _header(text, sep)
+    names, renamed, unnamed = _header(text, sep)
     try:
         # index_col=False: a row with an extra field is an error, never a silent index column.
         frame = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=True, skipinitialspace=True,
@@ -137,23 +142,32 @@ def load_csv(data: bytes, name: str) -> tuple[pd.DataFrame, dict]:
     frame.columns = names
 
     question_marks = 0
-    decimal_comma = []
-    for column in frame.columns:
+    decimal_comma, empty_removed = [], []
+    for position, column in enumerate(names, 1):
         values = frame[column].str.strip()
         values = values.mask(values == "", np.nan)
         marks = values == EXTRA_MISSING
-        question_marks += int(marks.sum())
         values = values.mask(marks, np.nan)
+        if column in unnamed and values.isna().all():
+            empty_removed.append(position)
+            frame = frame.drop(columns=column)
+            continue
+        question_marks += int(marks.sum())
         present = values.dropna()
         if (sep != "," and len(present) and present.str.fullmatch(_DECIMAL_COMMA.pattern).all()
                 and present.str.contains(",", regex=False).any()):
             values = values.str.replace(",", ".", regex=False)
             decimal_comma.append(column)
         frame[column] = values
+    if frame.shape[1] < 2:   # the header looked like two columns or more, thanks to the empty ones
+        raise IngestError("fewer than two columns are left once the empty unnamed columns are removed: "
+                          "a dataset needs at least two columns")
 
     info = {"name": PurePath(name).name, "sha256": sha256_bytes(data), "bytes": len(data), "encoding": encoding,
             "separator": sep, "rows": int(len(frame)), "columns": int(frame.shape[1]),
-            "names_stripped": renamed, "decimal_comma_columns": decimal_comma,
+            "names_stripped": renamed, "empty_columns_removed": empty_removed,
+            "unnamed_columns": [name for name in unnamed if name in frame.columns],
+            "decimal_comma_columns": decimal_comma,
             "question_marks_as_missing": question_marks}
     return frame, info
 
