@@ -196,11 +196,32 @@ def test_arguments_sent_as_a_json_string_are_read():
                                                                                         {"test_size": 0.25}]
 
 
-def test_a_timeout_falls_back_to_the_fail_safe_path():
-    result = run(FakeLLM(error=LLMError("Ollama /api/chat: TimeoutError: timed out")))
+TIMED_OUT = LLMError("Ollama /api/chat: TimeoutError: timed out", timed_out=True)
+
+
+def test_a_second_timeout_falls_back_to_the_fail_safe_path():
+    llm = FakeLLM(error=TIMED_OUT)
+    result = run(llm)
     rec, agent = result["recommendation"], result["agent"]
+    assert len(llm.sent) == 2
     assert rec["source"] == "fail_safe" and "LLM failed: Ollama /api/chat: TimeoutError" in rec["fallback_reason"]
     assert agent["error"] == rec["fallback_reason"] and agent["latency_s"] is not None
+    assert [a["error"] for a in agent["timed_out_attempts"]] == [str(TIMED_OUT)]
+
+
+def test_a_timeout_is_tried_once_more_and_recorded():
+    llm = Answers(TIMED_OUT, GOOD)
+    result = run(llm)
+    rec, agent = result["recommendation"], result["agent"]
+    assert len(llm.sent) == 2 and rec["source"] == "agent" and rec["ranked"] and agent["error"] is None
+    assert len(agent["timed_out_attempts"]) == 1 and agent["prompt_tokens"] == 1800
+
+
+def test_another_llm_failure_is_not_retried():
+    llm = FakeLLM(error=LLMError("Ollama /api/chat: HTTPError: HTTP Error 500"))
+    result = run(llm)
+    assert len(llm.sent) == 1 and result["recommendation"]["source"] == "fail_safe"
+    assert "timed_out_attempts" not in result["agent"]
 
 
 def test_ollama_unreachable_and_agents_off():

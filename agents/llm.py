@@ -29,13 +29,25 @@ LLM = {"model": "qwen3.5:9b", "think": False, "options": {"temperature": 0, "see
 # JSON run at about 3.5 to 4 characters per token for this tokenizer.
 CHARS_PER_TOKEN = 3
 
+# How long Ollama keeps the model in memory after a call (its default is 5 minutes). A run pauses
+# for a person between agent calls; this keeps the model loaded through ordinary pauses, so a
+# call does not start with a load. It changes when the memory is freed, not what the model answers.
+KEEP_ALIVE = "30m"
+INFO_TIMEOUT_S = 30.0   # /api/version and /api/tags, which can wait behind a call in progress
+
 
 class LLMError(RuntimeError):
-    """The LLM call failed or cannot be trusted; `reply` holds the token counts if Ollama answered."""
+    """The LLM call failed or cannot be trusted; `reply` holds the token counts if Ollama answered;
+    `timed_out` says Ollama did not answer in time (the one failure worth trying again)."""
 
-    def __init__(self, message: str, reply: dict | None = None):
+    def __init__(self, message: str, reply: dict | None = None, timed_out: bool = False):
         super().__init__(message)
         self.reply = reply
+        self.timed_out = timed_out
+
+
+def _is_timeout(error: Exception) -> bool:
+    return isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
 
 
 class OllamaChat:
@@ -69,12 +81,12 @@ class OllamaChat:
             with self._open(request, timeout=timeout) as response:
                 return json.load(response)
         except (OSError, ValueError) as e:  # URLError, HTTPError, timeouts, refused connections, bad JSON
-            raise LLMError(f"Ollama {path}: {type(e).__name__}: {e}") from None
+            raise LLMError(f"Ollama {path}: {type(e).__name__}: {e}", timed_out=_is_timeout(e)) from None
 
     def runtime(self) -> dict:
         """What will answer: Ollama's version and the model's digest. Refuses a missing model."""
-        version = self._request("/api/version").get("version")
-        models = {m.get("name"): m for m in self._request("/api/tags").get("models", [])}
+        version = self._request("/api/version", timeout=INFO_TIMEOUT_S).get("version")
+        models = {m.get("name"): m for m in self._request("/api/tags", timeout=INFO_TIMEOUT_S).get("models", [])}
         if self.model not in models:
             raise LLMError(f"model {self.model} is not available in Ollama at {self.url}")
         return {"ollama_version": version, "model": self.model, "model_digest": models[self.model].get("digest"),
@@ -86,7 +98,7 @@ class OllamaChat:
             raise LLMError(f"conversation too long for the context window: about {estimate} tokens, "
                            f"num_ctx {self.num_ctx} with {self.options['num_predict']} kept for the reply")
         payload = {"model": self.model, "messages": messages, "tools": tools, "stream": False, "think": self.think,
-                   "options": self.options}
+                   "keep_alive": KEEP_ALIVE, "options": self.options}
         response = self._request("/api/chat", payload, timeout)
         reply = {"message": response.get("message") or {}, "prompt_tokens": int(response.get("prompt_eval_count") or 0),
                  "output_tokens": int(response.get("eval_count") or 0), "done_reason": response.get("done_reason"),

@@ -12,8 +12,10 @@ Every proposed option is validated against the catalog and the data (the validat
 the flow passes): an invalid one is dropped and recorded with why. When every option of a
 recommendation is dropped, the agent gets one retry (Block L review): the refusal reasons go
 back to it as the tool's answer, and it may submit again once; the first attempt, the reasons
-sent and the second call are recorded (recommendation.retry, agent.first_attempt). No other
-retry: a timeout, an LLM error or an unreadable answer goes straight to the fail-safe path.
+sent and the second call are recorded (recommendation.retry, agent.first_attempt). A call that
+times out is sent once more, and the timed-out attempt is recorded (agent.timed_out_attempts).
+No other retry: a second timeout, an LLM error or an unreadable answer goes straight to the
+fail-safe path.
 Every number in the agent's text is checked against what it was given (agents/numbers.py);
 unsupported numbers are flagged to the person. If the LLM is unavailable, times out, answers
 badly, or no option survives, the step falls back to the fail-safe path (the full catalog,
@@ -43,6 +45,8 @@ RECOMMEND_STEPS = ("ingest", "cleaning", "split", "model")
 EXPLAIN_STEPS = ("train", "gate", "registry", "release")
 NUM_CTX = 8192                 # every agent call: Ollama reloads the model when num_ctx changes
 CALL_TIMEOUT_S = 120           # absorbs a cold model load (about 80 s, see the Ollama notes)
+TIMEOUT_RETRIES = 1            # a call that timed out is sent once more: Ollama can stall for a minute or
+                               # two with the model loaded (live, run 07908b: 4.83 tokens/s instead of ~1,900)
 MAX_OPTIONS = 3
 CHAT_HISTORY_TURNS = 6         # earlier chat turns sent back to the model
 CHAT_NUM_PREDICT = 2048        # a chat answer may carry 3 full plans (Block L review); recommendations keep 1024
@@ -215,11 +219,18 @@ def _call(llm_factory, mode: str, messages: list[dict], names: list[str], system
         agent.update(model=runtime["model"], model_digest=runtime["model_digest"],
                      ollama_version=runtime["ollama_version"],
                      settings={"think": runtime["think"], "options": runtime["options"]})
-        started = time.monotonic()
-        try:
-            reply = llm(messages, [tool], timeout=CALL_TIMEOUT_S)
-        finally:
-            agent["latency_s"] = round(time.monotonic() - started, 3)
+        for attempts_left in range(TIMEOUT_RETRIES, -1, -1):
+            started = time.monotonic()
+            try:
+                reply = llm(messages, [tool], timeout=CALL_TIMEOUT_S)
+                break
+            except LLMError as e:
+                if not e.timed_out or not attempts_left:
+                    raise
+                agent["timed_out_attempts"] = [*agent.get("timed_out_attempts", []),
+                                               {"latency_s": round(time.monotonic() - started, 3), "error": str(e)}]
+            finally:
+                agent["latency_s"] = round(time.monotonic() - started, 3)
         agent.update(load_s=reply["load_s"], prompt_tokens=reply["prompt_tokens"],
                      output_tokens=reply["output_tokens"], raw_response=reply["message"])
         return _arguments(reply, tool["function"]["name"]), agent, None

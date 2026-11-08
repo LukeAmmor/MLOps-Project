@@ -39,7 +39,8 @@ Fields (validate() enforces them):
   agent             the LLM call (agents/recommend.py): model, model_digest, ollama_version,
                     settings, prompt {sha256, files, versions}, latency_s, load_s, tokens,
                     raw_response, error; after a retry, the second call, with "first_attempt"
-                    (latency, tokens, raw response, error of the first); None when no call was made
+                    (latency, tokens, raw response, error of the first); "timed_out_attempts" when a
+                    call timed out and was sent again; None when no call was made
   decision          {"decision_id", "option", "params", "by", "at", "note"}
   followed_agent    against the agent's latest ranking (ranking_source): "yes" (its top option, same
                     parameters), "edited" (the top option's tool, parameters matching no ranked

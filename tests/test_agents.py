@@ -171,6 +171,7 @@ def test_chat_sends_the_block_e_setting():
     assert sent["url"].endswith("/api/chat") and sent["timeout"] == 30
     assert sent["body"]["model"] == "qwen3.5:9b" and sent["body"]["think"] is False and sent["body"]["stream"] is False
     assert sent["body"]["options"] == {"temperature": 0, "seed": 2026, "num_predict": 1024, "num_ctx": 8192}
+    assert sent["body"]["keep_alive"] == "30m"   # stays loaded through a person's pause; not an option of the model
 
 
 def test_runtime_names_the_model_digest_and_refuses_a_missing_model():
@@ -185,6 +186,21 @@ def test_runtime_names_the_model_digest_and_refuses_a_missing_model():
 def test_transport_errors_become_llm_errors(error):
     with pytest.raises(LLMError, match="Ollama /api/chat"):
         client(FakeOllama(error=error))([{"role": "user", "content": "hi"}], [], timeout=5)
+
+
+@pytest.mark.parametrize("error, timed_out", [
+    (TimeoutError("timed out"), True), (urllib.error.URLError(TimeoutError("timed out")), True),
+    (urllib.error.URLError("connection refused"), False), (ConnectionResetError("reset"), False)])
+def test_only_a_timeout_is_marked_as_one(error, timed_out):
+    with pytest.raises(LLMError) as caught:
+        client(FakeOllama(error=error))([{"role": "user", "content": "hi"}], [], timeout=5)
+    assert caught.value.timed_out is timed_out
+
+
+def test_the_runtime_check_has_its_own_longer_limit():
+    ollama = FakeOllama()
+    client(ollama).runtime()
+    assert [r["timeout"] for r in ollama.requests] == [30.0, 30.0]
 
 
 def test_model_load_time_is_reported_apart():
