@@ -4,6 +4,8 @@ relay_sync) and the watcher's side (host/mailbox.py), with the containers run in
 decision sent as a mailbox item, checked by the step's container exactly as host.decide does."""
 import pytest
 
+from host.mailbox import IDLE_WAITS
+from host.watcher import Watcher
 from pipeline import tasks
 from tests.mailbox_world import APPROVER, World
 from tests.test_flow import SCRIPT, churn_csv, mlflow_client  # noqa: F401 - fixture
@@ -183,3 +185,37 @@ def test_states_are_published_only_when_they_change(box):
     world.watcher.sync_mailbox(0)
     assert len(runner.s3.versions[("interface", key)]) == versions        # unchanged: not rewritten
     assert len(runner.s3.versions[("interface", mailbox.INDEX_KEY)]) > 2   # the index is the heartbeat
+
+
+class _Done(BaseException):   # the watcher logs every Exception from a sync and goes on
+    pass
+
+
+class _Box:
+    """A mailbox that answers each sync from a script (None: stop the loop) and keeps the waits."""
+
+    def __init__(self, answers):
+        self.answers, self.waits = list(answers), []
+
+    def sync(self, wait_s):
+        self.waits.append(wait_s)
+        answer = self.answers.pop(0)
+        if answer is None:
+            raise _Done
+        return answer
+
+
+class _NoRuns:
+    def status(self):
+        return {}
+
+
+def test_an_idle_watcher_waits_longer_and_longer_and_activity_resets_it(tmp_path):
+    box = _Box([False, False, False, False, False, True, False, None])
+    with pytest.raises(_Done):
+        Watcher(_NoRuns(), tmp_path, log=lambda *_: None, mailbox=box).run_forever()
+    assert box.waits == [20, 30, 45, 60, 60, 60, 20, 30]
+
+
+def test_the_longest_wait_keeps_the_interface_heartbeat_fresh():
+    assert max(IDLE_WAITS) == mailbox.MAX_WAIT_S and max(IDLE_WAITS) + 20 <= mailbox.HEARTBEAT_LATE_S

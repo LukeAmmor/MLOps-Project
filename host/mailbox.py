@@ -4,7 +4,8 @@ relay container (identity pipeline-relay), which the watcher starts like any oth
 
 One sync, when the watcher has nothing else to do:
   1. the relay publishes the run states that changed (state/runs/<run_id>.json, state/index.json);
-  2. it returns the uploads and items the host has not handled yet, waiting up to WAIT_S for one;
+  2. it returns the uploads and items the host has not handled yet, waiting for one, inside the
+     container, for as long as the watcher asks (IDLE_WAITS);
   3. the host handles each one, exactly as the command line would:
        an upload        -> a start request (host/runs.py request_upload_start), the approver
                            from the upload form starting the run;
@@ -24,7 +25,11 @@ from host.runs import RunDir, request_upload_start, run_dirs
 from tools import mailbox
 from tools import run_record as rr
 
-WAIT_S = 20          # one relay container waits this long for a decision when the watcher is idle
+# How long one relay container waits for something new, as the watcher stays idle: the longer
+# nothing happens, the fewer containers it starts, back to the first value at the next activity.
+# The relay looks in the mailbox every second while it waits, so a click is still noticed at
+# once; and each sync republishes the index, within the 90 s the page allows (HEARTBEAT_LATE_S).
+IDLE_WAITS = (20, 30, 45, 60)
 EVENTS_SHOWN = 40    # last lines of a run's events.log in its state
 HANDLED_SHOWN = 20   # last handled items of a run in its state
 

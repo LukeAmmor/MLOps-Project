@@ -9,11 +9,10 @@ decision."""
 import streamlit as st
 
 from approval_ui import agent_chat, editor, store, view
-from tools.mailbox import MAX_UPLOAD_BYTES, MailboxError
+from tools.mailbox import HEARTBEAT_LATE_S, MAX_UPLOAD_BYTES, MailboxError   # the index: at least about every 60 s
 
 PAGES = {"runs": "Runs", "pause": "Decision", "history": "History"}
 REFRESH_S = 4          # the Decision and Runs pages look for news this often (None: never, in tests)
-HEARTBEAT_LATE_S = 90  # the watcher publishes at least every ~20 s while it runs with --interface
 FOLLOWED_COLORS = {"yes": "green", "edited": "orange", "no": "blue", "no_recommendation": "gray", "custom": "violet"}
 
 

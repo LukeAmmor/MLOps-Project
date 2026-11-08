@@ -24,8 +24,9 @@ Discord message with --notify. `python -m host.runs retry <run_id>` lets it go o
 
 With --interface (Block M), the watcher also serves the Streamlit interface through its
 mailbox (host/mailbox.py): when idle, a relay container publishes the runs' state and waits
-for uploads and decisions, which are then handled as the command line would handle them;
-before each long action the state is published, so the interface shows the run as running.
+for uploads and decisions (20 s at first, up to 60 s as the watcher stays idle), which are
+then handled as the command line would handle them; before each long action the state is
+published, so the interface shows the run as running.
 """
 import argparse
 import fcntl
@@ -34,7 +35,7 @@ import time
 from pathlib import Path
 
 from host import containers
-from host.mailbox import WAIT_S, Mailbox
+from host.mailbox import IDLE_WAITS, Mailbox
 from host.runs import RUNS_DIR, DockerRunner, RunDir, describe_view, run_dirs, start_inputs
 from tools import run_record as rr
 
@@ -209,10 +210,12 @@ class Watcher:
 
     def run_forever(self, poll: float = 2.0, once: bool = False) -> None:
         self.resync()
+        idle = 0   # looks in a row with nothing to do (the relay's wait grows with it, up to 60 s)
         while True:
             busy = self.tick()
             if not busy and self.mailbox:
-                busy = self.sync_mailbox(0 if once else WAIT_S)
+                busy = self.sync_mailbox(0 if once else IDLE_WAITS[min(idle, len(IDLE_WAITS) - 1)])
+            idle = 0 if busy else idle + 1
             if once and not busy:
                 self.sync_mailbox(0)   # publish the last state
                 return
