@@ -210,6 +210,13 @@ Block M, as built (2026-11-06); chosen by Claude, to review:
 - The Block H approve/reject page is removed; host.approve stays the only way to production (classic v2 2742c1 can be approved from the command line only) until the promotion screen of Block N.
 - Screenshots were taken with the Chrome already installed on Windows, headless, with a throwaway profile inside WSL and a standard-library wrapper page in the session's scratchpad (nothing installed, no setting changed, nothing committed besides the images).
 
+Ingest reading rules from the owner's first real run (Kaggle Breast Cancer Wisconsin), accepted by the owner (2026-11-08; c652aa6, 92077cd, d934284; rules in pipeline/ingest.py):
+- Empty unnamed column: a column with no header name whose cells are all missing under the reading rules (blank, the missing-value words, "?") is removed and reported as a medium issue in the facts ("empty unnamed column N removed, likely trailing delimiter"; medium so the 12-issue cap on a step's facts keeps it). The raw file stays stored as received. An unnamed column with values becomes unnamed_N (position from 1), flagged, and the ingest step decides. A real column already named unnamed_N is refused as a duplicate. A file left with fewer than two columns is refused.
+- Blank extras: a row with more values than the header is accepted when every extra value is blank (empty after removing spaces; stricter than the empty-column rule because an extra value has no column to belong to, so "NA" or "?" there is not blank). The rows are counted and reported as an info issue.
+- Extra-values refusal: a non-blank extra value refuses the file ("line N has M values where K are expected"); pandas alone dropped it silently when the first data row was the long one. A line that cannot be split (a stray line break, a value over about 131 KB) is refused too, naming the line.
+- Line numbering: the line a text editor shows, blank lines counted; for a value spanning several lines, the last line of that row.
+- A refused file is an answer, not a crash: the data container returns file_refused, failed.json records it on the ingest step, and the interface says the file was not accepted, why, and to correct and upload it again.
+
 ## Current infrastructure state (2026-11-05)
 Facts carried over from the old Status section:
 - Model API on localhost:8080, namespace credit-serving. After Phase 5 session 2 (2026-11-04): stable 68579f, revision 16, no canary.
