@@ -1,7 +1,8 @@
 """The host's part of releasing a model (standard library only).
 
+    python3 -m host.release status [--family NAME]
     python3 -m host.release rollback --family NAME --reason "..." [--out DIR]
-    python3 -m host.release status
+    python3 -m host.release retire --family NAME --reason "..." [--out DIR]
 
 Like everything in host/ it runs where Docker is and holds no credentials: it builds images
 and starts the release step container, the only one with a cluster credential (a
@@ -15,11 +16,12 @@ verified model file and schema; the serving image (serving/Dockerfile: serving c
 files) is built and pushed to the local registry; the release step deploys it by digest. A test
 run may name a fault: a deliberately broken layer on top (serving/faults/), to see the
 automatic rollback.
-rollback: the stable Deployment back to its previous revision, an operator's decision with
-a reason. status: what the cluster serves. rollback announces its outcome on Discord, and in
-the job summary under CI (host/notify.py), unless --no-notify; also when it cannot finish.
+status: what every endpoint serves, or one family's. rollback: a family's stable Deployment back
+to its previous revision. retire: a family's endpoint scaled to 0, free for another family. Both
+are an operator's decision with a reason; they announce their outcome on Discord, and in the job
+summary under CI (host/notify.py), unless --no-notify; also when they cannot finish.
 
-Exit code: 0 rolled back; 3 refused; 1 failed.
+Exit code: 0 rolled back or retired; 3 refused; 1 failed.
 """
 import argparse
 import base64
@@ -40,7 +42,7 @@ RELEASE_IMAGE = "mlops-release:local"
 # tools/release.py (REPOSITORY), mirrored here: the host side imports no pipeline library.
 REPOSITORY = "localhost:5001/mlops-serving"
 FAULTS = ("crash", "wrong_scores")
-EXIT_CODES = {"rolled_back": 0, "refused": 3, "failed": 1}
+EXIT_CODES = {"rolled_back": 0, "retired": 0, "refused": 3, "failed": 1}
 
 
 def release_task(task: str, inputs: dict, timeout: float = 900) -> dict:
@@ -135,6 +137,9 @@ def build_serving_image(target: dict, model: bytes, schema: bytes, commit: str, 
 def summarize(report: dict) -> str:
     target = report.get("target") or {}
     lines = [f"{report['deployment_id']} ({report['kind']}): {report['outcome']['status']}: {report['outcome']['reason']}"]
+    endpoint = report.get("endpoint")
+    if endpoint:
+        lines.append(f"  family {endpoint['family']} on {endpoint['address']}")
     if target:
         lines.append(f"  model {target['run_id']} approved by {target['approval']['approver']}"
                      f" at {target['approval']['at']}")
@@ -198,32 +203,37 @@ def new_deployment_id() -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    back = sub.add_parser("rollback", help="stable Deployment back to its previous revision")
-    back.add_argument("--family", required=True, help="the model family to roll back (see status)")
-    back.add_argument("--reason", required=True, help="why (kept in the deployment report)")
-    back.add_argument("--by", default=None, help="who asks (default: the GitHub user under CI, else git user.name)")
-    back.add_argument("--out", type=Path, help="also write the deployment report to this directory")
-    back.add_argument("--no-notify", action="store_true", help="no Discord message")
-    sub.add_parser("status", help="what the cluster serves")
+    for command, about in (("rollback", "a family's stable Deployment back to its previous revision"),
+                           ("retire", "a family's endpoint scaled to 0, free for another family")):
+        operator = sub.add_parser(command, help=about)
+        operator.add_argument("--family", required=True, help="the model family (see status)")
+        operator.add_argument("--reason", required=True, help="why (kept in the deployment report)")
+        operator.add_argument("--by", default=None, help="who asks (default: the GitHub user under CI, else git user.name)")
+        operator.add_argument("--out", type=Path, help="also write the deployment report to this directory")
+        operator.add_argument("--no-notify", action="store_true", help="no Discord message")
+    status = sub.add_parser("status", help="what every endpoint serves")
+    status.add_argument("--family", default=None, help="only this family's endpoint")
     args = parser.parse_args()
 
     if args.command == "status":
-        print(json.dumps(release_task("release_status", {}, timeout=120), indent=2))
+        print(json.dumps(release_task("release_status", {"family": args.family}, timeout=120), indent=2))
         return 0
     try:
-        return release(args)
+        return operate(args)
     except Exception as e:
-        announce(notify.error_message("Manual rollback", str(e)), not args.no_notify)
+        announce(notify.error_message(f"Manual {args.command}", str(e)), not args.no_notify)
         raise
 
 
-def release(args) -> int:
+def operate(args) -> int:
+    """A rollback or a retire: the same request, a different release task."""
     requested = trigger(args.by)
     if not args.reason.strip():
-        raise PipelineError("a manual rollback needs a reason")
+        raise PipelineError(f"a manual {args.command} needs a reason")
     check_services()
-    result = release_task("release_rollback", {"deployment_id": new_deployment_id(), "family": args.family,
-                                                "requested": requested | {"reason": args.reason}})
+    task = {"rollback": "release_rollback", "retire": "release_retire"}[args.command]
+    result = release_task(task, {"deployment_id": new_deployment_id(), "family": args.family,
+                                 "requested": requested | {"reason": args.reason}})
     return finish(result["report"], result["report_ref"], args)
 
 

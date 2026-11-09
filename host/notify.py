@@ -32,7 +32,7 @@ USER_AGENT = "mlops-project-notify/1.0"  # Discord's edge refuses urllib's defau
 TIMEOUT_S = 10
 
 ICONS = {"awaiting_approval": "⏳", "stopped": "🛑", "failed": "❌", "promoted": "✅", "rolled_back": "↩️",
-         "unchanged": "➖", "refused": "⛔"}
+         "unchanged": "➖", "refused": "⛔", "retired": "📦"}
 
 
 def ci_run_url(environ=os.environ) -> str | None:
@@ -113,12 +113,15 @@ def release_message(report: dict) -> str:
         ("deploy", "promoted"): "Release promoted",
         ("deploy", "rolled_back"): "Release rolled back automatically",
         ("rollback", "rolled_back"): "Manual rollback done",
-    }.get((kind, status), f"{'Manual rollback' if kind == 'rollback' else 'Release'} {status.replace('_', ' ')}")
+        ("retire", "retired"): "Family retired",
+    }.get((kind, status), f"{ {'rollback': 'Manual rollback', 'retire': 'Retire'}.get(kind, 'Release') } {status.replace('_', ' ')}")
     asked = f"by {requested['by']} ({requested['via']})"
     if requested.get("target"):  # schema 1 reports (Block F) did not record it
         asked = f"requested {requested['target']} " + asked
     lines = [f"{ICONS[status]} **{title}**: `{report['deployment_id']}`", asked[0].upper() + asked[1:]]
-    target, image = report.get("target"), report.get("image")
+    target, image, endpoint = report.get("target"), report.get("image"), report.get("endpoint")
+    if endpoint:   # reports before schema 3 have none
+        lines.append(f"Family {endpoint['family']} on {endpoint['address']}")
     if target:
         lines.append(f"Model `{target['run_id']}`, approved by {target['approval']['approver']}")
     if image:

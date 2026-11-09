@@ -1,17 +1,23 @@
-# Manual rollback of the model serving on Kubernetes: the stable version goes back to its previous
-# revision. A model is released only inside its run (the Pipeline workflow, then the watcher and the
+# What an operator can do to the models serving on Kubernetes, one family at a time: roll its stable
+# version back to the previous revision, or retire it (its endpoint scaled to 0, free for another
+# family). A model is released only inside its run (the Pipeline workflow, then the watcher and the
 # interface): the canary and the promotion are steps of the run, each after a person's decision.
 # The orchestrator posts every outcome on Discord and writes it to the job summary: rolled back,
-# refused, failed. This workflow posts only when the job fails or is cancelled before the
-# orchestrator could. Job: green rolled back; red refused or failed.
+# retired, refused, failed. This workflow posts only when the job fails or is cancelled before the
+# orchestrator could. Job: green rolled back or retired; red refused or failed.
 name: Release
-run-name: "Manual rollback"
+run-name: "Manual ${{ inputs.action }}: ${{ inputs.family }}"
 
 on:
   workflow_dispatch:
     inputs:
+      action:
+        description: "rollback: back to the previous revision; retire: free the family's endpoint"
+        type: choice
+        options: [rollback, retire]
+        default: rollback
       family:
-        description: "the model family to roll back (python3 -m host.release status lists them)"
+        description: "the model family (python3 -m host.release status lists them)"
         type: string
         required: true
       reason:
@@ -51,12 +57,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Roll back
+      - name: Roll back or retire
         id: release
         env:  # inputs go through the environment, never into the script text
+          ACTION: ${{ inputs.action }}
           FAMILY: ${{ inputs.family }}
           REASON: ${{ inputs.reason }}
-        run: python3 -m host.release rollback --family "$FAMILY" --reason "$REASON"
+        run: python3 -m host.release "$ACTION" --family "$FAMILY" --reason "$REASON"
 
       - name: Notify (only if the release could not report)
         if: (failure() || cancelled()) && steps.release.outcome != 'failure'

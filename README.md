@@ -111,12 +111,14 @@ docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup pyt
     correct-approver <run_id> --corrected "Name" --corrected-by "Name" --reason "..." --written-by "..."
 
 # Kubernetes, once (operator, admin context of Docker Desktop's cluster): namespace, release
-# identity and Service; writes the release token into .env. A model is released inside its run
-# (steps release and promote). An operator can only roll back (also the Release workflow).
+# identity and the three Services; writes the release token into .env. A model is released inside
+# its run (steps release and promote). An operator can only roll back or retire a family (also the
+# Release workflow).
 python3 infra/k8s/setup_cluster.py
-python3 -m host.release rollback --reason "..."     # stable back to its previous revision
-python3 -m host.release status                      # what the cluster serves
-curl -s localhost:8080/schema                       # what a request must carry for the model serving now
+python3 -m host.release status [--family NAME]                 # what each endpoint serves
+python3 -m host.release rollback --family NAME --reason "..."  # that family's stable back to its previous revision
+python3 -m host.release retire --family NAME --reason "..."    # that family's endpoint scaled to 0, free again
+curl -s localhost:8080/schema                       # what a request must carry for the family on this endpoint (8080 to 8082)
 curl -s localhost:8080/predict -H 'content-type: application/json' -d '{"records": [{"<field>": "<value>"}]}'
 
 # Run one step container (same image, each with only its own credentials)
@@ -137,7 +139,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.lock.txt   # once
 |---|---|---|
 | RustFS S3 API | http://localhost:9000 | per-identity keys |
 | Approval interface | http://localhost:8501 | none (localhost only; the approver types their name) |
-| Model API (Kubernetes) | http://localhost:8080 (`/health`, `/ready`, `/model`, `/schema`, `POST /predict`) | none |
+| Model API (Kubernetes), one family per port | http://localhost:8080, 8081, 8082 (`/health`, `/ready`, `/model`, `/schema`, `POST /predict`) | none |
 | Image registry | http://localhost:5001/v2/ (host only) | none |
 | RustFS console | http://localhost:9001/rustfs/console/ | `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` from `.env` |
 | MLflow UI / API | http://localhost:5000 | `MLFLOW_ADMIN_USERNAME` / `MLFLOW_ADMIN_PASSWORD` from `.env` |
@@ -227,12 +229,12 @@ person's decision, or the fixed canary rule). The pipeline image holds `pipeline
 | ingest, profile | data | store a CSV and profile it; profile again with the person's choices (Block I) |
 | register | registry | copies a model from MLflow to `models/candidates/<run>/` after checking its hash, with metadata |
 | record_gate_decision | registry | records the QA gate result and decision next to the candidate (made generic in Block L) |
-| approve | registry | records a person's decision; on approve, `models/production.json` points at the candidate |
+| approve | registry | records a person's decision on a candidate with no input schema; on approve, the old `models/production.json` points at it |
 | find_dataset | data | a dataset already stored, by name or SHA-256 (the Pipeline workflow) |
-| release_prepare, release_rollback, release_failed, release_status | release | see [Release](#release-kubernetes) |
+| release_prepare, release_rollback, release_retire, release_failed, release_status | release | see [Release](#release-kubernetes) |
 
 Production changes only by a person's decision: at a run's promote step, or through `host/approve.py` (`tools/approval.py`) for older candidates. The registry refuses a candidate that did not pass the QA
-gate, records the approval, and moves `models/production.json` (versioned: the promotion history). A test run never writes either.
+gate, records the approval, and moves the pointer of the model's family, `models/production/<family>.json` (versioned: that family's promotion history). A candidate with no input schema has no family and moves the old `models/production.json` instead. A test run never writes any of them.
 `tests/test_host.py` checks that the host names only tasks that exist, each in its own step, and that the
 image's dirty-tree check covers everything the image copies.
 
@@ -250,8 +252,8 @@ same five stages: PROFILE, RECOMMEND, DECIDE, EXECUTE, RECORD.
 | train | training | to train and evaluate (model and Dummy baseline, per-group metrics) |
 | gate | qa | to approve registration, offered only when the gate passed (`configs/quality_gate.yaml`) |
 | registry | registry | to register the model as a candidate (production does not change) |
-| release | release | to deploy the model as a canary (the serving image is already built); any failed check rolls it back automatically and ends the run |
-| promote | release, then registry | whether to promote the canary, after the agent explains its checks; refusing needs a reason and removes the canary |
+| release | release | to deploy the model (the serving image is already built): as a canary beside its family, or on a new endpoint for a new family, as the step says; any failed check rolls it back automatically and ends the run |
+| promote | release, then registry | whether to promote the model on its endpoint, after the agent explains its checks; refusing needs a reason and removes the new pod |
 
 `stop_run` (with a reason) is offered at every step but promote, where a canary is running and the way out is to refuse it. At RECOMMEND the step agent reads the step's facts,
 its catalog options and the run's earlier decisions (see Step agents below); the full catalog is always
@@ -305,7 +307,8 @@ check rolls back with no person needed; passing every check only earns the perso
 |---|---|---|
 | prepare | release container | refuses unless a person let the candidate through the gate, its model file matches the SHA-256 recorded at registration, and it has its input schema and smoke sample; hands over the verified files |
 | build, push | host | serving image = serving code + that model file + its input schema (`serving/Dockerfile`), pushed to the local registry; deployed by digest. A failed build stops the run |
-| canary | release container | one canary pod next to the 3 stable pods behind one Service, so about 25% of the traffic once it is ready (the first deployment has no stable version: the canary alone) |
+| place | release container | which endpoint: a model that can replace what an endpoint serves goes beside it; any other is a new family on a free endpoint (see below). Told to the person at the release step, checked again when the deployment starts |
+| canary | release container | one canary pod next to the 3 stable pods behind its family's Service, so about 25% of the traffic once it is ready (a new family has no stable version: the pod alone) |
 | checks | release container | canary ready; on every canary pod, health (serves the expected model, image commit and track) and smoke predictions (its answers on the candidate's 6 sample rows equal the outputs recorded with it); then 24 requests through the Service: all answered, some by the canary, its answers correct. Stops at the first failure |
 | automatic rollback | release container | after a failed check, at once and before any decision: the canary is scaled to 0, stable untouched and re-checked. A wrong canary never keeps serving |
 | decide | the person, in the interface | the promote step: the agent explains the checks, the person promotes or refuses. After a failed check the decision can only be rollback: `tools/release.py` refuses a promote from whatever decides |
@@ -323,20 +326,28 @@ check rolls back with no person needed; passing every check only earns the perso
 - **Smoke sample**: 6 rows of the test split with the model's outputs, computed at training
   (`pipeline/smoke.py`: each class in turn for a classification, evenly spaced along the target for a
   regression), stored with the candidate. These are the only rows of a dataset the release identity reads.
-- **One Service, one model**: during a canary of another dataset, the stable pods refuse the canary's records
-  and the canary refuses theirs (422): clients get one or the other until the decision. The traffic check counts
-  those refusals apart.
+- **One family per endpoint**: three addresses are prepared in advance (`localhost:8080` to `8082`, Services
+  `model-api-1` to `model-api-3`), each with its own stable and canary Deployments. A family is what a client
+  sees: the target, the task type, the classes, the field names and kinds (`tools/family.py`, saved with the
+  candidate). A new model joins a family only if that is identical and it accepts empty every field the current
+  model accepts empty; otherwise it is a new family, so a canary never mixes two contracts. Which empty values
+  and which categories a model knows stay out of the identity, because they depend on the model and the data. The
+  family name comes from the dataset's file name, numbered if taken, and is in every answer of the API. When all
+  three endpoints are taken a release is refused, before any image is built, until a family is retired.
 - **Failing-deployment scenarios** (`host.runs start-stored --test --fault`, `serving/faults/`): a real serving image plus one layer.
   `crash` exits at startup (its entry point names an app object that does not exist, a realistic
   misconfiguration): the canary never becomes ready, never receives traffic, and is rolled back with the
   pod's last log line (`Error loading ASGI app...`) from the pod status. Until Block K it printed a message
   naming the scenario, which the release agent would have read. `wrong_scores` is healthy and ready but its probabilities are reversed (a value is moved): only
   the smoke predictions catch it. The production image never contains this code.
-- **Manual rollback**: `release rollback --reason ...` puts the stable Deployment back on the revision
+- **Manual rollback**: `release rollback --family NAME --reason ...` puts that family's stable Deployment back on the revision
   before the current one (`kubectl rollout undo`), after re-checking that revision's model approval and
   file, then checks every pod; Kubernetes keeps the revisions (`kubectl -n model-serving rollout history
-  deployment/model-api-1`). The registry's production pointer does not move: what was approved stays
-  recorded, the report says what the cluster serves.
+  deployment/model-api-1`). A revision that served another family is refused. The registry's production
+  pointer does not move: what was approved stays recorded, the report says what the cluster serves.
+- **Retiring a family**: `release retire --family NAME --reason ...` scales its endpoint to 0, free for another
+  family. Refused while a canary of that family waits for a person. Nothing is deleted, and the pointer stays: if
+  the family comes back, it keeps its name.
 - **Release never deletes**: a failed canary is scaled to 0 and a bad stable version is rolled back, so
   the cluster keeps every revision, as the buckets keep every version.
 
@@ -380,7 +391,7 @@ terminal: `cd ~/actions-runner && ./run.sh`.
 |---|---|---|---|
 | Tests | every push to `main`, or by hand | `tests/run_unit_tests.sh`, then `tests/run_access_tests.sh` (every identity, live stack and cluster) | red on any failure |
 | Pipeline | by hand: a stored dataset (name or SHA-256), the approver, test run or not | files the start request and exits; the watcher and the interface do the rest | red only if the run could not be requested |
-| Release | by hand: a reason | `host.release rollback` | green rolled back; red refused or failed |
+| Release | by hand: rollback or retire, a family, a reason | `host.release rollback` or `retire` | green rolled back or retired; red refused or failed |
 
 To start one: GitHub, Actions, pick the workflow, Run workflow. The Pipeline and Experiment workflows of
 the old direction were removed in Phase 6 Block 1 (tag `classic-final`).
@@ -397,7 +408,7 @@ the old direction were removed in Phase 6 Block 1 (tag `classic-final`).
 - **Notifications** (`host/notify.py`, standard library only): the orchestrators post how every
   pipeline run ended (awaiting approval, with the QA rules and the approve command; stopped, with the
   failed rules; failed) and every release (promoted; rolled back automatically, with the failed check;
-  manual rollback; unchanged; refused; failed), with what serves now and the link to the CI run. In CI the
+  manual rollback; family retired; unchanged; refused; failed), with what serves now and the link to the CI run. In CI the
   same text goes to the job summary. Manual runs on the host post too (`--no-notify` to skip, e.g. for
   batches of study runs). A workflow posts by itself only when its job fails or is cancelled before an
   orchestrator could report; if the checkout itself fails, nothing can be posted (GitHub still shows the

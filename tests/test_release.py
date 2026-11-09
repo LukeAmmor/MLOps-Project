@@ -11,6 +11,7 @@ import copy
 import hashlib
 import io
 import json
+import sys
 import urllib.error
 
 import pytest
@@ -966,3 +967,48 @@ def test_rollback_will_not_return_to_another_familys_revision(families):
     conclude(s3, cluster, canary(s3, cluster, image("b"), run_id=RUN_C))
     report = rollback(s3, cluster, family="third")
     assert report["outcome"]["status"] == "refused" and "served another family (credit)" in report["outcome"]["reason"]
+
+
+# --- the operators' commands (host/release.py) ----------------------------------------------------
+
+@pytest.mark.parametrize("command, task, code", [("rollback", "release_rollback", 0), ("retire", "release_retire", 0)])
+def test_the_operators_commands_name_a_family_and_a_reason(monkeypatch, command, task, code):
+    sent = {}
+
+    def release_task(name, inputs, timeout=900):
+        sent.update(task=name, inputs=inputs)
+        status = {"release_rollback": "rolled_back", "release_retire": "retired"}[name]
+        return {"report": {"deployment_id": DEPLOYMENT, "kind": command, "outcome": {"status": status, "reason": "r"},
+                           "endpoint": {"family": "churn", "address": "localhost:8080"}, "checks": [],
+                           "requested": REQUESTED}, "report_ref": {}}
+
+    monkeypatch.setattr(host_release, "release_task", release_task)
+    monkeypatch.setattr(host_release, "check_services", lambda: None)
+    monkeypatch.setattr(host_release, "announce", lambda *_: None)
+    monkeypatch.setattr(host_release, "trigger", lambda by: {"by": "tester", "via": "manual"})
+    monkeypatch.setattr(sys, "argv", ["host.release", command, "--family", "churn", "--reason", "because"])
+    assert host_release.main() == code
+    assert sent["task"] == task and sent["inputs"]["family"] == "churn" and sent["inputs"]["requested"]["reason"] == "because"
+
+
+def test_status_can_name_one_family(monkeypatch, capsys):
+    monkeypatch.setattr(host_release, "release_task", lambda name, inputs, timeout: {"asked": inputs})
+    monkeypatch.setattr(sys, "argv", ["host.release", "status", "--family", "churn"])
+    assert host_release.main() == 0 and json.loads(capsys.readouterr().out) == {"asked": {"family": "churn"}}
+
+
+@pytest.mark.parametrize("command", ["rollback", "retire"])
+def test_the_operators_commands_refuse_to_run_without_a_family(monkeypatch, command):
+    monkeypatch.setattr(sys, "argv", ["host.release", command, "--reason", "because"])
+    with pytest.raises(SystemExit):
+        host_release.main()
+
+
+def test_a_retired_family_is_announced():
+    from host import notify
+
+    report = {"deployment_id": DEPLOYMENT, "kind": "retire", "outcome": {"status": "retired", "reason": "demo over"},
+              "requested": REQUESTED | {"reason": "demo over"}, "endpoint": {"family": "churn", "address": "localhost:8080"},
+              "checks": [], "after": None}
+    message = notify.release_message(report)
+    assert "**Family retired**" in message and "Family churn on localhost:8080" in message

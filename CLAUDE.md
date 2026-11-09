@@ -254,6 +254,7 @@ Per-family serving, as built; chosen by Claude while the owner was away (2026-11
 - The family name is added to every API answer ("family", from a MODEL_FAMILY variable on the pod), because the pod name no longer carries it. Report schema 3 adds "endpoint".
 - Quota raised to 14 pods, 1400m and 2688Mi requested, 14 CPU and 7Gi limits: 9 stable, 3 waiting canaries, 1 surge pod, 1 spare (the same arithmetic as before).
 - Step title "Release (canary)" became "Release", since a new family has no canary. Prompts release (v3) and promote (v2) reworded for both cases.
+- Release workflow: inputs action (rollback or retire, default rollback), family (free text, refused if nothing serves it) and reason. `host.release status` lists all three endpoints; `--family` narrows it. Discord announces a retire as "Family retired" and every release names its family and address.
 - Cluster access tests are skipped only while the release token is still the old namespace's (the namespace is read from the token, so nothing can be skipped after the operator's setup).
 
 ## Current infrastructure state (2026-11-09)
