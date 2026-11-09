@@ -45,10 +45,10 @@ def test_upload_starts_a_run_that_appears_paused_with_its_progress(world):
     check(at)
     words = text(at)
     assert "Runs (1)" in words and "paused at step ingest: waiting for a decision" in words
-    assert ":orange[**◉ Ingest**]" in words and ":gray[○ Release]" in words
+    assert ":orange[**◉ Ingest**]" in words and ":gray[○ Promotion]" in words
     assert f"started by {APPROVER} · test run" in words
     click(at, f"decide-{world.run().run_id}")
-    assert "Step 1 of 8 · Ingest" in text(at)
+    assert "Step 1 of 9 · Ingest" in text(at)
     assert at.sidebar.radio[0].value == "pause"
 
 

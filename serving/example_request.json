@@ -1,8 +1,0 @@
-{"rows": [{"limit_bal": 500000, "education": 1, "marriage": 1, "age": 45,
-           "pay_1": -1, "pay_2": -1, "pay_3": -1, "pay_4": -1, "pay_5": -1, "pay_6": -1,
-           "bill_amt1": 12000, "bill_amt2": 12000, "bill_amt3": 12000, "bill_amt4": 12000, "bill_amt5": 12000, "bill_amt6": 12000,
-           "pay_amt1": 12000, "pay_amt2": 12000, "pay_amt3": 12000, "pay_amt4": 12000, "pay_amt5": 12000, "pay_amt6": 12000},
-          {"limit_bal": 50000, "education": 2, "marriage": 2, "age": 27,
-           "pay_1": 2, "pay_2": 2, "pay_3": 2, "pay_4": 0, "pay_5": 0, "pay_6": 0,
-           "bill_amt1": 48000, "bill_amt2": 47000, "bill_amt3": 45000, "bill_amt4": 30000, "bill_amt5": 29000, "bill_amt6": 28000,
-           "pay_amt1": 0, "pay_amt2": 0, "pay_amt3": 1500, "pay_amt4": 1200, "pay_amt5": 1000, "pay_amt6": 1000}]}

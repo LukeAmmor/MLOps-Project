@@ -66,7 +66,7 @@ import sys
 SCHEMA_VERSION = 5
 BUCKET = "reports"
 EXPERIMENT = "pipeline-audit"
-STEPS = ("ingest", "cleaning", "split", "model", "train", "gate", "registry", "release")
+STEPS = ("ingest", "cleaning", "split", "model", "train", "gate", "registry", "release", "promote")
 IDENTITIES = ("data", "training", "qa", "registry", "release")
 FOLLOWED = ("yes", "no", "edited", "custom", "no_recommendation")
 SOURCES = ("fail_safe", "agent")
@@ -91,7 +91,7 @@ def facts_sha256(facts) -> str:
 
 
 def is_last(record: dict) -> bool:
-    """The run's last decision: the release step's, or a stop."""
+    """The run's last decision: the promote step's, or a stop (a person's, or a rolled-back canary)."""
     return record["step"] == STEPS[-1] or record["result"]["status"] == "stopped"
 
 

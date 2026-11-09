@@ -1,12 +1,12 @@
 """Unit tests (no network, no cluster) for the release tools (tools/release.py) and the
-fixed canary rule: approval checks and refusals, canary checks, promotion, automatic
+fixed canary rule: checks and refusals, canary checks, promotion by a person, automatic
 and manual rollback, the deployment manifest and the deployment report. The cluster is
 an in-memory fake of the credit-serving namespace with the calls release makes. Also the
-automatic rollback before anything is decided, the checks as a floor for any `decide`,
+automatic rollback before anything is decided, the checks as a floor for any decision,
 the same rule for a run of either pipeline, the host side (host/release.py) and the
 HTTP client of the real cluster. The release agent's tests are kept at tag
 agents-frozen-v1."""
-import argparse
+import base64
 import copy
 import hashlib
 import io
@@ -16,10 +16,10 @@ import urllib.error
 import pytest
 
 from host import release as host_release
+from host.containers import PipelineError
 from pipeline import tasks
-from tests.fakes import COMMIT, FakeCluster, MemoryS3, candidate, credit_model_bytes, image
+from tests.fakes import COMMIT, FakeCluster, MemoryS3, candidate, image, schema_of, small_model_bytes, smoke_of
 from tools import release
-from tools.model_file import load_model, predict_scores
 from tools.storage import get_json
 
 RUN_A = "classic-20261024T100000Z-aaaaaa"
@@ -30,7 +30,7 @@ REQUESTED = {"by": "tester", "via": "manual"}
 
 @pytest.fixture(scope="module")
 def models():
-    return {seed: credit_model_bytes(1200, seed=seed) for seed in (1, 2)}
+    return {seed: small_model_bytes(seed=seed) for seed in (1, 2)}
 
 
 @pytest.fixture
@@ -45,21 +45,46 @@ def world(models):
     return s3, FakeCluster(images)
 
 
-def deploy(s3, cluster, ref, run_id=None, **kwargs):
-    """A deploy decided by the fixed canary rule unless kwargs name another `decide`."""
-    return release.deploy(s3, cluster, deployment_id=DEPLOYMENT, run_id=run_id,
+APPROVAL = {"decision": "approve", "approver": "Owner", "reason": "checked", "at": "2026-11-08T12:00:00Z"}
+PROMOTE = {"decision": "promote", "reason": "every check passed", "decided_by": "person:Owner", "details": {}}
+REFUSE = {"decision": "rollback", "reason": "not convinced", "decided_by": "person:Owner", "details": {}}
+
+
+def canary(s3, cluster, ref, run_id=RUN_A, **kwargs):
+    return release.canary(s3, cluster, deployment_id=DEPLOYMENT, run_id=run_id,
                           image={"ref": ref, "git_commit": COMMIT, "fault": None},
-                          requested=REQUESTED | {"target": run_id or "production"},
-                          sleep=lambda _: None, **kwargs)
+                          requested=REQUESTED | {"target": run_id or "production"}, sleep=lambda _: None, **kwargs)
+
+
+def conclude(s3, cluster, report, decision=PROMOTE, approval=APPROVAL):
+    return release.conclude(s3, cluster, report, decision, approval=approval, sleep=lambda _: None)
+
+
+def deploy(s3, cluster, ref, run_id=RUN_A, decision=PROMOTE, **kwargs):
+    """A whole release: the canary, then, if every check passed, the person's decision."""
+    report = canary(s3, cluster, ref, run_id, **kwargs)
+    return report if report["outcome"] else conclude(s3, cluster, report, decision)
 
 
 # --- deploy ----------------------------------------------------------------------------
 
-def test_first_deployment_promotes_the_approved_production_model(world):
+def test_a_canary_that_passes_every_check_waits_for_the_person(world):
+    s3, cluster = world
+    report = canary(s3, cluster, image("a"))
+    assert report["outcome"] is None
+    assert [c["check"] for c in report["checks"]] == ["ready", "health", "smoke", "traffic"]
+    assert all(c["passed"] for c in report["checks"])
+    assert [c for c in cluster.calls] == [("apply", release.CANARY, 1, image("a"))]   # only the canary
+    assert release.STABLE not in cluster.deployments
+    json.dumps(report, allow_nan=False)                                               # it waits in the checkpoint
+
+
+def test_first_deployment_promotes_the_model_the_person_approved(world):
     s3, cluster = world
     report = deploy(s3, cluster, image("a"))
     assert report["outcome"]["status"] == "promoted", report["outcome"]
     assert report["target"]["run_id"] == RUN_A and report["target"]["is_production"]
+    assert report["decision"]["decided_by"] == "person:Owner"
     assert report["target"]["approval"]["decision"] == "approve"
     assert [c["check"] for c in report["checks"]][:4] == ["ready", "health", "smoke", "traffic"]
     assert all(c["passed"] for c in report["checks"])
@@ -120,28 +145,63 @@ def test_same_version_is_left_unchanged(world):
     assert report["outcome"]["status"] == "unchanged" and len(cluster.calls) == calls
 
 
-# --- refusals: only models with a recorded human approval ------------------------------------
+# --- refusals: only models a person let through the gate ---------------------------------------
 
 @pytest.mark.parametrize("state, run_id, reason", [
-    ("awaiting_approval", RUN_B, "is awaiting_approval"),
     ("rejected", RUN_B, "is rejected"),
     ("rejected_by_gate", RUN_B, "is rejected_by_gate"),
     ("unknown", RUN_B, "is unknown"),
     ("invalid id", "../production", "invalid run id"),
     ("no production", None, "no production model"),
 ])
-def test_refuses_anything_without_a_recorded_approval(models, state, run_id, reason):
+def test_refuses_a_model_that_was_not_approved_at_the_gate(models, state, run_id, reason):
     s3 = MemoryS3()
-    if state == "awaiting_approval":
-        candidate(s3, RUN_B, models[2], decision=None)
-    elif state == "rejected":
+    if state == "rejected":
         candidate(s3, RUN_B, models[2], decision="reject")
     elif state == "rejected_by_gate":
         candidate(s3, RUN_B, models[2], gate_passed=False)
     cluster = FakeCluster({image("a"): {"kind": "good", "model_bytes": models[2], "git_commit": COMMIT}})
-    report = deploy(s3, cluster, image("a"), run_id=run_id)
+    report = canary(s3, cluster, image("a"), run_id=run_id)
     assert report["outcome"]["status"] == "refused" and reason in report["outcome"]["reason"]
     assert cluster.calls == []  # the cluster was never touched
+
+
+def test_a_candidate_awaiting_promotion_may_run_as_a_canary_only(models):
+    s3 = MemoryS3()
+    candidate(s3, RUN_B, models[2], decision=None)
+    target, _ = release.resolve_target(s3, RUN_B, awaiting=True)
+    assert target["approval"]["approver"] == "Owner" and target["approval"]["decision"] == "approve_registration"
+    with pytest.raises(release.ReleaseRefused, match="is awaiting_approval"):
+        release.resolve_target(s3, RUN_B)
+
+
+def test_refuses_a_model_registered_before_it_had_a_schema_and_a_smoke_sample(models):
+    s3 = MemoryS3()
+    candidate(s3, RUN_B, models[2], decision=None, generic=False)
+    cluster = FakeCluster({image("a"): {"kind": "good", "model_bytes": models[2], "git_commit": COMMIT}})
+    report = canary(s3, cluster, image("a"), run_id=RUN_B)
+    assert report["outcome"]["status"] == "refused" and "no input schema or smoke sample" in report["outcome"]["reason"]
+    assert cluster.calls == []
+    with pytest.raises(release.ReleaseRefused, match="registered before serving became generic"):
+        release.prepared(s3, RUN_B)
+
+
+def test_the_host_gets_the_verified_model_and_schema(world, models):
+    s3, _ = world
+    out = release.prepared(s3, RUN_A)
+    assert base64.b64decode(out["model_b64"]) == models[1]
+    schema_bytes = base64.b64decode(out["schema_b64"])
+    assert json.loads(schema_bytes) == schema_of()
+    assert hashlib.sha256(schema_bytes).hexdigest() == out["target"]["schema_sha256"]
+
+
+def test_a_tampered_smoke_sample_is_refused(world):
+    s3, cluster = world
+    stored = s3.versions[("models", f"candidates/{RUN_A}/smoke.json")][-1]
+    stored["Body"] = stored["Body"][:-1] + b" "
+    report = canary(s3, cluster, image("a"))
+    assert report["outcome"]["status"] == "failed" and "sha256" in report["outcome"]["reason"]
+    assert cluster.calls == []
 
 
 def test_refuses_a_model_file_that_does_not_match_the_registry(world):
@@ -161,11 +221,7 @@ def test_deploys_only_images_by_registry_digest(world):
 
 def test_an_invalid_decision_fails_the_release_and_removes_the_canary(world):
     s3, cluster = world
-    report = release.deploy(s3, cluster, deployment_id=DEPLOYMENT, run_id=None,
-                            image={"ref": image("a"), "git_commit": COMMIT, "fault": None},
-                            requested=REQUESTED | {"target": "production"},
-                            decide=lambda checks, evidence: {"decision": "ship it", "reason": "looks fine"},
-                            sleep=lambda _: None)
+    report = deploy(s3, cluster, image("a"), decision={"decision": "ship it", "reason": "looks fine"})
     assert report["outcome"]["status"] == "failed"
     assert cluster.calls[-1] == ("scale", release.CANARY, 0)
 
@@ -201,13 +257,19 @@ def test_decide_gets_the_release_evidence_but_never_the_approval(world):
     s3, cluster = world
     deploy(s3, cluster, image("a"))
     recorder = Recorder(cluster)
-    deploy(s3, cluster, image("c"), decide=recorder)
+    deploy(s3, cluster, image("d"), decide=recorder)
     evidence = recorder.calls[0]["evidence"]
     assert set(evidence) == {"deployment_id", "run_id", "model_sha256", "before", "replicas", "automatic_rollback"}
-    assert evidence["run_id"] == RUN_A and evidence["automatic_rollback"] is None
+    assert evidence["run_id"] == RUN_A and evidence["automatic_rollback"]["canary"] == "scaled to 0"
     assert evidence["before"]["stable"]["image"] == image("a")
-    assert evidence["replicas"] == {"stable": release.STABLE_REPLICAS, "canary": release.CANARY_REPLICAS}
     assert "Owner" not in json.dumps(evidence) and "checked" not in json.dumps(evidence)
+
+
+def test_decide_is_not_asked_about_a_canary_that_passed(world):
+    # A passing canary is the person's decision, never the rule's.
+    s3, cluster = world
+    recorder = Recorder(cluster)
+    assert canary(s3, cluster, image("a"), decide=recorder)["outcome"] is None and recorder.calls == []
 
 
 def test_the_checks_are_a_floor_for_any_decide(world):
@@ -220,15 +282,89 @@ def test_the_checks_are_a_floor_for_any_decide(world):
     assert report["after"]["canary"]["replicas"] == 0 and report["after"]["stable"]["image"] == image("a")
 
 
-def test_rollback_may_be_chosen_for_a_canary_that_passed_every_check(world):
+def test_the_checks_are_a_floor_for_the_persons_decision_too(world):
+    s3, cluster = world
+    report = canary(s3, cluster, image("a"))
+    report["checks"][1]["passed"] = False                # however a failed check got into an open report
+    finished = conclude(s3, cluster, report)
+    assert finished["outcome"]["status"] == "failed" and "promote after a failed check" in finished["outcome"]["reason"]
+    assert ("apply", release.STABLE, 3, image("a")) not in cluster.calls
+
+
+def test_the_person_may_refuse_a_canary_that_passed_every_check(world):
     s3, cluster = world
     deploy(s3, cluster, image("a"))
-    cautious = Recorder(cluster, {"decision": "rollback", "reason": "not convinced", "decided_by": "test"})
-    report = deploy(s3, cluster, image("c"), decide=cautious)
-    assert cautious.calls[0]["evidence"]["automatic_rollback"] is None  # asked while the canary served
+    refused = {"decision": "reject", "approver": "Owner", "reason": "not convinced", "at": "2026-11-08T12:00:00Z"}
+    report = canary(s3, cluster, image("c"))
+    report = conclude(s3, cluster, report, REFUSE, refused)
     assert report["outcome"] == {"status": "rolled_back", "reason": "not convinced"}
+    assert report["target"]["approval"] == refused and report["decision"]["decided_by"] == "person:Owner"
     assert all(c["passed"] for c in report["checks"]) and any(c["check"] == "stable_smoke" for c in report["checks"])
     assert report["after"]["stable"]["image"] == image("a") and report["after"]["canary"]["replicas"] == 0
+
+
+def test_conclude_records_the_persons_approval(world):
+    s3, cluster = world
+    report = canary(s3, cluster, image("a"))
+    assert report["target"]["approval"]["decision"] == "approve"   # recorded earlier in this fixture
+    assert conclude(s3, cluster, report)["target"]["approval"] == APPROVAL
+
+
+def test_conclude_leaves_the_open_report_as_it_was(world):
+    # The open report sits in the checkpoint: a conclude that crashes must be able to run again.
+    s3, cluster = world
+    report = canary(s3, cluster, image("a"))
+    before = copy.deepcopy(report)
+    conclude(s3, cluster, report)
+    assert report == before
+
+
+# --- what the smoke and traffic checks compare ---------------------------------------------------
+
+@pytest.mark.parametrize("got, want, difference", [
+    ({"class": "yes", "probabilities": {"no": 0.25, "yes": 0.75}}, {"class": "yes", "probabilities": {"no": 0.25, "yes": 0.75}}, 0.0),
+    ({"class": "yes", "probabilities": {"no": 0.2, "yes": 0.8}}, {"class": "yes", "probabilities": {"no": 0.25, "yes": 0.75}}, 0.05),
+    ({"class": "no", "probabilities": {"no": 0.25, "yes": 0.75}}, {"class": "yes", "probabilities": {"no": 0.25, "yes": 0.75}}, None),
+    ({"class": "yes", "probabilities": {"yes": 1.0}}, {"class": "yes", "probabilities": {"no": 0.0, "yes": 1.0}}, None),
+    ({"value": 110.0}, {"value": 100.0}, 0.1),
+    ({"value": 0.5}, {"value": 0.0}, 0.5),
+    ({"class": "yes"}, {"value": 1.0}, None),
+    ("text", {"value": 1.0}, None),
+])
+def test_how_far_an_answer_is_from_the_recorded_output(got, want, difference):
+    answer = release._difference(got, want)
+    assert answer == pytest.approx(difference) if difference is not None else answer is None
+
+
+def test_output_diff_needs_one_answer_per_record():
+    want = [{"value": 1.0}, {"value": 2.0}]
+    assert release._output_diff([{"value": 1.0}], want) is None and release._output_diff("x", want) is None
+    assert release._output_diff([{"value": 1.0}, {"value": 2.0}], want) == 0.0
+
+
+def test_a_canary_beside_a_stable_of_another_dataset(world, models):
+    # The Service holds one model: the stable pods refuse the canary's records (422), which is
+    # expected here and is counted apart; a canary of the same fields gets no such allowance.
+    s3, cluster = world
+    other = schema_of() | {"features": ["a", "b"], "numeric": ["a", "b"], "categorical": [], "nullable": [],
+                           "categories": {}}
+    candidate(s3, RUN_B, models[2], schema=other)
+    cluster.images[image("b")] = {"kind": "good", "model_bytes": models[2], "git_commit": COMMIT, "schema": other}
+    cluster.apply(release.deployment_manifest(track="stable", replicas=3, image=image("b"), target={
+        "run_id": RUN_B, "model": {"sha256": release._metadata(s3, RUN_B)["model"]["sha256"]}, "schema_sha256": "0" * 64},
+        deployment_id=DEPLOYMENT, git_commit=COMMIT))
+    report = canary(s3, cluster, image("a"))
+    traffic = next(c for c in report["checks"] if c["check"] == "traffic")
+    assert report["outcome"] is None and traffic["passed"], traffic
+    assert traffic["details"]["refused_by_stable_other_schema"] == 18 and traffic["details"]["served"]["canary"] == 6
+
+
+def test_a_422_from_a_stable_of_the_same_fields_fails_the_traffic_check(world):
+    s3, cluster = world
+    smoke = smoke_of(cluster.images[image("a")]["model_bytes"])
+    deploy(s3, cluster, image("a"))
+    broken = copy.deepcopy(smoke) | {"records": [{"wrong": 1.0}] * 6}
+    assert release.check_traffic(cluster, broken)["passed"] is False
 
 
 AGENTIC_RUN = "agentic-20261030T120000Z-abc123"
@@ -238,8 +374,8 @@ def test_a_run_of_either_pipeline_is_released_by_the_fixed_rule(world, models):
     # Phase 6 Block 1 (owner's decision): the release agent is gone; one rule for every run.
     s3, cluster = world
     candidate(s3, AGENTIC_RUN, models[1])
-    report = deploy(s3, cluster, image("a"), run_id=AGENTIC_RUN)
-    assert report["outcome"]["status"] == "promoted", report["outcome"]
+    report = deploy(s3, cluster, image("e"), run_id=AGENTIC_RUN)
+    assert report["outcome"]["status"] == "rolled_back", report["outcome"]
     assert report["pipeline"] == "agentic" and report["decision"]["decided_by"] == "fixed_rules"
 
 
@@ -285,6 +421,32 @@ def test_manual_rollback_refuses_without_an_earlier_revision(world):
     assert report["outcome"]["status"] == "refused" and "no revision before" in report["outcome"]["reason"]
 
 
+def test_manual_rollback_may_return_to_a_test_model(models):
+    # A test model never gets an approval (it stays awaiting_approval), yet it may have served.
+    s3 = MemoryS3()
+    candidate(s3, RUN_A, models[1], decision=None, is_test=True)
+    candidate(s3, RUN_B, models[2], decision=None, is_test=True)
+    cluster = FakeCluster({image("a"): {"kind": "good", "model_bytes": models[1], "git_commit": COMMIT},
+                           image("b"): {"kind": "good", "model_bytes": models[2], "git_commit": COMMIT}})
+    deploy(s3, cluster, image("a"), run_id=RUN_A)
+    deploy(s3, cluster, image("b"), run_id=RUN_B)
+    report = rollback(s3, cluster)
+    assert report["outcome"]["status"] == "rolled_back", report["outcome"]
+    assert report["after"]["stable"]["image"] == image("a")
+
+
+def test_manual_rollback_refuses_an_unapproved_model_that_is_not_a_test(models):
+    s3 = MemoryS3()
+    candidate(s3, RUN_A, models[1])
+    candidate(s3, RUN_B, models[2], decision=None)
+    cluster = FakeCluster({image("a"): {"kind": "good", "model_bytes": models[1], "git_commit": COMMIT},
+                           image("b"): {"kind": "good", "model_bytes": models[2], "git_commit": COMMIT}})
+    deploy(s3, cluster, image("b"), run_id=RUN_B)
+    deploy(s3, cluster, image("a"), run_id=RUN_A)
+    report = rollback(s3, cluster)
+    assert report["outcome"]["status"] == "refused" and "is awaiting_approval" in report["outcome"]["reason"]
+
+
 def test_manual_rollback_needs_a_reason(world):
     s3, cluster = world
     with pytest.raises(ValueError, match="needs a reason"):
@@ -302,6 +464,7 @@ def test_deployment_manifest_runs_only_the_registry_model_locked_down(world):
     container = pod["containers"][0]
     env = {e["name"]: e.get("value") for e in container["env"]}
     assert env["MODEL_SHA256"] == target["model"]["sha256"] and env["MODEL_RUN_ID"] == RUN_A
+    assert env["MODEL_SCHEMA_SHA256"] == target["schema_sha256"] and len(target["schema_sha256"]) == 64
     assert container["image"] == image("a") and m["metadata"]["namespace"] == release.NAMESPACE
     assert pod["automountServiceAccountToken"] is False and pod["securityContext"]["runAsNonRoot"] is True
     assert container["securityContext"] == {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
@@ -370,10 +533,18 @@ def test_a_failed_image_build_keeps_the_request_as_asked(monkeypatch):
     assert out["report"]["outcome"] == {"status": "failed", "reason": "image build or push failed: no space left"}
 
 
-def test_smoke_scores_are_the_registry_model_scores(models):
-    expected = release.expected_scores(models[1])
-    assert expected == [float(s) for s in predict_scores(load_model(models[1]), release.smoke_frame())]
-    assert all(0 < s < 1 for s in expected) and len(set(expected)) == len(expected)
+def test_write_report_may_repeat_when_the_step_runs_twice(world):
+    s3, cluster = world
+    report = deploy(s3, cluster, image("a"))
+    release.write_report(s3, report)
+    assert release.write_report(s3, report, repeat_ok=True)["key"] == f"deployments/{DEPLOYMENT}/report.json"
+
+
+def test_the_smoke_sample_is_read_back_and_older_models_have_none(world, models):
+    s3, _ = world
+    assert release.load_smoke(s3, RUN_A) == smoke_of(models[1])
+    candidate(s3, RUN_B, models[2], generic=False)
+    assert release.load_smoke(s3, RUN_B) is None
 
 
 def test_canary_rule_promotes_only_when_every_check_passed():
@@ -393,72 +564,100 @@ def test_host_side_mirrors_the_release_constants():
     assert set(host_release.FAULTS) == release.FAULTS
 
 
-def test_host_deploy_stops_at_a_refusal_without_building(monkeypatch, tmp_path):
-    # Found live: the host looked for a key release_prepare never returns, and crashed
-    # after the refusal had been stored.
-    monkeypatch.setattr(tasks, "s3_client", MemoryS3)  # empty registry: nothing approved
-    called = []
-
-    def release_task(task, inputs, timeout=900):
-        called.append(task)
-        return tasks.TASKS[task](inputs)["outputs"]
-
-    def must_not_build(*args, **kwargs):
-        raise AssertionError("a refused release must not build an image")
-
-    monkeypatch.setattr(host_release, "git_state", lambda: (COMMIT, False))
-    monkeypatch.setattr(host_release, "build_step_images", lambda commit: None)
-    monkeypatch.setattr(host_release, "check_services", lambda: None)
-    monkeypatch.setattr(host_release, "release_task", release_task)
-    monkeypatch.setattr(host_release, "build_serving_image", must_not_build)
-    args = argparse.Namespace(run=RUN_A, fault=None, allow_dirty=False, out=tmp_path, no_notify=True)
-    assert host_release.deploy(args, {"by": "tester", "via": "manual"}) == 3
-    assert called == ["release_prepare"]
-    [saved] = tmp_path.glob("deploy-*.json")
-    report = json.loads(saved.read_text())
-    assert report["outcome"]["status"] == "refused" and RUN_A in report["outcome"]["reason"]
-    assert report["requested"] == {"by": "tester", "via": "manual", "target": RUN_A}
-
-
-def test_host_releases_a_run_of_either_pipeline_through_the_same_release_step(monkeypatch, tmp_path, models):
-    s3 = MemoryS3()
-    candidate(s3, AGENTIC_RUN, models[1])
+def host_with(monkeypatch, s3):
     monkeypatch.setattr(tasks, "s3_client", lambda: s3)
     calls = []
 
     def release_task(task, inputs, timeout=900):
-        calls.append((task, inputs))
-        if task == "release_prepare":
-            return tasks.TASKS[task](inputs)["outputs"]
-        report = release.closed_report(deployment_id=inputs["deployment_id"], kind="deploy",
-                                       requested=inputs["requested"], status="failed", reason="stopped by the test")
-        return {"report": report, "report_ref": {}}
+        calls.append(task)
+        return tasks.TASKS[task](inputs)["outputs"]
 
     monkeypatch.setattr(host_release, "git_state", lambda: (COMMIT, False))
-    monkeypatch.setattr(host_release, "build_step_images", lambda commit: None)
     monkeypatch.setattr(host_release, "check_services", lambda: None)
     monkeypatch.setattr(host_release, "release_task", release_task)
-    monkeypatch.setattr(host_release, "build_serving_image", lambda *args: image("a"))
-    args = argparse.Namespace(run=AGENTIC_RUN, fault=None, allow_dirty=False, out=tmp_path, no_notify=True)
-    host_release.deploy(args, {"by": "tester", "via": "manual"})
-    (prepare, _), (deploy_, inputs) = calls
-    assert (prepare, deploy_) == ("release_prepare", "release_deploy")
-    assert inputs["target_run_id"] == AGENTIC_RUN and "decision_layer" not in inputs
+    return calls
+
+
+def test_host_stops_at_a_refusal_without_building(monkeypatch):
+    # Found live: the host looked for a key release_prepare never returns, and crashed
+    # after the refusal had been stored.
+    s3 = MemoryS3()
+    calls = host_with(monkeypatch, s3)
+
+    def must_not_build(*args, **kwargs):
+        raise AssertionError("a refused release must not build an image")
+
+    monkeypatch.setattr(host_release, "build_serving_image", must_not_build)
+    with pytest.raises(PipelineError, match=f"release refused: run {RUN_A} is unknown"):
+        host_release.prepare_image(RUN_A, "tester")
+    assert calls == ["release_prepare"]
+    [key] = s3.keys("reports")
+    report = get_json(s3, "reports", key)[0]
+    assert report["outcome"]["status"] == "refused" and report["requested"] == {"by": "tester", "via": "manual", "target": RUN_A}
+
+
+def test_host_builds_the_image_a_run_needs(monkeypatch, models):
+    s3 = MemoryS3()
+    candidate(s3, AGENTIC_RUN, models[1], decision=None)
+    host_with(monkeypatch, s3)
+    built = []
+
+    def build(target, model, schema, commit, fault, phases):
+        built.append((target["run_id"], model, json.loads(schema), commit, fault))
+        return image("a")
+
+    monkeypatch.setattr(host_release, "build_serving_image", build)
+    out = host_release.prepare_image(AGENTIC_RUN, "tester", "crash")
+    assert built == [(AGENTIC_RUN, models[1], schema_of(), COMMIT, "crash")]
+    assert out["image"] == {"ref": image("a"), "git_commit": COMMIT, "fault": "crash"} and out["phases"] == []
+    assert out["deployment_id"].startswith("deploy-")
+
+
+def test_host_refuses_a_dirty_tree_before_building(monkeypatch):
+    calls = host_with(monkeypatch, MemoryS3())
+    monkeypatch.setattr(host_release, "git_state", lambda: (COMMIT, True))
+    with pytest.raises(PipelineError, match="uncommitted changes"):
+        host_release.prepare_image(RUN_A, "tester")
+    assert calls == []
+
+
+def test_a_failed_build_is_reported_and_stops_the_run(monkeypatch, models):
+    s3 = MemoryS3()
+    candidate(s3, AGENTIC_RUN, models[1], decision=None)
+    calls = host_with(monkeypatch, s3)
+
+    def build(*args):
+        raise PipelineError("no space left")
+
+    monkeypatch.setattr(host_release, "build_serving_image", build)
+    with pytest.raises(PipelineError, match="no space left"):
+        host_release.prepare_image(AGENTIC_RUN, "tester")
+    assert calls == ["release_prepare", "release_failed"]
+    [key] = s3.keys("reports")
+    assert get_json(s3, "reports", key)[0]["outcome"]["status"] == "failed"
 
 
 @pytest.mark.parametrize("fault", [None, "crash"])
 def test_serving_builds_are_repeatable(monkeypatch, fault):
     # Found in CI: the default provenance attestation carries build timestamps, so two builds
     # of the same model and commit got different digests and never compared "unchanged".
-    model = b"model bytes"
-    target = {"run_id": RUN_A, "model": {"sha256": hashlib.sha256(model).hexdigest()}}
+    model, schema = b"model bytes", b"{}"
+    target = {"run_id": RUN_A, "model": {"sha256": hashlib.sha256(model).hexdigest()},
+              "schema_sha256": hashlib.sha256(schema).hexdigest()}
     commands = []
     monkeypatch.setattr(host_release.subprocess, "run", lambda cmd, **kwargs: commands.append(cmd))
     monkeypatch.setattr(host_release, "pushed_digest", lambda tag: f"{release.REPOSITORY}@sha256:{'0' * 64}")
-    host_release.build_serving_image(target, model, COMMIT, fault, [])
+    host_release.build_serving_image(target, model, schema, COMMIT, fault, [])
     builds = [cmd for cmd in commands if cmd[:2] == ["docker", "build"]]
     assert len(builds) == (2 if fault else 1)
     assert all("--provenance=false" in cmd for cmd in builds)
+
+
+def test_a_schema_that_is_not_the_recorded_one_is_never_built(monkeypatch):
+    model = b"model bytes"
+    target = {"run_id": RUN_A, "model": {"sha256": hashlib.sha256(model).hexdigest()}, "schema_sha256": "0" * 64}
+    with pytest.raises(PipelineError, match="schema received"):
+        host_release.build_serving_image(target, model, b"{}", COMMIT, None, [])
 
 
 @pytest.fixture
@@ -472,7 +671,7 @@ def http_cluster(monkeypatch):
         sent.append(request)
         if request.full_url.endswith("/forbidden"):
             raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(b'{"reason":"Forbidden"}'))
-        return io.BytesIO(b'{"scores": [0.25]}')
+        return io.BytesIO(b'{"predictions": [0.25]}')
 
     monkeypatch.setattr(release.urllib.request, "urlopen", urlopen)
     return cluster, sent
@@ -481,11 +680,11 @@ def http_cluster(monkeypatch):
 def test_cluster_posts_json_through_the_api_server_proxy(http_cluster):
     # Found live: kubectl create --raw posts without a Content-Type, and the API refuses it.
     cluster, sent = http_cluster
-    assert cluster.service_post("/predict", {"rows": []}) == {"scores": [0.25]}
+    assert cluster.service_post("/predict", {"records": []}) == {"predictions": [0.25]}
     cluster.pod_get("credit-api-canary-abc", "/ready")
     post, get = sent
     assert post.get_method() == "POST" and post.get_header("Content-type") == "application/json"
-    assert json.loads(post.data) == {"rows": []}
+    assert json.loads(post.data) == {"records": []}
     assert post.full_url == ("http://127.0.0.1:1/api/v1/namespaces/credit-serving/services/credit-api:http"
                              "/proxy/predict")
     assert get.get_method() == "GET" and get.data is None

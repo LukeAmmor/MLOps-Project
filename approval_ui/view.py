@@ -6,7 +6,7 @@ import json
 from tools.mailbox import STEPS
 
 TITLES = {"ingest": "Ingest", "cleaning": "Cleaning plan", "split": "Split", "model": "Model choice",
-          "train": "Train and evaluate", "gate": "Quality gate", "registry": "Registry", "release": "Release"}
+          "train": "Train and evaluate", "gate": "Quality gate", "registry": "Registry", "release": "Release (canary)", "promote": "Promotion"}
 QUESTIONS = {
     "ingest": "Which column is the target, which task is it, and which columns should be retyped or left out?",
     "cleaning": "Which rows to remove before the split, and which transforms the model learns from the training rows?",
@@ -15,7 +15,8 @@ QUESTIONS = {
     "train": "Train the chosen model and its baseline, and evaluate both on the test rows?",
     "gate": "The quality gate's verdict: approve registering this model?",
     "registry": "Store the model in the registry as a candidate?",
-    "release": "Finish the run (release comes back in Block N)?",
+    "release": "Deploy this model as a canary and check it?",
+    "promote": "The canary passed every check: promote it to all traffic?",
 }
 WORKING = {
     "ingest": "Reading the file and profiling its columns; the agent then reads the profile.",
@@ -47,7 +48,7 @@ def step_number(step: str | None) -> int | None:
 
 
 def progress(status: dict) -> list[tuple[str, str]]:
-    """[(state, step title)] for the eight steps, state one of done, current, todo, failed."""
+    """[(state, step title)] for the steps, state one of done, current, todo, failed."""
     done, step, code = status.get("done", 0), status.get("step"), status.get("code")
     out = []
     for i, name in enumerate(STEPS):

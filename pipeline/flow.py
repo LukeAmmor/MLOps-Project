@@ -1,17 +1,21 @@
 """The pipeline as a LangGraph graph, saved after every node (a checkpoint) in a SQLite file,
 so a run can wait for a person for hours without any process running.
 
-Each of the eight steps (pipeline/steps.py) is five nodes, always in this order:
+Each of the nine steps (pipeline/steps.py) is five nodes, always in this order:
 
     <step>_profile    PROFILE    deterministic facts (pandas); stored where the step may write
     <step>_recommend  RECOMMEND  the agent (agents/recommend.py): 2 to 3 ranked catalog options with
                                  reasons (ingest, cleaning, split, model), or an explanation (train,
-                                 gate, registry, release); every option validated against the catalog
+                                 gate, registry, release, promote); every option validated against the catalog
                                  and the data. If the agent fails: the fail-safe path, the step's full
                                  catalog unranked. The full catalog is always offered.
     <step>_decide     DECIDE     interrupt(): the run stops here and waits for a person's decision
     <step>_execute    EXECUTE    the chosen tool, with validated parameters
     <step>_record     RECORD     the audit record of this decision (tools/audit.py)
+
+After the promote step one more node, promote_production, writes the person's decision into the
+registry (approval.json, and production.json for a promotion): the registry identity's own
+tool, so the release container hands over to it like between two steps.
 
 How a paused run is saved and resumed (checkpoint-and-exit):
   - A container runs only the nodes of its own identity's steps (steps.py: ingest, cleaning
@@ -49,8 +53,10 @@ from tools import audit
 from tools.run_record import utc_now
 
 STAGES = ("profile", "recommend", "decide", "execute", "record")
-ORDER = list(STEPS)                          # ingest, cleaning, split, model, train, gate, registry, release
+ORDER = list(STEPS)                          # ingest, cleaning, split, model, train, gate, registry, release, promote
 IDENTITY = {name: step.identity for name, step in STEPS.items()}
+PRODUCTION_NODE = "promote_production"       # after the promote step, with the registry identity
+NODE_IDENTITY = {PRODUCTION_NODE: "registry"}
 DB_PATH = Path(os.environ.get("GRAPH_DB", "/state/graph.sqlite"))
 LOCK_WAIT_S = 1800  # the host's container time limit (host/containers.py TASK_TIMEOUT_S)
 
@@ -87,6 +93,8 @@ class State(TypedDict, total=False):
     training: dict         # metrics, baseline, groups, model sha256, MLflow run, input schema
     gate: dict
     candidate: dict
+    release: dict          # the canary's open deployment report, while the person decides
+    promotion: dict        # the person's promotion decision, for the registry
     current: Any           # the step in progress: facts, options, decision, result
     audit: list            # one audit record per decision
     outcome: Any           # {"status": "finished" | "stopped", "step", "reason"} at the end
@@ -101,6 +109,9 @@ class Ctx:
     db_path: Path = DB_PATH
     now: Callable[[], str] = utc_now
     llm: Callable[..., Any] | None = None  # the agents' LLM client factory, or None (fail-safe path)
+    cluster: Callable[[], Any] | None = None   # the release identity's cluster client
+    sleep: Callable[[float], None] = time.sleep   # between cluster checks (tests pass a no-op)
+    host: dict | None = None                   # what the host did for this call (the serving image, for release)
     _cache: dict = field(default_factory=dict)
 
     def require(self, step: str) -> None:
@@ -122,7 +133,11 @@ def default_ctx(identity: str) -> Ctx:
         from agents.recommend import NUM_CTX
         return OllamaChat.from_env(num_ctx=NUM_CTX, **overrides)
 
-    return Ctx(identity=identity, s3=s3, mlflow=mlflow, llm=llm)
+    def cluster():
+        from tools.release import KubectlCluster
+        return KubectlCluster()
+
+    return Ctx(identity=identity, s3=s3, mlflow=mlflow, llm=llm, cluster=cluster)
 
 
 # --- nodes -------------------------------------------------------------------------------------
@@ -137,7 +152,7 @@ def _shown(name: str, params=None) -> dict:
 
 
 def options_for(step: str, state: dict) -> list[str]:
-    return STEPS[step].options(state) + ["stop_run"]
+    return STEPS[step].options(state) + (["stop_run"] if STEPS[step].can_stop else [])
 
 
 def _profile(step, ctx):
@@ -221,7 +236,9 @@ def _execute(step, ctx):
             updates = {"outcome": {"status": "stopped", "step": step, "reason": params.reason, "by": decision["by"]}}
         else:
             summary, artifacts, updates = STEPS[step].execute(state, decision["option"], params, ctx)
-            result = {"status": "completed", "summary": summary, "artifacts": artifacts}
+            # a run that ends before the last step (a canary rolled back) is "stopped" for the audit log
+            ended_early = bool(updates.get("outcome")) and step != ORDER[-1]
+            result = {"status": "stopped" if ended_early else "completed", "summary": summary, "artifacts": artifacts}
         return {**updates, "current": current | {"result": result, "executed_at": ctx.now()}}
     return node
 
@@ -282,8 +299,30 @@ def followed_agent(recommendation: dict, chat: list[dict], decision: dict) -> tu
     return "no", rank, source
 
 
+def _production(ctx):
+    def node(state):
+        """The person's decision on the promotion, into the registry: the same function as
+        host.approve. Safe to repeat: an earlier attempt's record is recognised, not rewritten."""
+        from tools.registry import RegistryError, read_approval, record_approval
+
+        if ctx.identity != NODE_IDENTITY[PRODUCTION_NODE]:
+            raise FlowError(f"{PRODUCTION_NODE} runs with the registry identity, not {ctx.identity}")
+        s3, promotion = ctx.s3(), state["promotion"]
+        try:
+            record_approval(s3, state["run_id"], decision=promotion["decision"], approver=promotion["by"],
+                            reason=promotion["reason"])
+        except RegistryError:
+            done = read_approval(s3, state["run_id"])
+            if not done or (done["decision"], done["approver"]) != (promotion["decision"], promotion["by"]):
+                raise
+        return {"promotion": promotion | {"written_at": ctx.now()}}
+    return node
+
+
 def _after_record(step):
     def route(state):
+        if step == ORDER[-1] and (state.get("promotion") or {}).get("write_registry"):
+            return "production"
         if state.get("outcome"):
             return "end"
         return "next"
@@ -302,11 +341,15 @@ def build(ctx: Ctx, checkpointer):
         for a, b in zip(STAGES, STAGES[1:]):
             graph.add_edge(f"{step}_{a}", f"{step}_{b}")
     graph.add_edge(START, f"{ORDER[0]}_profile")
+    graph.add_node(PRODUCTION_NODE, _production(ctx))
+    graph.add_edge(PRODUCTION_NODE, END)
     for step, following in zip(ORDER, ORDER[1:] + [None]):
         graph.add_conditional_edges(f"{step}_record", _after_record(step),
-                                    {"end": END, "next": f"{following}_profile" if following else END})
+                                    {"end": END, "next": f"{following}_profile" if following else END,
+                                     **({"production": PRODUCTION_NODE} if following is None else {})})
     # A breakpoint before every step but the first: the host decides which container goes on.
-    return graph.compile(checkpointer=checkpointer, interrupt_before=[f"{s}_profile" for s in ORDER[1:]])
+    return graph.compile(checkpointer=checkpointer,
+                         interrupt_before=[f"{s}_profile" for s in ORDER[1:]] + [PRODUCTION_NODE])
 
 
 # --- the SQLite file ---------------------------------------------------------------------------
@@ -356,7 +399,8 @@ def describe(snapshot, run_id: str) -> dict:
     pending = pending_of(snapshot)
     if pending:
         return out | {"status": "waiting_decision", "step": step, "identity": IDENTITY[step], "pending": pending}
-    return out | {"status": "ready", "step": step, "identity": IDENTITY[step], "node": snapshot.next[0]}
+    identity = NODE_IDENTITY.get(snapshot.next[0], IDENTITY[step])
+    return out | {"status": "ready", "step": step, "identity": identity, "node": snapshot.next[0]}
 
 
 # --- decisions ---------------------------------------------------------------------------------
@@ -407,7 +451,8 @@ def advance(ctx: Ctx, inputs: dict) -> dict:
     every node of this identity until the run needs a decision, another identity, or ends.
 
     inputs: {"run_id", "start": {"dataset", "trigger"}} for a new run (data identity);
-            {"run_id", "decision": {...}} at a DECIDE stage; {"run_id"} otherwise.
+            {"run_id", "decision": {...}} at a DECIDE stage; {"run_id"} otherwise. "host": what
+            only the host can do, handed in (the serving image, before the release step).
 
     Safe to repeat: the host may resend what a container that outlived a stopped watcher
     already did. A decision for a pause the run is no longer at is refused without running
@@ -417,6 +462,7 @@ def advance(ctx: Ctx, inputs: dict) -> dict:
 
     run_id = inputs["run_id"]
     config = _config(run_id)
+    ctx.host = inputs.get("host")
     with opened(ctx) as (graph, _):
         view = describe(graph.get_state(config), run_id)
         if "start" in inputs:

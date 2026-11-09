@@ -1,15 +1,12 @@
-"""Release tools: deploy an approved model to Kubernetes as a canary, check it, promote it
-or roll it back, and write a deployment report.
+"""Release tools: deploy a model to Kubernetes as a canary, check it, then promote it or roll
+it back, and write a deployment report.
 
 Only the release step runs this, in its own image (infra/pipeline/Dockerfile, target
 release: the pipeline image plus a pinned kubectl) and with the only cluster credential,
 a ServiceAccount token whose Role is limited to one namespace (infra/k8s/release-rbac.yaml).
-Every cluster call goes through kubectl (KubectlCluster). Whether a checked canary is
-promoted or rolled back is decided by `decide`, the fixed canary rule (canary_rule) for
-every run, whatever pipeline produced it (Phase 6 Block 1, owner's decision; until then
-the release agent decided agentic runs).
+Every cluster call goes through kubectl (KubectlCluster).
 
-Cluster layout (namespace credit-serving):
+Cluster layout (namespace credit-serving, a name kept from the first dataset):
     Service    credit-api         every ready pod labelled app=credit-api, localhost:8080
     Deployment credit-api         track=stable, STABLE_REPLICAS pods: production
     Deployment credit-api-canary  track=canary, 1 pod during a release, 0 otherwise
@@ -18,40 +15,42 @@ The namespace, the Service and the release identity belong to the operator setup
 and ReplicaSets. It never deletes: a failed canary is scaled to 0, and a bad stable
 version is rolled back to an earlier revision, which Kubernetes keeps.
 
-Deploy (deploy):
-  1. refuse unless the run has a recorded human approval (decision approve) and its
-     model file matches the registry's SHA-256 (resolve_target);
+A run's release has two parts, each after a person's decision (pipeline/steps.py):
+canary (the release step):
+  1. refuse unless the run's candidate is registered and approved at the gate, its model file
+     matches the registry's SHA-256, and it has its input schema and smoke sample (resolve_target);
   2. canary: one pod of the new image beside the stable pods; once ready, the Service
      sends it about 1 / (STABLE_REPLICAS + 1) of the traffic. With no stable version
      yet (first deployment), the canary alone gets the traffic;
   3. checks, stopping at the first failure: canary ready; on every canary pod, health
-     (it serves the expected model and image) and smoke predictions (its scores on
-     SMOKE_ROWS equal the registry model's); then traffic through the Service;
+     (it serves the expected model and image) and smoke predictions (its answers on the
+     smoke sample equal the outputs recorded with the candidate); then traffic through the Service;
   4. a failed check rolls back at once (automatic rollback: the canary is scaled to 0,
-     stable untouched and checked again), before anything is decided;
-  5. decide(checks, evidence) -> promote or rollback. After a failed check it can only
-     record why: a promote is refused here, whatever decides. `evidence` is what the
-     release knows besides the checks (deployment id, model, what served before, the
-     canary's size, the automatic rollback if any); the fixed rule ignores it;
-  6. promote: the stable Deployment rolls to the new version (one pod at a time, none
+     stable untouched and checked again), recorded, no person needed. If every check passed,
+     the report stays open (no outcome) and the person decides;
+conclude (the promote step, with the person's decision):
+  5. promote: the stable Deployment rolls to the new version (one pod at a time, none
      down), every stable pod is checked again, the canary is scaled to 0. If the
      promoted version fails its checks, the stable Deployment is rolled back to its
-     previous revision. Rollback chosen on passing checks: as in 4;
-  7. deployment report, written once to reports/deployments/<deployment_id>/report.json.
+     previous revision. Rollback chosen by the person: as in 4;
+  6. deployment report, written once to reports/deployments/<deployment_id>/report.json.
      `requested`: who asked ("by"), how ("via": manual | ci, with "ci_run", the link to
-     the CI run), for a deploy which model ("target": a run id or "production"), for a
-     manual rollback why ("reason"). "pipeline": the pipeline that produced the model
-     released (or, for a manual rollback, returned to); None when the release ended
-     before a model was resolved. "decision": the decision and who made it (reports
-     written by the release agent also hold its concerns, LLM usage, review and release
-     summary). Schema 2;
-     the Block F reports are schema 1, which had no "target" and no "ci_run".
+     the CI run), for a deploy which model ("target": a run id), for a manual rollback why
+     ("reason"). "pipeline": the pipeline that produced the model released (or, for a manual
+     rollback, returned to); None when the release ended before a model was resolved.
+     "decision": the decision and who made it. Schema 2; the Block F reports are schema 1,
+     which had no "target" and no "ci_run".
 Manual rollback (rollback): the stable Deployment goes back to its previous revision
 (kubectl rollout undo), after re-checking that revision's model approval and file,
 then every stable pod is checked.
+
+A model registered before serving became generic has no smoke sample: its pods are checked for
+health only when they serve again after a rollback (its image still has the old API).
 """
 import atexit
 import base64
+import copy
+import hashlib
 import json
 import os
 import re
@@ -64,10 +63,8 @@ import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-import pandas as pd
-
 from tools import registry
-from tools.model_file import FEATURES, UntrustedModelError, load_model, predict_scores
+from tools.model_file import UntrustedModelError, load_model
 from tools.run_record import RunRecordError, check_run_id, seconds_between, utc_now
 from tools.storage import AlreadyExistsError, IntegrityError, get_json, get_verified, put_json
 
@@ -95,7 +92,7 @@ OUTCOMES = {
     "promoted",      # the new version passed every check and serves all traffic
     "rolled_back",   # a check failed (or an operator asked): back to the previous version
     "unchanged",     # the requested version already serves as stable: nothing to do
-    "refused",       # no recorded human approval, or a model file that does not match
+    "refused",       # not approved, or a model file that does not match, or no schema or smoke sample
     "failed",        # an error stopped the release; the report says what the cluster runs
 }
 RELEASE_DECISIONS = {"promote", "rollback"}
@@ -116,33 +113,9 @@ ANNOTATION_COMMIT = "mlops/git-commit"
 REVISION_ANNOTATION = "deployment.kubernetes.io/revision"
 
 
-def _row(limit_bal, education, marriage, age, pays, bills, paid) -> dict:
-    row = {"limit_bal": limit_bal, "education": education, "marriage": marriage, "age": age}
-    row |= {f"pay_{i}": v for i, v in enumerate(pays, 1)}
-    row |= {f"bill_amt{i}": v for i, v in enumerate(bills, 1)}
-    row |= {f"pay_amt{i}": v for i, v in enumerate(paid, 1)}
-    return row
-
-
-# Smoke-test inputs: synthetic clients written for this check (no row of the dataset),
-# spanning the codes the model must handle, including the undocumented ones. A pod
-# passes only if its scores equal the registry model's scores on these rows.
-SMOKE_ROWS = [
-    _row(500_000, 1, 1, 45, [-1] * 6, [12_000] * 6, [12_000] * 6),                     # pays in full
-    _row(50_000, 2, 2, 27, [2, 2, 2, 0, 0, 0], [48_000, 47_000, 45_000, 30_000, 29_000, 28_000],
-         [0, 0, 1_500, 1_200, 1_000, 1_000]),                                             # 2 months late
-    _row(120_000, 3, 1, 52, [0] * 6, [80_000, 78_000, 75_000, 70_000, 66_000, 60_000],
-         [3_000, 3_000, 2_800, 2_500, 2_500, 2_400]),                                     # revolving
-    _row(20_000, 5, 0, 23, [-2] * 6, [0] * 6, [0] * 6),                                   # undocumented codes
-    _row(230_000, 6, 3, 61, [1, -1, -1, -1, -1, -1], [-300, 2_000, 0, 0, 1_000, 500],
-         [2_300, 0, 0, 1_000, 500, 0]),                                                   # overpaid bill
-    _row(10_000, 4, 2, 35, [8, 7, 6, 5, 4, 3], [9_800, 9_700, 9_600, 9_500, 9_400, 9_300], [0] * 6),
-]
-
-
 class ReleaseRefused(Exception):
-    """The release step refuses to deploy: no recorded human approval, unknown run,
-    model file that does not match the registry, nothing to roll back to."""
+    """The release step refuses to deploy: not approved, unknown run, model file that does
+    not match the registry, no schema or smoke sample, nothing to roll back to."""
 
 
 class KubeError(RuntimeError):
@@ -175,12 +148,34 @@ def report_key(deployment_id: str) -> str:
     return f"{REPORTS_PREFIX}{check_deployment_id(deployment_id)}/report.json"
 
 
-# --- the approved model ---------------------------------------------------------------------
+# --- the model to release ------------------------------------------------------------------
 
-def resolve_target(s3, run_id: str | None = None) -> tuple[dict, bytes]:
-    """(target, model file) of the run to deploy: the registry's production model by
-    default. Refused unless the run has a recorded human approval with decision approve,
-    and its model file matches the SHA-256 recorded at registration."""
+def _metadata(s3, run_id: str) -> dict:
+    return get_json(s3, registry.BUCKET, registry.candidate_key(run_id, "metadata.json"))[0]
+
+
+def schema_bytes(schema: dict) -> bytes:
+    """The input schema as baked into the image; its SHA-256 is what the pod checks."""
+    return json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
+
+
+def _schema_sha(metadata: dict) -> str | None:
+    schema = metadata.get("schema")
+    return hashlib.sha256(schema_bytes(schema)).hexdigest() if schema else None
+
+
+def _registration_approval(s3, run_id: str) -> dict:
+    """Who approved registering the model at the gate: what a canary runs on, before the promotion decision."""
+    gate = get_json(s3, registry.BUCKET, registry.candidate_key(run_id, "gate_decision.json"))[0]["decision"]
+    return {"decision": gate["option"], "approver": gate["by"], "reason": "registration approved at the quality gate",
+            "at": gate["at"]}
+
+
+def resolve_target(s3, run_id: str | None = None, *, awaiting: bool = False) -> tuple[dict, bytes]:
+    """(target, model file) of the run to deploy: the registry's production model by default.
+    Refused unless the run has a recorded human approval with decision approve, or, with
+    awaiting (a canary, whose promotion is decided after its checks), its registration was
+    approved at the gate. The model file must match the SHA-256 recorded at registration."""
     production = registry.get_production(s3)
     if run_id is None:
         if production is None:
@@ -191,12 +186,12 @@ def resolve_target(s3, run_id: str | None = None) -> tuple[dict, bytes]:
     except RunRecordError as e:
         raise ReleaseRefused(str(e)) from None
     status = registry.status(s3, run_id)
-    if status != "approved":
+    if status not in (("approved", "awaiting_approval") if awaiting else ("approved",)):
         raise ReleaseRefused(f"run {run_id} is {status}: release deploys only models with a recorded human approval")
     approval = registry.read_approval(s3, run_id)
-    if approval["decision"] != "approve":  # status() already implies it; checked where it matters
+    if approval is not None and approval["decision"] != "approve":  # status() already implies it; checked here too
         raise ReleaseRefused(f"run {run_id}: the recorded decision is {approval['decision']}")
-    metadata, _ = get_json(s3, registry.BUCKET, registry.candidate_key(run_id, "metadata.json"))
+    metadata = _metadata(s3, run_id)
     ref = metadata["model"]
     is_production = production is not None and production["run_id"] == run_id
     if is_production and production["model"] != ref:
@@ -208,21 +203,40 @@ def resolve_target(s3, run_id: str | None = None) -> tuple[dict, bytes]:
         load_model(data)  # refuses a file with types outside the allow-list
     except (IntegrityError, UntrustedModelError) as e:
         raise ReleaseRefused(f"run {run_id}: {e}") from None
-    approval_summary = {k: approval[k] for k in ("decision", "approver", "reason", "at")}
-    if "recorded_approver" in approval:
-        approval_summary["recorded_approver"] = approval["recorded_approver"]
+    if approval is None:
+        approval_summary = _registration_approval(s3, run_id)
+    else:
+        approval_summary = {k: approval[k] for k in ("decision", "approver", "reason", "at")}
+        if "recorded_approver" in approval:
+            approval_summary["recorded_approver"] = approval["recorded_approver"]
     target = {"run_id": run_id, "model": ref, "approval": approval_summary, "is_production": is_production,
-              "git_commit": metadata.get("git_commit"), "pipeline": metadata.get("pipeline")}
+              "git_commit": metadata.get("git_commit"), "pipeline": metadata.get("pipeline"),
+              "is_test": bool(metadata.get("is_test")), "schema_sha256": _schema_sha(metadata)}
     return target, data
 
 
-def smoke_frame() -> pd.DataFrame:
-    return pd.DataFrame(SMOKE_ROWS, columns=FEATURES).astype("int64")
+def load_smoke(s3, run_id: str) -> dict | None:
+    """The candidate's smoke sample {"records", "expected"}, checked against the hash recorded at
+    registration; None for a model registered before the smoke sample existed. The only rows of
+    a dataset the release identity ever reads."""
+    ref = _metadata(s3, run_id).get("smoke")
+    if ref is None:
+        return None
+    data, info = get_verified(s3, ref["bucket"], ref["key"], ref["version_id"])
+    if info["sha256"] != ref["sha256"]:
+        raise IntegrityError(f"smoke sample of {run_id}: sha256 {info['sha256']} != registered {ref['sha256']}")
+    return json.loads(data)
 
 
-def expected_scores(model_bytes: bytes) -> list[float]:
-    """The registry model's scores on SMOKE_ROWS, computed in the release step."""
-    return [float(s) for s in predict_scores(load_model(model_bytes), smoke_frame())]
+def prepared(s3, run_id: str) -> dict:
+    """What the host needs to build the serving image of a run's candidate: the checked model
+    file and the schema. Refused (ReleaseRefused) when the candidate cannot be released."""
+    target, model_bytes = resolve_target(s3, run_id, awaiting=True)
+    if target["schema_sha256"] is None or load_smoke(s3, run_id) is None:
+        raise ReleaseRefused(f"run {run_id} has no input schema or smoke sample (registered before serving became "
+                             "generic): it cannot be released")
+    return {"target": target, "model_b64": model_b64(model_bytes),
+            "schema_b64": base64.b64encode(schema_bytes(_metadata(s3, run_id)["schema"])).decode()}
 
 
 # --- manifests ------------------------------------------------------------------------------
@@ -231,7 +245,8 @@ def deployment_manifest(*, track: str, replicas: int, image: str, target: dict, 
                         git_commit: str) -> dict:
     """One Deployment of the serving image. The pod runs under restricted Pod Security
     (non-root, read-only root filesystem, no capabilities, no service account token) and
-    receives MODEL_SHA256 from the registry: it refuses to start on any other model file."""
+    receives MODEL_SHA256 and MODEL_SCHEMA_SHA256 from the registry: it refuses to start on any
+    other model or schema file."""
     if track not in TRACKS:
         raise ValueError(f"unknown track {track!r}")
     check_image(image)
@@ -271,6 +286,7 @@ def deployment_manifest(*, track: str, replicas: int, image: str, target: dict, 
                         "ports": [{"name": "http", "containerPort": CONTAINER_PORT}],
                         "env": [
                             {"name": "MODEL_SHA256", "value": sha},
+                            {"name": "MODEL_SCHEMA_SHA256", "value": target["schema_sha256"]},
                             {"name": "MODEL_RUN_ID", "value": run_id},
                             {"name": "TRACK", "value": track},
                             {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
@@ -528,58 +544,83 @@ def check_health(cluster, pod: str, *, track: str, target: dict, git_commit: str
     return _check("health", pod, True, f"ready, serves {target['run_id']} ({expected['sha256'][:12]})", seen)
 
 
-def _score_diff(scores, expected: list[float]) -> float | None:
-    if not isinstance(scores, list) or len(scores) != len(expected):
+def _difference(got, want) -> float | None:
+    """How far one answer is from the recorded output; None if it cannot be compared (another
+    class, another shape). A regression's value is compared relative to its size."""
+    if not isinstance(got, dict):
         return None
-    return max(abs(float(s) - e) for s, e in zip(scores, expected))
+    if "value" in want:
+        value = got.get("value")
+        return abs(value - want["value"]) / max(1.0, abs(want["value"])) if isinstance(value, (int, float)) else None
+    probabilities = got.get("probabilities")
+    if got.get("class") != want["class"] or not isinstance(probabilities, dict) or \
+            set(probabilities) != set(want["probabilities"]):
+        return None
+    return max(abs(probabilities[c] - p) for c, p in want["probabilities"].items())
 
 
-def check_smoke(cluster, pod: str, expected: list[float]) -> dict:
-    """The pod's scores on SMOKE_ROWS equal the registry model's (within SCORE_TOLERANCE)."""
+def _output_diff(predictions, expected: list[dict]) -> float | None:
+    if not isinstance(predictions, list) or len(predictions) != len(expected):
+        return None
+    differences = [_difference(got, want) for got, want in zip(predictions, expected)]
+    return None if None in differences else max(differences)
+
+
+def check_smoke(cluster, pod: str, smoke: dict) -> dict:
+    """The pod's answers on the smoke sample equal the outputs recorded with the candidate."""
     try:
-        scores = cluster.pod_post(pod, "/predict", {"rows": SMOKE_ROWS}).get("scores")
+        predictions = cluster.pod_post(pod, "/predict", {"records": smoke["records"]}).get("predictions")
     except (KubeError, json.JSONDecodeError) as e:
         return _check("smoke", pod, False, f"/predict failed: {str(e)[:300]}")
-    diff = _score_diff(scores, expected)
-    details = {"rows": len(SMOKE_ROWS), "max_abs_diff": diff, "scores": scores, "expected": expected}
+    diff, rows = _output_diff(predictions, smoke["expected"]), len(smoke["records"])
+    details = {"rows": rows, "max_abs_diff": diff, "predictions": predictions, "expected": smoke["expected"]}
     if diff is None or diff > SCORE_TOLERANCE:
-        return _check("smoke", pod, False, f"scores differ from the registry model's (max diff {diff})", details)
-    return _check("smoke", pod, True, f"{len(SMOKE_ROWS)} scores equal the registry model's", details)
+        return _check("smoke", pod, False, f"answers differ from the recorded outputs (max diff {diff})", details)
+    return _check("smoke", pod, True, f"{rows} answers equal the recorded outputs", details)
 
 
-def check_traffic(cluster, expected: list[float], requests: int = TRAFFIC_REQUESTS) -> dict:
+def check_traffic(cluster, smoke: dict, requests: int = TRAFFIC_REQUESTS, other_schema: bool = False) -> dict:
     """Requests through the Service: every one answered, the canary answered some of them,
-    and every canary answer equals the registry model's score."""
-    served, wrong, errors = {"stable": 0, "canary": 0}, 0, []
+    and every canary answer equals the recorded output. other_schema: the stable pods serve a model
+    with other fields (another dataset, or the old API), so they refuse the canary's records with a
+    422; those are counted apart, not as errors (the canary itself was checked pod by pod)."""
+    served, wrong, errors, refused_by_stable = {"stable": 0, "canary": 0}, 0, [], 0
     for i in range(requests):
-        row = i % len(SMOKE_ROWS)
+        row = i % len(smoke["records"])
         try:
-            answer = cluster.service_post("/predict", {"rows": [SMOKE_ROWS[row]]})
+            answer = cluster.service_post("/predict", {"records": [smoke["records"][row]]})
         except (KubeError, json.JSONDecodeError) as e:
-            errors.append(str(e)[:200])
+            if other_schema and "HTTP 422" in str(e):
+                refused_by_stable += 1
+            else:
+                errors.append(str(e)[:200])
             continue
         track = answer.get("served_by", {}).get("track")
         served[track] = served.get(track, 0) + 1
-        if track == "canary" and (_score_diff(answer.get("scores"), [expected[row]]) or 0) > SCORE_TOLERANCE:
-            wrong += 1
-    details = {"requests": requests, "served": served, "errors": errors[:5], "wrong_canary_scores": wrong}
+        if track == "canary":
+            diff = _output_diff(answer.get("predictions"), [smoke["expected"][row]])
+            if diff is None or diff > SCORE_TOLERANCE:
+                wrong += 1
+    details = {"requests": requests, "served": served, "errors": errors[:5], "wrong_canary_answers": wrong,
+               "refused_by_stable_other_schema": refused_by_stable}
     if errors or wrong or not served.get("canary"):
-        return _check("traffic", SERVICE, False, f"{len(errors)} errors, {wrong} wrong canary scores, canary served "
+        return _check("traffic", SERVICE, False, f"{len(errors)} errors, {wrong} wrong canary answers, canary served "
                       f"{served.get('canary', 0)}/{requests}", details)
     return _check("traffic", SERVICE, True, f"canary served {served['canary']}/{requests} requests, "
                   "all answered correctly", details)
 
 
-def check_pods(cluster, track: str, *, target: dict, git_commit: str, expected: list[float]) -> list[dict]:
-    """Health then smoke on every ready pod of `track`, stopping at the first failure."""
+def check_pods(cluster, track: str, *, target: dict, git_commit: str, smoke: dict | None) -> list[dict]:
+    """Health then smoke on every ready pod of `track`, stopping at the first failure. No smoke
+    sample (a model registered before it existed): health only."""
     pods = _live_pods(cluster, track)
     if not pods:
         return [_check("health", TRACKS[track], False, "no ready pod")]
     checks = []
     for pod in pods:
         checks.append(check_health(cluster, pod, track=track, target=target, git_commit=git_commit))
-        if checks[-1]["passed"]:
-            checks.append(check_smoke(cluster, pod, expected))
+        if checks[-1]["passed"] and smoke is not None:
+            checks.append(check_smoke(cluster, pod, smoke))
         if not checks[-1]["passed"]:
             break
     return checks
@@ -678,13 +719,16 @@ def validate_report(report: dict) -> dict:
     return report
 
 
-def write_report(s3, report: dict) -> dict:
-    """Store the report once (the server refuses a second write to the same key)."""
+def write_report(s3, report: dict, repeat_ok: bool = False) -> dict:
+    """Store the report once (the server refuses a second write to the same key). repeat_ok: the
+    step may run twice after a crash, and the identity cannot read the report back."""
     key = report_key(report["deployment_id"])
     try:
         stored = put_json(s3, REPORTS_BUCKET, key, validate_report(report),
                           {"deployment-id": report["deployment_id"]}, new=True)
     except AlreadyExistsError:
+        if repeat_ok:
+            return {"bucket": REPORTS_BUCKET, "key": key, "sha256": None}
         raise ValueError(f"s3://{REPORTS_BUCKET}/{key} already exists: deployment reports are written once") from None
     return {"bucket": REPORTS_BUCKET, "key": key, "sha256": stored["sha256"]}
 
@@ -741,7 +785,7 @@ def _roll_back_canary(s3, cluster, report: dict, stable: dict | None) -> list[di
         if not stable:
             return []
         after = check_pods(cluster, "stable", target=_target_of(stable), git_commit=stable["git_commit"],
-                           expected=_expected_for(s3, stable))
+                           smoke=_smoke_for(s3, stable))
         report["checks"] += [c | {"check": f"stable_{c['check']}"} for c in after]
         return after
 
@@ -758,23 +802,26 @@ def _decision_evidence(report: dict, stable_after: list[dict] | None) -> dict:
                                                                      "stable_checks": stable_after}}
 
 
-def deploy(s3, cluster, *, deployment_id: str, run_id: str | None, image: dict, requested: dict,
-           decide=canary_rule, host_phases: list[dict] = (), ready_timeout_s: float = READY_TIMEOUT_S,
-           sleep=time.sleep) -> dict:
-    """Canary release of an approved model (see the module docstring). Returns the finished,
-    validated report; the caller writes it. `image` = {"ref": repo@digest, "git_commit", "fault"};
-    `decide`: canary_rule (tests pass others to exercise the floor)."""
+def canary(s3, cluster, *, deployment_id: str, run_id: str, image: dict, requested: dict, decide=canary_rule,
+           host_phases: list[dict] = (), ready_timeout_s: float = READY_TIMEOUT_S, sleep=time.sleep) -> dict:
+    """Canary release of a run's candidate (the module docstring's steps 1 to 4). Returns the
+    report: finished (refused, unchanged, rolled back, failed; the caller writes it), or open, with
+    no outcome, when every check passed: the canary serves beside stable and `conclude` finishes
+    it with a person's decision. `image` = {"ref": repo@digest, "git_commit", "fault"}; `decide`:
+    records why a failed canary was rolled back (the fixed rule; tests pass others to exercise the floor)."""
     report = new_report(deployment_id=deployment_id, kind="deploy", requested=requested)
     report["phases"] += list(host_phases)
     try:
         with phase(report, "resolve") as detail:
             ref = check_image(image["ref"])
             report["image"] = {"ref": ref, "git_commit": image["git_commit"], "fault": image.get("fault")}
-            target, model_bytes = resolve_target(s3, run_id)
+            target, _ = resolve_target(s3, run_id, awaiting=True)
             report["target"], report["pipeline"] = target, target["pipeline"]
-            expected = expected_scores(model_bytes)
+            smoke = load_smoke(s3, target["run_id"])
+            if smoke is None or target["schema_sha256"] is None:
+                raise ReleaseRefused(f"run {target['run_id']} has no input schema or smoke sample: it cannot be released")
             report["before"] = cluster_state(cluster)
-            detail |= {"run_id": target["run_id"], "approved_by": target["approval"]["approver"]}
+            detail |= {"run_id": target["run_id"], "registration_approved_by": target["approval"]["approver"]}
     except ReleaseRefused as e:
         return finish(report, "refused", str(e))
     except Exception as e:
@@ -795,38 +842,61 @@ def deploy(s3, cluster, *, deployment_id: str, run_id: str | None, image: dict, 
             checks = report["checks"]
             checks.append(wait_ready(cluster, "canary", ref, timeout_s=ready_timeout_s, sleep=sleep))
             if checks[-1]["passed"]:
-                checks += check_pods(cluster, "canary", target=target, git_commit=git_commit, expected=expected)
+                checks += check_pods(cluster, "canary", target=target, git_commit=git_commit, smoke=smoke)
             if all(c["passed"] for c in checks):
-                checks.append(check_traffic(cluster, expected))
+                other = bool(stable) and _schema_sha(_metadata(s3, stable["model_run_id"])) != target["schema_sha256"]
+                checks.append(check_traffic(cluster, smoke, other_schema=other))
             detail["passed"] = passed = all(c["passed"] for c in checks)
+        if passed:
+            return report   # open: the canary serves beside stable until the person's decision (conclude)
         canary_checks = list(checks)
         # Automatic rollback: a failed check removes the canary before anything else is
         # decided, so a wrong canary never keeps serving.
-        after = None if passed else _roll_back_canary(s3, cluster, report, stable)
+        after = _roll_back_canary(s3, cluster, report, stable)
         report["decision"] = _validated_decision(decide(canary_checks, _decision_evidence(report, after)),
                                                  canary_checks)
+        report["after"] = cluster_state(cluster)
+        broken = [c for c in after if not c["passed"]]
+        if broken:
+            return finish(report, "failed", f"canary rolled back ({report['decision']['reason']}), but the stable "
+                          f"version fails {broken[0]['check']} on {broken[0]['target']}: {broken[0]['summary']}")
+        return finish(report, "rolled_back", report["decision"]["reason"])
+    except Exception as e:
+        return _failed(cluster, report, e)
 
-        if report["decision"]["decision"] == "rollback":
-            if after is None:  # rollback chosen on passing checks
-                after = _roll_back_canary(s3, cluster, report, stable)
+
+def conclude(s3, cluster, report: dict, decision: dict, *, approval: dict, ready_timeout_s: float = READY_TIMEOUT_S,
+             sleep=time.sleep) -> dict:
+    """The person's decision on a canary that passed (the module docstring's step 5). `decision`:
+    {"decision": promote | rollback, "reason", "decided_by"}; `approval`: who decided, for the
+    report. Returns the finished report; the caller writes it."""
+    report = copy.deepcopy(report)
+    target, ref, git_commit = report["target"], report["image"]["ref"], report["image"]["git_commit"]
+    stable = report["before"]["stable"]
+    try:
+        report["decision"] = _validated_decision(decision, report["checks"])
+        report["target"]["approval"] = approval
+        if decision["decision"] == "rollback":
+            after = _roll_back_canary(s3, cluster, report, stable)
             report["after"] = cluster_state(cluster)
             broken = [c for c in after if not c["passed"]]
             if broken:
-                return finish(report, "failed", f"canary rolled back ({report['decision']['reason']}), but the stable "
+                return finish(report, "failed", f"canary rolled back ({decision['reason']}), but the stable "
                               f"version fails {broken[0]['check']} on {broken[0]['target']}: {broken[0]['summary']}")
-            return finish(report, "rolled_back", report["decision"]["reason"])
+            return finish(report, "rolled_back", decision["reason"])
 
+        smoke = load_smoke(s3, target["run_id"])
         with phase(report, "promote") as detail:
             cluster.apply(deployment_manifest(track="stable", replicas=STABLE_REPLICAS, image=ref, target=target,
-                                              deployment_id=deployment_id, git_commit=git_commit))
+                                              deployment_id=report["deployment_id"], git_commit=git_commit))
             promoted = [wait_ready(cluster, "stable", ref, timeout_s=ready_timeout_s * 2, sleep=sleep)]
             if promoted[0]["passed"]:
-                promoted += check_pods(cluster, "stable", target=target, git_commit=git_commit, expected=expected)
+                promoted += check_pods(cluster, "stable", target=target, git_commit=git_commit, smoke=smoke)
             report["checks"] += [c | {"check": f"stable_{c['check']}"} for c in promoted]
             detail["passed"] = all(c["passed"] for c in promoted)
         if not detail["passed"]:
             with phase(report, "rollback") as rb:
-                rb |= _undo_stable(cluster, report["before"]["stable"])
+                rb |= _undo_stable(cluster, stable)
                 rb |= _scale_down_canary(cluster)
             report["after"] = cluster_state(cluster)
             failed = next(c for c in promoted if not c["passed"])
@@ -835,28 +905,32 @@ def deploy(s3, cluster, *, deployment_id: str, run_id: str | None, image: dict, 
         with phase(report, "retire_canary") as detail:
             detail |= _scale_down_canary(cluster)
         report["after"] = cluster_state(cluster)
-        return finish(report, "promoted", f"{target['run_id']} serves all traffic: {report['decision']['reason']}")
+        return finish(report, "promoted", f"{target['run_id']} serves all traffic: {decision['reason']}")
     except Exception as e:
-        # Leave no half-released canary in the traffic, then record what the cluster runs.
-        try:
-            _scale_down_canary(cluster)
-            report["after"] = cluster_state(cluster)
-        except Exception as cleanup:
-            report["after"] = {"error": f"could not read the cluster after the failure: {cleanup}"}
-        return finish(report, "failed", f"{type(e).__name__}: {str(e)[:500]}")
+        return _failed(cluster, report, e)
+
+
+def _failed(cluster, report: dict, error: Exception) -> dict:
+    """Leave no half-released canary in the traffic, then record what the cluster runs."""
+    try:
+        _scale_down_canary(cluster)
+        report["after"] = cluster_state(cluster)
+    except Exception as cleanup:
+        report["after"] = {"error": f"could not read the cluster after the failure: {cleanup}"}
+    return finish(report, "failed", f"{type(error).__name__}: {str(error)[:500]}")
 
 
 def _target_of(state: dict) -> dict:
     return {"run_id": state["model_run_id"], "model": {"sha256": state["model_sha256"]}}
 
 
-def _expected_for(s3, state: dict) -> list[float]:
-    """Expected smoke scores of the version a Deployment runs, from the registry."""
-    target, model_bytes = resolve_target(s3, state["model_run_id"])
+def _smoke_for(s3, state: dict) -> dict | None:
+    """The smoke sample of the version a Deployment runs, from the registry (None: health only)."""
+    target, _ = resolve_target(s3, state["model_run_id"], awaiting=True)
     if target["model"]["sha256"] != state["model_sha256"]:
         raise ReleaseRefused(f"the cluster runs {state['model_run_id']} with model {state['model_sha256'][:12]}, "
                              f"the registry recorded {target['model']['sha256'][:12]}")
-    return expected_scores(model_bytes)
+    return load_smoke(s3, state["model_run_id"])
 
 
 def _undo_stable(cluster, before: dict | None) -> dict:
@@ -872,7 +946,8 @@ def rollback(s3, cluster, *, deployment_id: str, requested: dict, ready_timeout_
              sleep=time.sleep) -> dict:
     """Manual rollback (an operator's decision, with a reason): the stable Deployment goes back
     to the revision before the current one. Refused if there is none, or if that revision's
-    model no longer has a recorded approval or its file does not match the registry."""
+    model no longer has a recorded approval (a test model is released without one: it never
+    enters production) or its file does not match the registry."""
     if not str(requested.get("reason", "")).strip():
         raise ValueError("a manual rollback needs a reason")
     report = new_report(deployment_id=deployment_id, kind="rollback", requested=requested)
@@ -886,13 +961,14 @@ def rollback(s3, cluster, *, deployment_id: str, requested: dict, ready_timeout_
             if not earlier:
                 raise ReleaseRefused(f"the stable Deployment has no revision before {current['revision']}")
             previous = earlier[-1]
-            target, model_bytes = resolve_target(s3, previous["model_run_id"])
+            test_model = bool(_metadata(s3, previous["model_run_id"]).get("is_test"))
+            target, _ = resolve_target(s3, previous["model_run_id"], awaiting=test_model)
             if target["model"]["sha256"] != previous["model_sha256"]:
                 raise ReleaseRefused(f"revision {previous['revision']} runs model {previous['model_sha256']}, "
                                      f"the registry recorded {target['model']['sha256']} for {target['run_id']}")
             report["target"], report["pipeline"] = target, target["pipeline"]
             report["image"] = {"ref": previous["image"], "git_commit": previous["git_commit"], "fault": None}
-            expected = expected_scores(model_bytes)
+            smoke = load_smoke(s3, target["run_id"])
             detail |= {"from_revision": current["revision"], "to_revision": previous["revision"]}
     except ReleaseRefused as e:
         return finish(report, "refused", str(e))
@@ -909,8 +985,7 @@ def rollback(s3, cluster, *, deployment_id: str, requested: dict, ready_timeout_
             checks = report["checks"]
             checks.append(wait_ready(cluster, "stable", previous["image"], timeout_s=ready_timeout_s * 2, sleep=sleep))
             if checks[-1]["passed"]:
-                checks += check_pods(cluster, "stable", target=target, git_commit=previous["git_commit"],
-                                     expected=expected)
+                checks += check_pods(cluster, "stable", target=target, git_commit=previous["git_commit"], smoke=smoke)
             detail["passed"] = all(c["passed"] for c in checks)
         report["after"] = cluster_state(cluster)
         if not detail["passed"]:

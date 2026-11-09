@@ -1,32 +1,25 @@
-"""Release an approved model to Kubernetes (host side, standard library only).
+"""The host's part of releasing a model (standard library only).
 
-    python3 -m host.release deploy [--run RUN_ID] [--fault crash|wrong_scores] [--out DIR]
     python3 -m host.release rollback --reason "..." [--out DIR]
     python3 -m host.release status
 
-Like everything in host/ it runs where Docker is and holds no credentials: it
-builds images and starts the release step container, the only one with a cluster
-credential (a ServiceAccount token limited by RBAC to the credit-serving namespace).
-deploy:
-  1. builds the pipeline and release images from the current commit (a tree with
-     uncommitted changes to image files is refused unless --allow-dirty);
-  2. release_prepare (release container): refuses unless the run (default: the
-     registry's production model) has a recorded human approval and its model file
-     matches the registry; hands over the verified file;
-  3. builds the serving image (serving/Dockerfile: serving code + that model file),
-     pushes it to the local registry and deploys it by digest. --fault adds a
-     deliberately broken layer on top (serving/faults/), for the failing-deployment
-     scenarios;
-  4. release_deploy (release container): canary, checks, promote or roll back, and the
-     deployment report in reports/deployments/<id>/report.json (tools/release.py). The
-     fixed canary rule decides for every run, whatever pipeline produced it.
-rollback: the stable Deployment back to its previous revision, an operator's decision
-with a reason. status: what the cluster serves.
-deploy and rollback announce their outcome on Discord, and in the job summary under CI
-(host/notify.py), unless --no-notify; also when they cannot finish.
+Like everything in host/ it runs where Docker is and holds no credentials: it builds images
+and starts the release step container, the only one with a cluster credential (a
+ServiceAccount token limited by RBAC to the credit-serving namespace).
 
-Exit code: 0 promoted, unchanged or (rollback) rolled back; 2 rolled back by the
-checks; 3 refused; 1 failed.
+A model reaches the cluster only inside its run, as steps of the graph (pipeline/steps.py Release
+and Promote), each after a person's decision. The one thing a container cannot do is build the
+serving image (Docker is on the host), so before the release step the watcher calls
+prepare_image: release_prepare (release container) checks the candidate and hands over the
+verified model file and schema; the serving image (serving/Dockerfile: serving code + those two
+files) is built and pushed to the local registry; the release step deploys it by digest. A test
+run may name a fault: a deliberately broken layer on top (serving/faults/), to see the
+automatic rollback.
+rollback: the stable Deployment back to its previous revision, an operator's decision with
+a reason. status: what the cluster serves. rollback announces its outcome on Discord, and in
+the job summary under CI (host/notify.py), unless --no-notify; also when it cannot finish.
+
+Exit code: 0 rolled back; 3 refused; 1 failed.
 """
 import argparse
 import base64
@@ -40,24 +33,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from host import notify
-from host.containers import (
-    COMPOSE,
-    IMAGE,
-    ROOT,
-    PipelineError,
-    _out,
-    announce,
-    git_state,
-    run_task,
-    trigger,
-)
+from host.containers import COMPOSE, ROOT, PipelineError, _out, announce, git_state, run_task, trigger
 from tools import run_record as rr
 
 RELEASE_IMAGE = "mlops-release:local"
 # tools/release.py (REPOSITORY), mirrored here: the host side imports no pipeline library.
 REPOSITORY = "localhost:5001/mlops-serving"
 FAULTS = ("crash", "wrong_scores")
-EXIT_CODES = {"promoted": 0, "unchanged": 0, "rolled_back": 2, "refused": 3, "failed": 1}
+EXIT_CODES = {"rolled_back": 0, "refused": 3, "failed": 1}
 
 
 def release_task(task: str, inputs: dict, timeout: float = 900) -> dict:
@@ -66,17 +49,6 @@ def release_task(task: str, inputs: dict, timeout: float = 900) -> dict:
     if res["status"] != "completed":
         raise PipelineError(f"{task} failed:\n{res['error']}")
     return res["result"]["outputs"]
-
-
-def build_step_images(commit: str) -> None:
-    """Pipeline image and release image (the pipeline image plus kubectl), stamped with `commit`."""
-    subprocess.run(COMPOSE + ["--profile", "pipeline", "build", "--quiet", "--build-arg", f"GIT_COMMIT={commit}",
-                              "data", "release"], check=True)
-    for image in (IMAGE, RELEASE_IMAGE):
-        env = dict(item.split("=", 1) for item in json.loads(_out("docker", "image", "inspect", image))[0]
-                   ["Config"]["Env"])
-        if env.get("PIPELINE_GIT_COMMIT") != commit:
-            raise PipelineError(f"{image} carries commit {env.get('PIPELINE_GIT_COMMIT')!r}, expected {commit}")
 
 
 def check_services() -> None:
@@ -115,17 +87,21 @@ def _timed(phases: list[dict], name: str, fn):
         entry["duration_s"] = rr.seconds_between(entry["started_at"], entry["ended_at"])
 
 
-def build_serving_image(target: dict, model: bytes, commit: str, fault: str | None, phases: list[dict]) -> str:
-    """Build and push the serving image for `target` (and the broken variant for --fault);
+def build_serving_image(target: dict, model: bytes, schema: bytes, commit: str, fault: str | None,
+                        phases: list[dict]) -> str:
+    """Build and push the serving image for `target` (and the broken variant for a fault);
     returns the image to deploy, by digest."""
     run_id, sha = target["run_id"], target["model"]["sha256"]
     if hashlib.sha256(model).hexdigest() != sha:
         raise PipelineError(f"model file received from release_prepare does not match {sha}")
+    if hashlib.sha256(schema).hexdigest() != target["schema_sha256"]:
+        raise PipelineError(f"schema received from release_prepare does not match {target['schema_sha256']}")
     tag = f"{REPOSITORY}:{run_id}-{commit[:12]}"
     # No provenance attestation: it carries build timestamps, so every build of the same
     # model and commit got a new digest and a repeat deploy was never "unchanged" (Block G).
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "model.skops").write_bytes(model)
+        (Path(tmp) / "schema.json").write_bytes(schema)
 
         def build():
             subprocess.run(["docker", "build", "--quiet", "--provenance=false", "-f", str(ROOT / "serving" / "Dockerfile"),
@@ -188,33 +164,30 @@ def finish(report: dict, stored: dict, args) -> int:
     return EXIT_CODES[report["outcome"]["status"]]
 
 
-def deploy(args, requested: dict) -> int:
-    """`requested`: who and how (host.containers.trigger); the model asked for is added here."""
+def prepare_image(run_id: str, by: str, fault: str | None = None) -> dict:
+    """Before a run's release step: check the candidate, build and push its serving image. What
+    the release step needs comes back ({"deployment_id", "image", "phases"}); a refusal or a build
+    failure is written as a deployment report and raises PipelineError, which stops the run."""
     commit, dirty = git_state()  # serving/ included: it goes into the serving image
-    if dirty and not args.allow_dirty:
-        raise PipelineError("uncommitted changes in files that go into the images: commit them or pass --allow-dirty")
-    build_step_images(commit)
+    if dirty:
+        raise PipelineError("uncommitted changes in files that go into the images: commit them, then retry the run")
     check_services()
     deployment_id = new_deployment_id()
-    base = {"deployment_id": deployment_id, "target_run_id": args.run,
-            "requested": requested | {"target": args.run or "production"}}
-
+    base = {"deployment_id": deployment_id, "target_run_id": run_id,
+            "requested": {"by": by, "via": "manual", "target": run_id}}
     prepared = release_task("release_prepare", base, timeout=300)
-    if "report" in prepared:  # refused: the release step wrote the report, nothing was built
-        return finish(prepared["report"], prepared["report_ref"], args)
-    target = prepared["target"]
-    phases = []
+    if "report" in prepared:   # refused: the release step wrote the report, nothing was built
+        raise PipelineError(f"release refused: {prepared['report']['outcome']['reason']}")
+    phases: list[dict] = []
     try:
-        image = build_serving_image(target, base64.b64decode(prepared["model_b64"]), commit, args.fault, phases)
+        image = build_serving_image(prepared["target"], base64.b64decode(prepared["model_b64"]),
+                                    base64.b64decode(prepared["schema_b64"]), commit, fault, phases)
     except (subprocess.CalledProcessError, PipelineError) as e:
-        failed = release_task("release_failed", base | {"reason": f"image build or push failed: {str(e)[-300:]}",
-                                                         "target": target, "host_phases": phases}, timeout=300)
-        return finish(failed["report"], failed["report_ref"], args)
-
-    deployed = release_task("release_deploy", base | {
-        "target_run_id": target["run_id"], "host_phases": phases,
-        "image": {"ref": image, "git_commit": commit, "fault": args.fault}})
-    return finish(deployed["report"], deployed["report_ref"], args)
+        release_task("release_failed", base | {"reason": f"image build or push failed: {str(e)[-300:]}",
+                                               "target": prepared["target"], "host_phases": phases}, timeout=300)
+        raise PipelineError(f"image build or push failed: {str(e)[-300:]}") from None
+    return {"deployment_id": deployment_id, "image": {"ref": image, "git_commit": commit, "fault": fault},
+            "phases": phases}
 
 
 def new_deployment_id() -> str:
@@ -225,16 +198,11 @@ def new_deployment_id() -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    dep = sub.add_parser("deploy", help="canary release of an approved model")
-    dep.add_argument("--run", help="run id of an approved candidate (default: the registry's production model)")
-    dep.add_argument("--fault", choices=FAULTS, help="failing-deployment scenario: deploy a deliberately broken image")
-    dep.add_argument("--allow-dirty", action="store_true", help="build images with uncommitted changes")
     back = sub.add_parser("rollback", help="stable Deployment back to its previous revision")
     back.add_argument("--reason", required=True, help="why (kept in the deployment report)")
-    for p in (dep, back):
-        p.add_argument("--by", default=None, help="who asks (default: the GitHub user under CI, else git user.name)")
-        p.add_argument("--out", type=Path, help="also write the deployment report to this directory")
-        p.add_argument("--no-notify", action="store_true", help="no Discord message")
+    back.add_argument("--by", default=None, help="who asks (default: the GitHub user under CI, else git user.name)")
+    back.add_argument("--out", type=Path, help="also write the deployment report to this directory")
+    back.add_argument("--no-notify", action="store_true", help="no Discord message")
     sub.add_parser("status", help="what the cluster serves")
     args = parser.parse_args()
 
@@ -244,27 +212,18 @@ def main() -> int:
     try:
         return release(args)
     except Exception as e:
-        what = "Manual rollback" if args.command == "rollback" else f"Release of {args.run or 'production'}"
-        announce(notify.error_message(what, str(e)), not args.no_notify)
+        announce(notify.error_message("Manual rollback", str(e)), not args.no_notify)
         raise
 
 
 def release(args) -> int:
     requested = trigger(args.by)
-    if args.command == "deploy":
-        if args.run is not None:
-            try:
-                rr.check_run_id(args.run)
-            except rr.RunRecordError as e:
-                raise PipelineError(str(e)) from None
-        return deploy(args, requested)
     if not args.reason.strip():
         raise PipelineError("a manual rollback needs a reason")
     check_services()
     result = release_task("release_rollback", {"deployment_id": new_deployment_id(),
                                                 "requested": requested | {"reason": args.reason}})
-    code = finish(result["report"], result["report_ref"], args)
-    return 0 if result["report"]["outcome"]["status"] == "rolled_back" else code
+    return finish(result["report"], result["report_ref"], args)
 
 
 if __name__ == "__main__":

@@ -5,8 +5,7 @@
 Each task runs in the container of its step, with only that step's credentials
 (infra/docker-compose.yml): it calls the shared tools and prints one JSON result. Logs go
 to stderr. The host starts them (host/containers.py run_task). A task never decides
-anything: what to do comes in its inputs (a person's decision, or the fixed canary rule
-for release_deploy).
+anything: what to do comes in its inputs (a person's decision).
 
 Phase 6 Block 1: moved from pipeline_classic/steps.py, without the credit-specific
 stages (data, training, qa: kept at tag classic-final) and without decision layers.
@@ -24,15 +23,16 @@ registry step (pipeline/steps.py Registry) and deleted at the Block L review.
                                                                        processed-data/profiles/<run>/profile.json
     profile               data      raw-data/datasets/<sha256>/<name>  processed-data/profiles/<run>/choices-<hash>.json
     approve               registry  registry                           approval.json, production.json
-    release_prepare       release   registry (approval, model file)    (refusal report)
-    release_deploy        release   registry, cluster                  cluster, reports/deployments/<id>/
+    find_dataset          data      raw-data/datasets/                 -
+    release_prepare       release   registry (candidate, model file)   (refusal report)
     release_rollback      release   registry, cluster                  cluster, reports/deployments/<id>/
     release_failed        release   -                                  reports/deployments/<id>/
     release_status        release   cluster                            -
 
-The release tasks run after a human approval, driven by host/release.py; their record is
-the deployment report (tools/release.py). Only release_deploy has a decision point (after
-the canary checks), decided by the fixed canary rule (tools/release.py canary_rule).
+The canary and its promotion are nodes of the graph (pipeline/steps.py Release, Promote), each
+after a person's decision. The release tasks are the host's part of them (host/release.py):
+checking a candidate and handing over its files for the image build, recording a failed
+build, the manual rollback and the status; their record is the deployment report (tools/release.py).
 
 Result: {"outputs", "artifacts" (reports written), "step_runtime_s", "cpu_s"}.
 step_runtime_s and cpu_s count the whole process, imports included (user + system CPU of
@@ -61,15 +61,16 @@ STEP_OF = {
     "relay_sync": "relay",
     "ingest": "data",
     "profile": "data",
+    "find_dataset": "data",
     "approve": "registry",
     "release_prepare": "release",
-    "release_deploy": "release",
     "release_rollback": "release",
     "release_failed": "release",
     "release_status": "release",
 }
 RELEASE_TASKS = {task for task, step in STEP_OF.items() if step == "release"}
-NO_RUN_ID = RELEASE_TASKS | {"relay_sync"}   # release tasks check their own ids; the relay serves every run
+NO_RUN_ID = RELEASE_TASKS | {"relay_sync", "find_dataset"}   # release tasks check their own ids; the relay
+                                                             # serves every run; find_dataset comes before one
 
 
 def runs_in(task: str, step: str | None) -> bool:
@@ -172,6 +173,30 @@ def task_chat(inp: dict, ctx=None) -> dict:
     return {"outputs": chat(ctx or default_ctx(os.environ["PIPELINE_STEP"]), inp)}
 
 
+def task_find_dataset(inp: dict, s3=None) -> dict:
+    """{"dataset": a file name or a SHA-256} -> a dataset already stored, as a run's start needs it
+    ({"status": "found", "dataset"}), or {"status": "not_found" | "ambiguous", "reason"}. Listing goes
+    through tools.storage (no probe objects). The file is read back: the run starts only on what
+    the rules accept today."""
+    from pipeline.ingest import RAW_BUCKET, RAW_PREFIX, load_csv
+    from tools.storage import get_verified, iter_objects
+
+    s3, wanted = s3 or s3_client(), str(inp["dataset"]).strip()
+    keys = [o["Key"] for o in iter_objects(s3, RAW_BUCKET, RAW_PREFIX)]
+    matches = [k for k in keys if wanted in (k.split("/")[1], k.split("/", 2)[2])]
+    if not matches:
+        return {"outputs": {"status": "not_found", "reason": f"no stored dataset named {wanted!r}, or with that SHA-256"}}
+    if len(matches) > 1:
+        hashes = sorted(k.split("/")[1][:12] for k in matches)
+        return {"outputs": {"status": "ambiguous", "reason": f"{len(matches)} stored files match {wanted!r} (SHA-256 "
+                                                             f"{', '.join(hashes)}…): give the SHA-256"}}
+    key = matches[0]
+    data, info = get_verified(s3, RAW_BUCKET, key)
+    _, loaded = load_csv(data, key.rsplit("/", 1)[1])
+    dataset = {"bucket": RAW_BUCKET, "key": key, "sha256": info["sha256"], "version_id": info["version_id"], "info": loaded}
+    return {"outputs": {"status": "found", "dataset": dataset, "name": key.rsplit("/", 1)[1]}}
+
+
 def task_ingest(inp: dict) -> dict:
     """{"run_id", "file": {"name", "data_b64"}} -> the stored raw file and its profile. The
     file comes in the inputs: the host or the interface reads it, the data step stores it."""
@@ -242,28 +267,17 @@ def _stored_report(s3, report: dict) -> dict:
 
 
 def task_release_prepare(inp: dict) -> dict:
-    """Check the approval and the model file; hand the verified file to the host-side
+    """Check the candidate; hand its verified model file and input schema to the host-side
     image build. A refusal is reported here, before anything is built."""
     from tools import release
 
     s3 = s3_client()
     try:
-        target, model_bytes = release.resolve_target(s3, inp["target_run_id"])
+        return {"outputs": release.prepared(s3, inp["target_run_id"])}
     except release.ReleaseRefused as e:
         return _stored_report(s3, release.closed_report(
             deployment_id=inp["deployment_id"], kind="deploy", requested=_requested(inp), status="refused",
             reason=str(e)))
-    return {"outputs": {"target": target, "model_b64": release.model_b64(model_bytes)}}
-
-
-def task_release_deploy(inp: dict) -> dict:
-    from tools import release
-
-    s3 = s3_client()
-    report = release.deploy(s3, release.KubectlCluster(), deployment_id=inp["deployment_id"],
-                            run_id=inp["target_run_id"], image=inp["image"], requested=_requested(inp),
-                            decide=release.canary_rule, host_phases=inp.get("host_phases", []))
-    return _stored_report(s3, report)
 
 
 def task_release_rollback(inp: dict) -> dict:
@@ -299,9 +313,9 @@ TASKS = {
     "chat": task_chat,
     "ingest": task_ingest,
     "profile": task_profile,
+    "find_dataset": task_find_dataset,
     "approve": task_approve,
     "release_prepare": task_release_prepare,
-    "release_deploy": task_release_deploy,
     "release_rollback": task_release_rollback,
     "release_failed": task_release_failed,
     "release_status": task_release_status,

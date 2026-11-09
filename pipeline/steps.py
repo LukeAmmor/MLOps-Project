@@ -1,4 +1,4 @@
-"""The eight steps of a run, as pipeline/flow.py runs them. Each step says, deterministically:
+"""The nine steps of a run, as pipeline/flow.py runs them. Each step says, deterministically:
 
     facts(state, ctx)                    PROFILE: the facts the person (and, from Block L, the agent) sees
     options(state)                       RECOMMEND: the catalog tools this step offers (stop_run is added
@@ -13,8 +13,12 @@
     model      training  the target profile                      -
     train      training  train.parquet, test.parquet             MLflow (experiment agentic-pipeline)
     gate       qa        -  (the metrics are in the run's state)  reports/qa/<run>/gate.json
-    registry   registry  MLflow (the model file)                 models/candidates/<run>/model.skops, metadata.json
-    release    release   models/production.json                  -  (releasing comes back in Block N)
+    registry   registry  MLflow (the model file, smoke sample)   models/candidates/<run>/{model.skops, smoke.json,
+                                                                 metadata.json, gate_decision.json}
+    release    release   the candidate in models/ (the serving   the cluster (canary), reports/deployments/<id>/
+                         image comes from the host)
+    promote    release   the candidate in models/                the cluster, reports/deployments/<id>/; then the
+                                                                 registry identity writes approval.json, production.json
 
 The run's state (checkpoint) keeps only references (bucket, key, sha256), the decisions and
 small facts; the data and the model live in RustFS and MLflow. A step may run twice after a
@@ -24,7 +28,6 @@ attempt of the same run already stored.
 import io
 import json
 
-import numpy as np
 import pandas as pd
 
 from pipeline import catalog
@@ -35,6 +38,7 @@ from pipeline.catalog.row_ops import split as split_rows
 from pipeline.catalog.transforms import plan_columns
 from pipeline.gate import PRIMARY, evaluate as evaluate_gate, gate_facts, load_gate
 from pipeline.profiling import MAX_CATEGORIES, ProfileError, build_profile, summarize
+from pipeline.smoke import build as build_smoke
 from tools.storage import AlreadyExistsError, get_json, get_verified, put_new, sha256_bytes
 
 DATA_BUCKET = "processed-data"
@@ -42,6 +46,7 @@ REPORTS_BUCKET = "reports"
 TRAIN_EXPERIMENT = "agentic-pipeline"
 MODEL_ARTIFACT = "model/model.skops"
 SCHEMA_ARTIFACT = "model/schema.json"
+SMOKE_ARTIFACT = "model/smoke.json"
 # Block K's gate: the main rule of the plan with no margin (the declarative gate with its
 # margin and the other rules, configs/, comes in Block L).
 FACT_ISSUES = 12        # issues kept in a step's facts (the stored profile has them all)
@@ -105,6 +110,7 @@ def _lines(*lines) -> str:
 
 class Step:
     name = identity = ""
+    can_stop = True   # stop_run is offered (flow.py)
 
     def facts(self, state, ctx) -> tuple[dict, str, dict | None]:
         """(facts, summary text, stored profile ref or None)"""
@@ -477,25 +483,42 @@ class Train(Step):
         baseline = build_pipeline(profile, state["plan"], {"tool": BASELINE[task], "params": {}}).fit(X_train, y_train)
         metrics, base = evaluate(pipe, X_test, y_test, task), evaluate(baseline, X_test, y_test, task)
         groups = group_metrics(pipe, X_test, y_test, task, test[state["sensitive"]]) if state.get("sensitive") else None
-        cast = pipe.named_steps["cast"]
-        schema = {"target": target, "task_type": task, "features": features_of(pipe), "numeric": list(cast.numeric),
-                  "categorical": list(cast.categorical),
-                  "classes": [str(c) for c in pipe.classes_] if task != "regression" else None}
+        schema = input_schema(pipe, profile, state, X_train)
         model_bytes = dump_model(pipe)
         model_sha = sha256_bytes(model_bytes)
+        smoke = json.dumps(build_smoke(pipe, X_test, y_test, schema), sort_keys=True, allow_nan=False)
         evaluation = {"metrics": metrics, "baseline": base, "groups": groups, "test_rows": int(len(test)),
                       "train_rows": int(len(train))}
-        mlflow_run = _log_training(ctx.mlflow(), state, model_bytes, model_sha, schema, evaluation)
+        mlflow_run = _log_training(ctx.mlflow(), state, model_bytes, model_sha, schema, evaluation, smoke)
         updates = {"training": {"metrics": metrics, "baseline": base, "groups": groups, "model_sha256": model_sha,
-                                "schema": schema, "mlflow": {"experiment": TRAIN_EXPERIMENT, "run_id": mlflow_run,
-                                                             "artifact": MODEL_ARTIFACT}}}
+                                "schema": schema, "smoke_sha256": sha256_bytes(smoke.encode()),
+                                "mlflow": {"experiment": TRAIN_EXPERIMENT, "run_id": mlflow_run,
+                                           "artifact": MODEL_ARTIFACT}}}
         summary = {"metrics": metrics, "baseline": base, "model_sha256": model_sha, "mlflow_run": mlflow_run,
                    "gap": groups["gap"] if groups else None}
         return summary, [{"kind": "mlflow_run", "experiment": TRAIN_EXPERIMENT, "run_id": mlflow_run,
                           "sha256": model_sha}], updates
 
 
-def _log_training(client, state, model_bytes, model_sha, schema, evaluation) -> str:
+def input_schema(pipe, profile: dict, state: dict, X_train: pd.DataFrame) -> dict:
+    """What a request must carry, saved with the model; serving builds its request from it.
+    nullable: the fields the model can fill, the same rule as build_pipeline (a model that handles
+    missing values, or a column that is imputed or encoded). categories: the values seen in
+    training, shown to a client (a value not seen is accepted: the encoders handle it)."""
+    cast, task = pipe.named_steps["cast"], state["task_type"]
+    _, chains, _ = plan_columns(profile, state["plan"])
+    filled = catalog.get(state["model"]["tool"]).extra["handles_missing"]
+    nullable = [name for name in features_of(pipe) if filled or any(t in ("impute", "encode") for t, _ in chains[name])]
+    table, categories = cast.transform(X_train), {}
+    for name in cast.categorical:
+        seen = sorted(str(v) for v in table[name].dropna().unique())
+        categories[name] = seen if len(seen) <= MAX_CATEGORIES else None
+    return {"target": state["target"], "task_type": task, "features": features_of(pipe),
+            "numeric": list(cast.numeric), "categorical": list(cast.categorical), "nullable": nullable,
+            "categories": categories, "classes": [str(c) for c in pipe.classes_] if task != "regression" else None}
+
+
+def _log_training(client, state, model_bytes, model_sha, schema, evaluation, smoke) -> str:
     import tempfile
     from pathlib import Path
 
@@ -516,6 +539,7 @@ def _log_training(client, state, model_bytes, model_sha, schema, evaluation) -> 
             if isinstance(value, (int, float)):
                 client.log_metric(run, f"{prefix}_{name}", value)
     client.log_text(run, json.dumps(schema, indent=2), SCHEMA_ARTIFACT)
+    client.log_text(run, smoke, SMOKE_ARTIFACT)
     client.log_text(run, json.dumps(evaluation, indent=2), "evaluation.json")
     client.log_text(run, json.dumps({"row_operations": state["row_operations"], "transforms": state["plan"],
                                      "model": state["model"]}, indent=2), "plan.json")
@@ -593,19 +617,27 @@ class Registry(Step):
         from tools.registry import BUCKET, RegistryError, candidate_key, record_gate_decision, register_candidate
 
         s3, training = ctx.s3(), state["training"]
+        if not training.get("smoke_sha256"):
+            raise RegistryError("this model was trained before the smoke sample existed: train it again")
         with tempfile.TemporaryDirectory() as tmp:
-            path = ctx.mlflow().download_artifacts(training["mlflow"]["run_id"], training["mlflow"]["artifact"], tmp)
-            model_bytes = Path(path).read_bytes()
+            run = training["mlflow"]["run_id"]
+            model_bytes = Path(ctx.mlflow().download_artifacts(run, training["mlflow"]["artifact"], tmp)).read_bytes()
+            smoke_bytes = Path(ctx.mlflow().download_artifacts(run, SMOKE_ARTIFACT, tmp)).read_bytes()
         if sha256_bytes(model_bytes) != training["model_sha256"]:
             raise RegistryError("the model file in MLflow does not match the hash training recorded")
+        if sha256_bytes(smoke_bytes) != training["smoke_sha256"]:
+            raise RegistryError("the smoke sample in MLflow does not match the hash training recorded")
         load_model(model_bytes)  # refuse a file with untrusted types before it enters the registry
         metadata_key = candidate_key(state["run_id"], "metadata.json")
+        smoke = store_once(s3, BUCKET, candidate_key(state["run_id"], "smoke.json"), smoke_bytes,
+                           {"run-id": state["run_id"]}, "application/json")
         try:
             refs = register_candidate(s3, run_id=state["run_id"], model_bytes=model_bytes, metadata={
                 "pipeline": "agentic", "is_test": is_test(state), "task_type": state["task_type"],
-                "target": state["target"], "schema": training["schema"], "metrics": training["metrics"], "baseline": training["baseline"],
-                "mlflow": training["mlflow"], "dataset": state["dataset"], "train": state["train"],
-                "test": state["test"], "gate": state["gate"]["report"]})
+                "target": state["target"], "schema": training["schema"], "smoke": smoke, "metrics": training["metrics"],
+                "baseline": training["baseline"], "mlflow": training["mlflow"], "dataset": state["dataset"],
+                "train": state["train"], "test": state["test"], "gate": state["gate"]["report"],
+                "git_commit": ((state.get("trigger") or {}).get("code") or {}).get("git_commit")})
             model, metadata = refs["model"], ref_of(refs["metadata"])
         except RegistryError:
             stored, info = get_json(s3, BUCKET, metadata_key)  # an earlier attempt of this step registered it
@@ -633,7 +665,17 @@ class Registry(Step):
             metadata | {"kind": "candidate"}, gate_decision | {"kind": "gate_decision"}], {"candidate": candidate}
 
 
-# --- 8. release --------------------------------------------------------------------------------
+# --- 8. release: a canary, then every check -------------------------------------------------------
+
+def _check_lines(checks: list[dict]) -> list[str]:
+    return [f"- {c['check']} on {c['target']}: {'passed' if c['passed'] else 'FAILED'} ({c['summary']})" for c in checks]
+
+
+def _stored_report(s3, report: dict) -> dict:
+    from tools.release import write_report
+
+    return write_report(s3, report, repeat_ok=True) | {"kind": "deployment_report"}   # a step may run twice
+
 
 class Release(Step):
     name, identity = "release", "release"
@@ -641,22 +683,105 @@ class Release(Step):
     def facts(self, state, ctx):
         from tools.registry import get_production
 
+        if not ctx.host:
+            raise RuntimeError("the host has not built the serving image for this release")
         production = get_production(ctx.s3())
         facts = {"candidate": state["candidate"]["metadata"]["key"],
                  "model_sha256": state["candidate"]["model"]["sha256"],
-                 "production": (production or {}).get("run_id")}
+                 "metrics": state["training"]["metrics"],
+                 "production": (production or {}).get("run_id"),
+                 "image": ctx.host["image"]["ref"],
+                 "git_commit": ctx.host["image"]["git_commit"],
+                 "deployment_id": ctx.host["deployment_id"],
+                 "fault": ctx.host["image"].get("fault"),
+                 "host_phases": ctx.host["phases"]}
         summary = _lines(f"Candidate {facts['candidate']} (model {facts['model_sha256'][:12]}).",
-                         f"In production: {facts['production'] or 'nothing'}.",
-                         "Releasing (canary on Kubernetes, then promotion approval) is reconnected in Block N.")
+                         f"Test metrics: {facts['metrics']}.",
+                         f"In production now: {facts['production'] or 'nothing'}.",
+                         f"Serving image built and pushed: {facts['image']}.",
+                         "Deploying the canary puts one pod of this model beside the stable pods, then checks it: "
+                         "ready, health, smoke predictions, traffic. Any failed check rolls the canary back "
+                         "automatically. If every check passes, the next step asks you whether to promote it.")
         return facts, summary, None
 
     def options(self, state):
-        return ["finish_without_release"]
+        return ["deploy_canary"]
 
     def execute(self, state, option, params, ctx):
-        outcome = {"status": "finished", "step": "release",
-                   "reason": "model registered as a candidate, not released (release comes back in Block N)"}
-        return {"outcome": outcome["status"]}, [], {"outcome": outcome}
+        from tools.release import canary
+
+        s3, facts, decision = ctx.s3(), state["current"]["facts"], state["current"]["decision"]
+        report = canary(s3, ctx.cluster(), deployment_id=facts["deployment_id"], run_id=state["run_id"],
+                        image={"ref": facts["image"], "git_commit": facts["git_commit"], "fault": facts["fault"]},
+                        requested={"by": decision["by"], "via": "manual", "target": state["run_id"]},
+                        host_phases=facts["host_phases"], sleep=ctx.sleep)
+        summary = {"deployment_id": report["deployment_id"], "checks": [
+            {k: c[k] for k in ("check", "target", "passed", "summary")} for c in report["checks"]]}
+        if report["outcome"] is None:
+            return summary | {"canary": "every check passed"}, [], {"release": {"report": report}}
+        status = report["outcome"]["status"]
+        reason = report["outcome"]["reason"]
+        artifact = _stored_report(s3, report)
+        ended = "finished" if status == "unchanged" else "stopped"
+        outcome = {"status": ended, "step": "release", "reason": f"{status}: {reason}", "by": "the canary checks"}
+        return summary | {"canary": status, "reason": reason}, [artifact], {"outcome": outcome}
 
 
-STEPS = {s.name: s for s in (Ingest(), Cleaning(), Split(), Model(), Train(), Gate(), Registry(), Release())}
+# --- 9. promote: the person's decision on a canary that passed --------------------------------------
+
+class Promote(Step):
+    name, identity = "promote", "release"
+    can_stop = False   # a canary is running: the way out is reject_promotion, which rolls it back
+
+    def facts(self, state, ctx):
+        report = state["release"]["report"]
+        traffic = next(c for c in report["checks"] if c["check"] == "traffic")
+        before = report["before"]["stable"]
+        facts = {"candidate": state["candidate"]["metadata"]["key"],
+                 "model_sha256": state["candidate"]["model"]["sha256"],
+                 "metrics": state["training"]["metrics"],
+                 "serving_now": before["model_run_id"] if before else None,
+                 "deployment_id": report["deployment_id"],
+                 "checks_passed": sum(c["passed"] for c in report["checks"]),
+                 "checks_failed": sum(not c["passed"] for c in report["checks"]),
+                 "traffic": traffic["details"],
+                 "checks": [{k: c[k] for k in ("check", "target", "passed", "summary")} for c in report["checks"]]}
+        summary = _lines("The canary is running beside the stable pods and passed every check:",
+                         *_check_lines(report["checks"]),
+                         f"Serving now (stable): {facts['serving_now'] or 'nothing'}.",
+                         f"Test metrics of the candidate: {facts['metrics']}.",
+                         "promote_model rolls the stable pods to this model; reject_promotion removes the canary "
+                         "and the stable pods keep serving.")
+        return facts, summary, None
+
+    def options(self, state):
+        return ["promote_model", "reject_promotion"]
+
+    def execute(self, state, option, params, ctx):
+        from tools.release import conclude
+
+        s3, decision = ctx.s3(), state["current"]["decision"]
+        by, at, test = decision["by"], decision["at"], is_test(state)
+        if option == "promote_model":
+            reason = decision.get("note") or "every canary check passed; promotion approved in the interface"
+            verdict = {"decided_by": f"person:{by}", "decision": "promote", "reason": reason, "details": {}}
+        else:
+            reason = params.reason
+            verdict = {"decided_by": f"person:{by}", "decision": "rollback", "reason": reason, "details": {}}
+        approval = {"decision": "approve" if option == "promote_model" else "reject", "approver": by, "reason": reason,
+                    "at": at}
+        report = conclude(s3, ctx.cluster(), state["release"]["report"], verdict, approval=approval, sleep=ctx.sleep)
+        status, why = report["outcome"]["status"], report["outcome"]["reason"]
+        artifact = _stored_report(s3, report)
+        summary = {"deployment_id": report["deployment_id"], "result": status, "reason": why, "is_test": test}
+        outcome = {"status": "finished" if status == "promoted" else "stopped", "step": "promote",
+                   "reason": f"{status}: {why}", "by": by}
+        # The person's decision goes into the registry next (the registry identity's node in flow.py), unless
+        # the cluster did not end as decided, or this is a test run: a test model never enters production.
+        as_decided = status == ("promoted" if option == "promote_model" else "rolled_back")
+        promotion = {"decision": approval["decision"], "by": by, "reason": reason,
+                     "write_registry": as_decided and not test}
+        return summary, [artifact], {"outcome": outcome, "promotion": promotion}
+
+
+STEPS = {s.name: s for s in (Ingest(), Cleaning(), Split(), Model(), Train(), Gate(), Registry(), Release(), Promote())}

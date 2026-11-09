@@ -2,6 +2,8 @@
 commands to start a run and look at it (standard library only).
 
     python -m host.runs start <file.csv> [--by NAME] [--test]   ask the watcher to start a run
+    python -m host.runs start-stored <name or SHA-256> --by NAME [--test [--fault KIND]]
+                                                        ... on a dataset already stored (the Pipeline workflow)
     python -m host.runs status                          every run and where it stands
     python -m host.runs show <run_id>                   the decision a run waits for: facts, options
     python -m host.runs retry <run_id>                  let the watcher go on after a failure
@@ -11,7 +13,7 @@ commands to start a run and look at it (standard library only).
 A run's folder, runs/<run_id>/ (MLOPS_RUNS_DIR, default <repo>/runs, not in git), is the
 mailbox between people and the watcher; the run itself (its checkpoint) is in the SQLite
 file on the graph-state volume, which only containers open:
-    start.json        the start request (file path or interface upload, its SHA-256, who)
+    start.json        the start request (file path, interface upload or stored dataset, its SHA-256, who)
     view.json         where the run stands, as the last container left it (status, step, the
                       pending decision with its facts and options)
     decision.json     a decision filed by host/decide.py, waiting for the watcher
@@ -98,6 +100,18 @@ class DockerRunner:
     def chat(self, identity: str, inputs: dict) -> dict:
         return containers.run_task("chat", identity, inputs, timeout=600)
 
+    def find_dataset(self, dataset: str) -> dict:
+        res = containers.run_task("find_dataset", "data", {"dataset": dataset}, timeout=300)
+        if res["status"] != "completed":
+            raise containers.PipelineError(f"looking for the dataset failed: {res['error']}")
+        return res["result"]["outputs"]
+
+    def build_release(self, run_id: str, by: str, fault: str | None) -> dict:
+        """The serving image of a run's candidate, built and pushed (host/release.py)."""
+        from host.release import prepare_image
+
+        return prepare_image(run_id, by, fault)
+
     def relay(self, inputs: dict) -> dict:
         """The interface's mailbox (tools/mailbox.py), with the relay identity only."""
         res = containers.run_task("relay_sync", "relay", inputs, timeout=300)
@@ -179,10 +193,34 @@ def request_start(csv: Path, by: str | None = None, root: Path = RUNS_DIR, *, bu
     return run_id
 
 
+def request_stored_start(dataset: str, by: str, root: Path = RUNS_DIR, *, runner=None, build: bool = True,
+                         is_test: bool = False, fault: str | None = None) -> str:
+    """A start request on a dataset already stored, found by name or SHA-256 (data identity,
+    tools.storage listing). Used by the Pipeline workflow: it files this and exits; the watcher
+    and the interface do the rest. A fault (test runs only) breaks the serving image on purpose."""
+    if fault and not is_test:
+        raise containers.PipelineError("a fault is for a test run only (--test)")
+    found = (runner or DockerRunner()).find_dataset(dataset)
+    if found["status"] != "found":
+        raise containers.PipelineError(found["reason"])
+    code = build_images() if build else {"git_commit": None, "git_dirty": None, "image_id": None}  # tests
+    run_id = rr.new_run_id("agentic")
+    trigger = containers.trigger(by, is_test) | {"code": code} | ({"fault": fault} if fault else {})
+    RunDir(root, run_id).write("start.json", {"run_id": run_id, "name": found["name"], "sha256": found["dataset"]["sha256"],
+                                              "dataset": found["dataset"], "trigger": trigger,
+                                              "requested_at": rr.utc_now()})
+    RunDir(root, run_id).event(f"start requested by {trigger['by']} ({trigger['via']}): stored dataset {found['name']}"
+                               + (" (test run)" if is_test else "") + (f", fault {fault}" if fault else ""))
+    return run_id
+
+
 def start_inputs(start: dict) -> dict:
     """What the data container receives to start the run: the file itself, checked against
-    the hash taken when the start was requested; or, for an interface upload, its reference
-    (the data step reads it from the mailbox and checks the hash)."""
+    the hash taken when the start was requested; for an interface upload, its reference (the
+    data step reads it from the mailbox and checks the hash); for a dataset already stored, its
+    reference."""
+    if "dataset" in start:
+        return {"run_id": start["run_id"], "start": {"dataset": start["dataset"], "trigger": start["trigger"]}}
     if "upload" in start:
         return {"run_id": start["run_id"], "start": {"upload": start["upload"], "trigger": start["trigger"]}}
     data = Path(start["csv"]).read_bytes()
@@ -256,6 +294,12 @@ def main(argv=None) -> int:
     start.add_argument("--by", help="who starts the run (default: git user.name)")
     start.add_argument("--test", action="store_true", help="a test run: its audit records say is_test, and "
                                                            "analysis leaves it out by default")
+    stored = sub.add_parser("start-stored", help="ask the watcher to start a run on a dataset already stored")
+    stored.add_argument("dataset", help="the file's name or its SHA-256")
+    stored.add_argument("--by", required=True, help="the approver: who starts the run")
+    stored.add_argument("--test", action="store_true", help="a test run (see start)")
+    stored.add_argument("--fault", choices=("crash", "wrong_scores"), help="test runs only: break the serving image on "
+                                                                           "purpose, to see the automatic rollback")
     sub.add_parser("status", help="every run and where it stands")
     for name in ("show", "retry"):
         sub.add_parser(name).add_argument("run_id")
@@ -268,6 +312,9 @@ def main(argv=None) -> int:
         if args.command == "start":
             run_id = request_start(args.csv, args.by, is_test=args.test)
             print(f"{run_id}: start requested; the watcher (python -m host.watcher) starts it")
+        elif args.command == "start-stored":
+            run_id = request_stored_start(args.dataset, args.by, is_test=args.test, fault=args.fault)
+            print(f"{run_id}: start requested; the watcher (python -m host.watcher --interface) starts it")
         elif args.command == "status":
             for run in run_dirs():
                 failed = " [FAILED: retry with python -m host.runs retry]" if run.read("failed.json") else ""

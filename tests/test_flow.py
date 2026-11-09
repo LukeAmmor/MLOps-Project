@@ -17,8 +17,8 @@ from host.decide import decide
 from host.runs import RunDir, start_inputs
 from host.watcher import Watcher
 from pipeline import flow, steps, tasks
-from tests.fakes import MemoryS3
-from tools import audit
+from tests.fakes import COMMIT, FakeCluster, MemoryS3, image
+from tools import audit, registry, release
 from tools.model_file import load_model
 
 RUN_A = "agentic-20261106T090000Z-a1a1a1"
@@ -63,7 +63,8 @@ SCRIPT = [  # (step, option, parameters): the person's decisions, in order
     ("train", "train_and_evaluate", {}),
     ("gate", "approve_registration", {}),
     ("registry", "register_candidate", {}),
-    ("release", "finish_without_release", {}),
+    ("release", "deploy_canary", {}),
+    ("promote", "promote_model", {}),
 ]
 
 
@@ -74,10 +75,23 @@ class InProcess:
         self.s3, self.mlflow, self.llm = MemoryS3(), mlflow_client, llm
         self.db = tmp_path / "state" / "graph.sqlite"
         self.calls = []
+        self.cluster = FakeCluster({})
+        self.image_kind = "good"     # what the serving image built next does (tests/fakes.py FakeCluster)
 
     def ctx(self, identity):
         return flow.Ctx(identity=identity, s3=lambda: self.s3, mlflow=lambda: self.mlflow, db_path=self.db,
-                        llm=(lambda **_: self.llm) if self.llm else None)
+                        llm=(lambda **_: self.llm) if self.llm else None,
+                        cluster=lambda: self.cluster, sleep=lambda _: None)
+
+    def build_release(self, run_id, by, fault):
+        """What host/release.py prepare_image does: the checked files become a serving image."""
+        self.calls.append(("build_release", by))
+        prepared = release.prepared(self.s3, run_id)
+        ref = image("a" if self.cluster.images == {} else "b")
+        self.cluster.images[ref] = {"kind": self.image_kind, "model_bytes": base64.b64decode(prepared["model_b64"]),
+                                    "git_commit": COMMIT, "schema": json.loads(base64.b64decode(prepared["schema_b64"]))}
+        return {"deployment_id": "deploy-20261108T120000Z-0a0b0c", "image": {"ref": ref, "git_commit": COMMIT, "fault": fault},
+                "phases": []}
 
     def _container(self, fn, identity, inputs):
         inputs = json.loads(json.dumps(inputs))
@@ -127,7 +141,7 @@ def setup(tmp_path, mlflow_client):
     return runner, runs, tmp_path
 
 
-def request(runs, tmp_path, run_id, data: bytes) -> RunDir:
+def request(runs, tmp_path, run_id, data: bytes, is_test: bool = True) -> RunDir:
     """What host/runs.py request_start files (without building images)."""
     import hashlib
 
@@ -136,7 +150,8 @@ def request(runs, tmp_path, run_id, data: bytes) -> RunDir:
     run = RunDir(runs, run_id)
     run.write("start.json", {"run_id": run_id, "csv": str(csv), "name": "churn.csv",
                              "sha256": hashlib.sha256(data).hexdigest(),
-                             "trigger": {"by": "Tester", "via": "manual", "code": {}, "is_test": True},
+                             "trigger": {"by": "Tester", "via": "manual", "code": {"git_commit": COMMIT},
+                                         "is_test": is_test},
                              "requested_at": "now"})
     return run
 
@@ -169,16 +184,17 @@ def test_a_full_run_driven_by_scripted_decisions(setup):
     run_script(watcher, run, runner)
 
     view = run.read("view.json")
-    assert view["status"] == "finished" and view["outcome"]["step"] == "release"
+    assert view["status"] == "finished" and view["outcome"]["step"] == "promote"
     records = view["audit"]
-    assert [r["step"] for r in records] == list(flow.ORDER) and [r["seq"] for r in records] == list(range(1, 9))
+    assert [r["step"] for r in records] == list(flow.ORDER) and [r["seq"] for r in records] == list(range(1, 10))
     for record, (step, option, _) in zip(records, SCRIPT):
         audit.validate(record)
         assert record["decision"]["option"] == option and record["decision"]["by"] == "Amine Ammor"
         assert record["followed_agent"] == "no_recommendation" and record["recommendation"]["source"] == "fail_safe"
         assert record["is_test"] is True                                     # the trigger says test
         assert record["recommendation"]["ranked"] == [] and record["result"]["status"] == "completed"
-        assert [o["option"] for o in record["options"]][-1] == "stop_run"   # offered at every step
+        last = [o["option"] for o in record["options"]][-1]
+        assert last == ("reject_promotion" if step == "promote" else "stop_run")   # no plain stop with a canary up
     # the fail-safe shows the step's whole catalog: every model of the task, unranked
     assert [o["option"] for o in records[3]["options"]] == ["logistic_regression", "random_forest",
                                                             "hist_gradient_boosting", "stop_run"]
@@ -206,7 +222,9 @@ def test_a_full_run_driven_by_scripted_decisions(setup):
         ("advance", "training"),   # train decision; stops before the gate (qa)
         ("advance", "qa"), ("advance", "qa"),
         ("advance", "registry"), ("advance", "registry"),
-        ("advance", "release"), ("advance", "release"),
+        ("advance", "release"),    # release up to its DECIDE (after the host built the image)
+        ("advance", "release"),    # release decision: the canary; promote up to its DECIDE
+        ("advance", "release"),    # promote decision; a test run ends here, nothing goes in the registry
     ]
     assert {c[1] for c in runner.calls if c[0] == "check_decision"} == {"data", "training", "qa", "registry",
                                                                          "release"}
@@ -215,11 +233,11 @@ def test_a_full_run_driven_by_scripted_decisions(setup):
     keys = runner.s3.keys("reports")
     assert [k for k in keys if "/audit/" in k] == [f"runs/{RUN_A}/audit/{r['seq']:02d}-{r['step']}.json"
                                                     for r in records]
-    assert run.read("audit_stored.json") == list(range(1, 9))
+    assert run.read("audit_stored.json") == list(range(1, 10))
     audit_run = runner.mlflow.search_runs([runner.mlflow.get_experiment_by_name(audit.EXPERIMENT).experiment_id],
                                           filter_string=f"tags.run_id = '{RUN_A}'")[0]
-    assert len(runner.mlflow.list_artifacts(audit_run.info.run_id, "audit")) == 8
-    assert audit_run.info.status == "FINISHED"     # closed by the release record
+    assert len(runner.mlflow.list_artifacts(audit_run.info.run_id, "audit")) == 9
+    assert audit_run.info.status == "FINISHED"     # closed by the promote record
 
     # what the run produced: cleaned and split data, a scored model, a registered candidate
     results = {r["step"]: r["result"]["summary"] for r in records}
@@ -303,7 +321,7 @@ def test_the_watcher_stopped_after_a_container_resumes_correctly(setup):
     run_script(second, run, runner, SCRIPT[2:])
     assert run.read("view.json")["status"] == "finished"
     keys = [k for k in runner.s3.keys("reports") if "/audit/" in k]
-    assert len(keys) == 8 and all(len(runner.s3.versions[("reports", k)]) == 1 for k in keys)   # each stored once
+    assert len(keys) == 9 and all(len(runner.s3.versions[("reports", k)]) == 1 for k in keys)   # each stored once
 
 
 def test_the_watcher_stopped_while_a_container_works_resumes_correctly(setup, monkeypatch):
@@ -569,13 +587,277 @@ def test_a_regression_dataset_goes_through_the_same_graph(setup):
                   "transforms": [{"tool": "encode", "params": {"columns": ["district"], "method": "onehot"}}]}),
               ("split", "split", {}), ("model", "hist_gradient_boosting_regressor", {}),
               ("train", "train_and_evaluate", {}), ("gate", "approve_registration", {}),
-              ("registry", "register_candidate", {}), ("release", "finish_without_release", {})]
+              ("registry", "register_candidate", {}), ("release", "deploy_canary", {}),
+              ("promote", "promote_model", {})]
     run_script(watcher, run, runner, script)
     view = run.read("view.json")
     assert view["status"] == "finished"
     summary = {r["step"]: r["result"]["summary"] for r in view["audit"]}
     assert summary["cleaning"]["row_operations"][0]["removed_by_reason"] == {"missing": 0, "not_a_number": 1}
     assert summary["train"]["metrics"]["r2"] > 0.8 and summary["split"]["stratified"] is False
+
+
+# --- Block N: the canary and the promotion ---------------------------------------------------------
+
+UNTIL_RELEASE = SCRIPT[:7]
+
+
+def paused_at_promote(setup, kind="good", is_test=True):
+    runner, runs, tmp_path = setup
+    runner.image_kind = kind
+    run = request(runs, tmp_path, RUN_A, churn_csv(), is_test=is_test)
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, SCRIPT[:8])
+    return runner, run, watcher
+
+
+def registry_files(runner) -> list[str]:
+    return [k for k in runner.s3.keys("models") if k.endswith(("approval.json", "production.json"))]
+
+
+def test_the_release_step_shows_the_image_and_touches_nothing_before_the_decision(setup):
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, UNTIL_RELEASE)
+    view = run.read("view.json")
+    assert view["step"] == "release" and view["status"] == "waiting_decision"
+    assert view["pending"]["payload"]["facts"]["image"] == image("a")
+    assert ("build_release", "Tester") in runner.calls and runner.cluster.calls == []
+    assert [o["option"] for o in view["pending"]["payload"]["options"]] == ["deploy_canary", "stop_run"]
+
+
+def test_the_person_sees_the_checks_and_cannot_stop_with_a_canary_up(setup):
+    runner, run, _ = paused_at_promote(setup)
+    view = run.read("view.json")
+    assert view["step"] == "promote" and view["status"] == "waiting_decision"
+    payload = view["pending"]["payload"]
+    assert [o["option"] for o in payload["options"]] == ["promote_model", "reject_promotion"]
+    assert payload["facts"]["checks_passed"] == 4 and payload["facts"]["checks_failed"] == 0
+    assert "every check" in payload["summary"]
+    assert runner.cluster.calls == [("apply", release.CANARY, 1, image("a"))]   # the canary, nothing else
+    assert decide_as(run, runner, "stop_run", {"reason": "no"})["status"] != "valid"
+
+
+def test_a_failed_canary_is_rolled_back_recorded_and_ends_the_run(setup):
+    runner, run, _ = paused_at_promote(setup, kind="wrong_scores")
+    view = run.read("view.json")
+    assert view["status"] == "stopped" and view["outcome"]["step"] == "release"
+    assert view["outcome"]["reason"].startswith("rolled_back") and view["outcome"]["by"] == "the canary checks"
+    last = view["audit"][-1]
+    assert last["step"] == "release" and last["result"]["status"] == "stopped"
+    assert last["result"]["summary"]["canary"] == "rolled_back"
+    assert runner.cluster.calls[-1] == ("scale", release.CANARY, 0)
+    [key] = [k for k in runner.s3.keys("reports") if k.startswith("deployments/")]
+    report = json.loads(runner.s3.get_object(Bucket="reports", Key=key)["Body"].read())
+    assert report["outcome"]["status"] == "rolled_back" and report["decision"]["decided_by"] == "fixed_rules"
+    assert registry_files(runner) == []
+
+
+def test_a_promotion_is_written_to_the_registry_by_the_registry_identity(setup):
+    runner, run, watcher = paused_at_promote(setup, is_test=False)
+    assert decide_as(run, runner, "promote_model", {})["status"] == "valid"
+    drain(watcher)
+    view = run.read("view.json")
+    assert view["status"] == "finished" and view["outcome"]["reason"].startswith("promoted")
+    assert runner.calls[-3:][0] != ("advance", "registry") and ("advance", "registry") == [
+        c for c in runner.calls if c[0] == "advance"][-1]
+    assert registry.status(runner.s3, RUN_A) == "approved"
+    approval = registry.read_approval(runner.s3, RUN_A)
+    assert approval["approver"] == "Amine Ammor" and approval["decision"] == "approve"
+    assert registry.get_production(runner.s3)["run_id"] == RUN_A
+    assert ("apply", release.STABLE, release.STABLE_REPLICAS, image("a")) in runner.cluster.calls
+    report_key = next(k for k in runner.s3.keys("reports") if k.startswith("deployments/"))
+    report = json.loads(runner.s3.get_object(Bucket="reports", Key=report_key)["Body"].read())
+    assert report["outcome"]["status"] == "promoted" and report["decision"]["decided_by"] == "person:Amine Ammor"
+
+
+def test_a_refused_promotion_removes_the_canary_and_records_the_reason(setup):
+    runner, run, watcher = paused_at_promote(setup, is_test=False)
+    assert decide_as(run, runner, "reject_promotion", {"reason": "the demo is on Friday"})["status"] == "valid"
+    drain(watcher)
+    view = run.read("view.json")
+    assert view["status"] == "stopped" and view["outcome"]["reason"].startswith("rolled_back: the demo is on Friday")
+    assert view["audit"][-1]["result"]["status"] == "completed"   # the step did what the person asked
+    assert runner.cluster.calls[-1] == ("scale", release.CANARY, 0)
+    assert registry.status(runner.s3, RUN_A) == "rejected" and registry.get_production(runner.s3) is None
+
+
+def test_refusing_needs_a_reason(setup):
+    runner, run, _ = paused_at_promote(setup)
+    assert decide_as(run, runner, "reject_promotion", {})["status"] != "valid"
+
+
+@pytest.mark.parametrize("option, params, status", [("promote_model", {}, "finished"),
+                                                    ("reject_promotion", {"reason": "only a test"}, "stopped")])
+def test_a_test_run_never_writes_the_registrys_approval_or_production(setup, option, params, status):
+    runner, run, watcher = paused_at_promote(setup)
+    assert decide_as(run, runner, option, params)["status"] == "valid"
+    drain(watcher)
+    assert run.read("view.json")["status"] == status
+    assert registry_files(runner) == [] and registry.get_production(runner.s3) is None
+    assert ("advance", "registry") == [c for c in runner.calls if c[0] == "advance"][-4]   # the registry step only
+
+
+def test_the_production_node_may_be_repeated_after_a_crash(setup):
+    runner, run, watcher = paused_at_promote(setup, is_test=False)
+    assert decide_as(run, runner, "promote_model", {})["status"] == "valid"
+    drain(watcher)
+    state = {"run_id": RUN_A, "promotion": {"decision": "approve", "by": "Amine Ammor", "reason": "r"}}
+    updates = flow._production(runner.ctx("registry"))(state)   # the write happened, the checkpoint did not
+    assert updates["promotion"]["written_at"]
+
+
+def test_the_production_node_runs_only_with_the_registry_identity(setup):
+    runner, _, _ = paused_at_promote(setup, is_test=False)
+    state = {"run_id": RUN_A, "promotion": {"decision": "approve", "by": "A", "reason": "r"}}
+    with pytest.raises(flow.FlowError, match="registry identity"):
+        flow._production(runner.ctx("release"))(state)
+
+
+def test_a_failed_image_build_stops_the_run_and_says_why(setup):
+    from host.containers import PipelineError
+
+    runner, runs, tmp_path = setup
+
+    def broken(run_id, by, fault):
+        raise PipelineError("image build or push failed: no space left")
+
+    runner.build_release = broken
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, UNTIL_RELEASE)
+    failed = run.read("failed.json")
+    assert failed["step"] == "release" and "no space left" in failed["error"]
+    assert runner.cluster.calls == []
+
+
+def test_the_smoke_sample_is_stored_with_the_candidate_and_matches_the_model(setup):
+    runner, run, _ = paused_at_promote(setup)
+    metadata = json.loads(runner.s3.get_object(Bucket="models", Key=f"candidates/{RUN_A}/metadata.json")["Body"].read())
+    assert metadata["smoke"]["key"] == f"candidates/{RUN_A}/smoke.json"
+    assert metadata["git_commit"] == COMMIT
+    schema = metadata["schema"]
+    assert set(schema["features"]) == {"age", "income", "city", "plan_code", "group"}
+    assert set(schema["nullable"]) == {"age", "city", "plan_code", "group"}   # imputed or encoded, not income
+    assert schema["categories"]["city"] == ["Fes", "Rabat", "Tanger"]
+    sample = release.load_smoke(runner.s3, RUN_A)
+    assert len(sample["records"]) == 6 and {a["class"] for a in sample["expected"]} <= {"no", "yes"}
+
+
+def stored_start(runner, runs, name="churn.csv", **kwargs):
+    """What the Pipeline workflow does: the file is already stored; only the request is filed."""
+    import hashlib
+
+    from host.runs import request_stored_start
+    from pipeline.ingest import load_csv, store_raw
+
+    data = churn_csv()
+    _, info = load_csv(data, name)
+    raw = store_raw(runner.s3, data, info)
+    runner.find_dataset = lambda wanted: tasks.task_find_dataset({"dataset": wanted}, s3=runner.s3)["outputs"]
+    assert raw["sha256"] == hashlib.sha256(data).hexdigest()
+    return request_stored_start(name, "Amine Ammor", runs, runner=runner, build=False, **kwargs), raw
+
+
+def test_a_run_starts_from_a_stored_dataset_as_the_workflow_asks(setup):
+    runner, runs, _ = setup
+    run_id, raw = stored_start(runner, runs, is_test=True)
+    assert runner.calls == []                                # filing the request starts no container
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    drain(watcher)
+    run = RunDir(runs, run_id)
+    view = run.read("view.json")
+    assert view["status"] == "waiting_decision" and view["step"] == "ingest"
+    assert run.read("start.json")["sha256"] == raw["sha256"]
+    assert run.read("start.json")["trigger"]["by"] == "Amine Ammor" and run.read("start.json")["trigger"]["is_test"]
+
+
+def test_a_stored_start_is_refused_when_the_dataset_is_not_found(setup):
+    from host.containers import PipelineError
+    from host.runs import request_stored_start
+
+    runner, runs, _ = setup
+    runner.find_dataset = lambda wanted: tasks.task_find_dataset({"dataset": wanted}, s3=runner.s3)["outputs"]
+    with pytest.raises(PipelineError, match="no stored dataset named"):
+        request_stored_start("nothing.csv", "Amine Ammor", runs, runner=runner, build=False)
+    assert not runs.exists() or not list(runs.iterdir())
+
+
+def test_a_fault_is_for_a_test_run_only(setup):
+    from host.containers import PipelineError
+
+    runner, runs, _ = setup
+    with pytest.raises(PipelineError, match="test run only"):
+        stored_start(runner, runs, fault="wrong_scores")
+
+
+def test_a_test_run_with_a_fault_breaks_only_its_own_image(setup):
+    runner, runs, _ = setup
+    run_id, _ = stored_start(runner, runs, is_test=True, fault="wrong_scores")
+    built = []
+    real = runner.build_release
+    runner.build_release = lambda run, by, fault: built.append((by, fault)) or real(run, by, fault)
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, RunDir(runs, run_id), runner, UNTIL_RELEASE)
+    assert built == [("Amine Ammor", "wrong_scores")]
+
+
+def test_the_watcher_announces_a_pause_with_its_page_a_failure_and_the_end(setup, monkeypatch):
+    from host import containers, notify
+
+    posted = []
+    monkeypatch.setattr(containers, "announce", lambda content, enabled=True: posted.append(content))
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None, notify_enabled=True, mailbox=NoSyncMailbox())
+    watcher.resync()
+    run_script(watcher, run, runner, SCRIPT)
+    assert any(f"step ingest: {notify.APPROVAL_UI_URL}/?page=pause&run={RUN_A}" in p for p in posted)
+    assert any(f"step promote: {notify.APPROVAL_UI_URL}/?page=pause&run={RUN_A}" in p for p in posted)
+    assert "finished" in posted[-1]
+
+    posted.clear()
+    other = request(runs, tmp_path, RUN_B, b"not,a,table\n")
+    other.write("failed.json", {})            # the first run does not matter here
+    other.remove("failed.json")
+    runner.advance = lambda identity, inputs: {"status": "failed", "result": None, "error": "boom"}
+    drain(watcher)
+    assert len(posted) == 1 and "FAILED at start: boom" in posted[0]
+
+
+class NoSyncMailbox:
+    def sync(self, wait_s):
+        return False
+
+
+@pytest.mark.parametrize("webhook, flag, posts", [("https://discord.invalid/x", [], True),
+                                                  (None, [], False),
+                                                  ("https://discord.invalid/x", ["--no-notify"], False)])
+def test_discord_is_on_by_default_when_the_webhook_is_set(monkeypatch, tmp_path, webhook, flag, posts):
+    from host import containers, notify, watcher as watcher_module
+
+    seen = {}
+
+    class FakeWatcher:
+        def __init__(self, runner, notify_enabled, mailbox):
+            seen["enabled"] = notify_enabled
+
+        def run_forever(self, poll, once):
+            pass
+
+    monkeypatch.setattr(watcher_module, "Watcher", FakeWatcher)
+    monkeypatch.setattr(watcher_module, "RUNS_DIR", tmp_path)
+    monkeypatch.setattr(watcher_module, "DockerRunner", lambda: None)
+    monkeypatch.setattr(containers, "check_services", lambda: None)
+    monkeypatch.setattr(notify, "webhook_url", lambda path: webhook)
+    assert watcher_module.main(["--once", *flag]) == 0
+    assert seen["enabled"] is posts
 
 
 # --- Block L: the agents in the graph --------------------------------------------------------------
@@ -610,7 +892,8 @@ AGENT_SCRIPT = {
     "train": {"explanation": "The model is trained on the training rows and compared with a dummy baseline."},
     "gate": {"explanation": "The gate passed; the model scores 0.999 on the main metric."},   # invented
     "registry": {"explanation": "Registering does not put the model in production."},
-    "release": {"explanation": "The run ends here without a release."},
+    "release": {"explanation": "The canary is checked before any promotion."},
+    "promote": {"explanation": "Every check passed; the decision is yours."},
 }
 
 
@@ -678,7 +961,8 @@ def test_agents_recommend_and_the_record_says_whether_the_person_followed(setup)
     assert followed == [("ingest", "yes", 1, "recommendation"), ("cleaning", "edited", None, "recommendation"),
                         ("split", "no", 2, "recommendation"), ("model", "yes", 1, "chat"),
                         ("train", "no_recommendation", None, None), ("gate", "no_recommendation", None, None),
-                        ("registry", "no_recommendation", None, None), ("release", "no_recommendation", None, None)]
+                        ("registry", "no_recommendation", None, None), ("release", "no_recommendation", None, None),
+                        ("promote", "no_recommendation", None, None)]
     by_step = {r["step"]: r for r in records}
     # against the first ranking (before the chat): the model step's random forest was not in it
     assert [r["first_ranking"] for r in records[:4]] == [
@@ -698,7 +982,7 @@ def test_agents_recommend_and_the_record_says_whether_the_person_followed(setup)
     # the ingest decision retyped plan_code and left signup and source out of the model
     assert by_step["cleaning"]["result"]["summary"]["features"] == 5
     assert runner.llm.calls == ["ingest", "cleaning", "split", "model", ("model", "chat"), "train", "gate",
-                                "registry", "release"]
+                                "registry", "release", "promote"]
 
 
 def test_a_failing_agent_never_blocks_the_run(setup):

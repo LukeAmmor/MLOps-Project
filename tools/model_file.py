@@ -1,6 +1,7 @@
 """The model file contract, shared by training, the registry, QA, release and the
-serving image (serving/app.py): which columns a model reads, how a model file is
-written, and which files may be loaded.
+serving image (serving/app.py): how a model file is written, which files may be loaded,
+and how a model answers for a record (the same code at training and in the serving image,
+so the outputs the canary is compared with are computed the way the pod computes them).
 
 No storage or MLflow import, so the serving image carries only what predicting
 needs (NumPy, pandas, scikit-learn, skops) and loads a model exactly as the
@@ -20,24 +21,13 @@ import pandas as pd
 import skops.io as sio
 from sklearn.base import BaseEstimator, OneToOneFeatureMixin, TransformerMixin
 
-# Every column of the canonical table except id (an identifier), sex (the sensitive
-# feature, used only to measure fairness) and the target. See tools/training.py.
-FEATURES = [
-    "limit_bal", "education", "marriage", "age",
-    "pay_1", "pay_2", "pay_3", "pay_4", "pay_5", "pay_6",
-    "bill_amt1", "bill_amt2", "bill_amt3", "bill_amt4", "bill_amt5", "bill_amt6",
-    "pay_amt1", "pay_amt2", "pay_amt3", "pay_amt4", "pay_amt5", "pay_amt6",
-]
-CATEGORICAL = ["education", "marriage"]
-
 MODEL_FORMAT = "skops"
 
 # Types a model file may contain beyond skops' default trust (scikit-learn estimators,
 # NumPy and builtins); anything else makes load_model refuse the file. Exactly what the
-# fitted models need: the first three for the credit model of tools/training.py (until
-# Block L), the others for every catalog model (pipeline/catalog/; the test
-# test_catalog.py::test_every_catalog_model_round_trips collects them): the trees of the
-# forests, the dtype the encoders store, and the two catalog steps defined below.
+# fitted models need (pipeline/catalog/; the test
+# test_catalog.py::test_every_catalog_model_round_trips collects them): the boosted and forest
+# trees, the dtype the encoders store, and the two catalog steps defined below.
 TRUSTED_TYPES = frozenset({
     "functools.partial",
     "sklearn.ensemble._hist_gradient_boosting.predictor.TreePredictor",
@@ -115,16 +105,19 @@ class OutlierClipper(OneToOneFeatureMixin, TransformerMixin, BaseEstimator):
         return np.clip(np.asarray(X, dtype="float64"), self.lower_, self.upper_)
 
 
-def features(df: pd.DataFrame) -> pd.DataFrame:
-    missing = [c for c in FEATURES if c not in df.columns]
-    if missing:
-        raise ValueError(f"missing feature columns {missing}")
-    return df[FEATURES]
+def records_frame(records: list[dict], schema: dict) -> pd.DataFrame:
+    """Records (one dict per row, keyed by column) as the table a model reads."""
+    return pd.DataFrame(records, columns=schema["features"])
 
 
-def predict_scores(model, df: pd.DataFrame) -> np.ndarray:
-    """Predicted probability of default for each row."""
-    return model.predict_proba(features(df))[:, 1]
+def predict_outputs(model, frame: pd.DataFrame, schema: dict) -> list[dict]:
+    """What the model answers for each row: {"class", "probabilities": {class: p}} for a
+    classification, {"value"} for a regression."""
+    if schema["task_type"] == "regression":
+        return [{"value": float(v)} for v in model.predict(frame)]
+    classes = [str(c) for c in model.classes_]
+    return [{"class": str(label), "probabilities": {c: float(p) for c, p in zip(classes, row)}}
+            for label, row in zip(model.predict(frame), model.predict_proba(frame))]
 
 
 def prediction_fingerprint(scores) -> str:

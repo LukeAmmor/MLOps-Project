@@ -24,7 +24,7 @@ TRANSFORMS = {"impute", "clip_outliers", "encode", "scale", "drop_columns"}
 CLASSIFIERS = {"logistic_regression", "random_forest", "hist_gradient_boosting"}
 REGRESSORS = {"ridge", "random_forest_regressor", "hist_gradient_boosting_regressor"}
 ACTIONS = {"choose_target", "cleaning_plan", "train_and_evaluate", "approve_registration", "register_candidate",
-           "finish_without_release", "stop_run"}
+           "deploy_canary", "promote_model", "reject_promotion", "stop_run"}
 METRICS = {"binary": {"roc_auc", "f1_macro", "balanced_accuracy"},
            "multiclass": {"roc_auc_macro", "f1_macro", "balanced_accuracy"},
            "regression": {"rmse", "mae", "r2"}}

@@ -211,7 +211,7 @@ def _locked(state: dict, did: str) -> str | None:
     return None
 
 
-EXPLAIN_STEPS = ("train", "gate", "registry", "release")
+EXPLAIN_STEPS = ("train", "gate", "registry", "release", "promote")
 
 
 def send(s3, state: dict, payload: dict, did: str, by: str, kind: str, **fields) -> bool:
@@ -280,15 +280,18 @@ def recommendation_section(s3, state, payload, did, by, locked) -> None:
 
 
 def confirm_section(s3, state, payload, did, by, locked) -> None:
-    """Explaining steps (train, gate, registry, release): go on with the step's option, or stop."""
+    """Explaining steps: go on with the step's option(s), or stop. An option that needs a reason
+    (reject_promotion) gets a box for it, and its button stays off until the reason is written."""
     main = [o for o in payload["options"] if o["option"] != "stop_run"]
     if not main:
         st.error("This step offers no way forward: stop the run below (tab Stop the run).")
     for option in main:
-        st.markdown(f"**{option['option'].replace('_', ' ')}**: {option['description']}")
-        if st.button(f"Confirm: {option['option'].replace('_', ' ')}", key=f"{did}-confirm-{option['option']}",
-                     type="primary", disabled=bool(locked)):
-            decide(s3, state, payload, did, by, option["option"], {})
+        name, needs_reason = option["option"], "reason" in payload["parameters"][option["option"]].get("required", [])
+        st.markdown(f"**{name.replace('_', ' ')}**: {option['description']}")
+        reason = st.text_input("Why?", key=f"{did}-{name}-reason").strip() if needs_reason else ""
+        if st.button(f"Confirm: {name.replace('_', ' ')}", key=f"{did}-confirm-{name}", type="primary",
+                     disabled=bool(locked) or (needs_reason and not reason)):
+            decide(s3, state, payload, did, by, name, {"reason": reason} if needs_reason else {})
 
 
 def catalog_tab(payload: dict) -> None:
@@ -306,9 +309,10 @@ def catalog_tab(payload: dict) -> None:
 
 def decision_section(s3, state, payload, did, by, locked, editable=True) -> None:
     columns = [c["name"] for c in (payload.get("facts") or {}).get("columns") or []]
-    tabs = st.tabs((["Edit or pick another option"] if editable else []) + ["Full catalog", "Custom request",
-                                                                              "Stop the run"])
-    full, custom, stop = tabs[-3:]
+    can_stop = any(o["option"] == "stop_run" for o in payload["options"])
+    tabs = st.tabs((["Edit or pick another option"] if editable else []) + ["Full catalog", "Custom request"]
+                   + (["Stop the run"] if can_stop else []))
+    full, custom = tabs[int(editable)], tabs[int(editable) + 1]
     if editable:
         with tabs[0]:
             edit_tab(s3, state, payload, did, by, locked, columns)
@@ -321,10 +325,11 @@ def decision_section(s3, state, payload, did, by, locked, editable=True) -> None
         if st.button("Log this request", key=f"{did}-custom-send", disabled=not request.strip()):
             if send(s3, state, payload, did, by, "custom", request=request.strip()):
                 st.success("Logged as an unsupported request (not executed).")
-    with stop:
-        reason = st.text_input("Why stop the run here?", key=f"{did}-stop-reason")
-        if st.button("Stop the run", key=f"{did}-stop", disabled=bool(locked) or not reason.strip()):
-            decide(s3, state, payload, did, by, "stop_run", {"reason": reason.strip()})
+    if can_stop:
+        with tabs[-1]:
+            reason = st.text_input("Why stop the run here?", key=f"{did}-stop-reason")
+            if st.button("Stop the run", key=f"{did}-stop", disabled=bool(locked) or not reason.strip()):
+                decide(s3, state, payload, did, by, "stop_run", {"reason": reason.strip()})
 
 
 def edit_tab(s3, state, payload, did, by, locked, columns) -> None:

@@ -83,7 +83,7 @@ def state_key(run_id: str) -> str:
 
 # --- where a run stands (the host writes it into the index, the interface shows it) -------------
 
-STEPS = ("ingest", "cleaning", "split", "model", "train", "gate", "registry", "release")   # tools/audit.py
+STEPS = ("ingest", "cleaning", "split", "model", "train", "gate", "registry", "release", "promote")   # tools/audit.py
 
 
 def run_status(view: dict | None, failed: dict | None = None, decision_filed: bool = False) -> dict:

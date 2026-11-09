@@ -1,6 +1,7 @@
-"""The one way to record a human decision on a run awaiting approval: the command line
-(host/approve.py). (The Block H interface called it too; Block M replaced that page with the
-registry and release steps of the graph. Promotion approval at release returns in Block N.)
+"""The command line's way to record a human decision on a run awaiting approval
+(host/approve.py), kept as the fallback for runs registered before the graph's promote step
+existed. A run of the graph records its decision at that step (pipeline/flow.py), with the
+same registry function.
 
 Two steps, always in this order:
   1. the registry decision (tools.registry.record_approval): refused unless the run is

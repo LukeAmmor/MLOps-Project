@@ -6,8 +6,10 @@ a single transform or model (pipeline/flow.py lists which tools each step offers
     train_and_evaluate     train       fit the model and its Dummy baseline on the training rows, score both
     approve_registration   gate        the gate passed and the person approves registering the model
     register_candidate     registry    store the model in the registry as a candidate
-    finish_without_release release    end the run with the model registered, not released
-    stop_run               every step  end the run here, with a reason
+    deploy_canary          release     build done: one pod of the model beside the stable pods, then the checks
+    promote_model          promote     every canary check passed and the person promotes the model
+    reject_promotion       promote     the person refuses: the canary is removed, the stable pods keep serving
+    stop_run               every step but promote  end the run here, with a reason
 
 The split, the models and the row operations and transforms inside cleaning_plan are the
 tools of row_ops.py, models.py and transforms.py. Checks against the data (the target
@@ -54,6 +56,10 @@ class StopParams(Params):
     reason: str = Field(min_length=3, max_length=500, description="why the run stops here")
 
 
+class RejectParams(Params):
+    reason: str = Field(min_length=3, max_length=500, description="why the model is not promoted")
+
+
 register(Tool(
     "choose_target", "action",
     "Confirm the dataset: the target column (what the model predicts), its task type (the detected one, or one "
@@ -85,10 +91,20 @@ register(Tool(
     "file may contain) and its metadata in the registry, as a candidate for release.",
     NoParams))
 register(Tool(
-    "finish_without_release", "action",
-    "End the run with the model registered as a candidate but not released. Releasing (canary deployment on "
-    "Kubernetes) is reconnected in Block N.",
+    "deploy_canary", "action",
+    "Deploy the candidate as a canary on Kubernetes: one pod beside the stable pods, then the checks (ready, health, "
+    "smoke predictions, traffic). If any check fails the canary is rolled back automatically and recorded; if all "
+    "pass, the next step asks a person whether to promote it.",
     NoParams))
+register(Tool(
+    "promote_model", "action",
+    "Promote the canary: the stable pods roll to this model, are checked again, and the canary is retired. The "
+    "approval and the production pointer are recorded in the registry.",
+    NoParams))
+register(Tool(
+    "reject_promotion", "action",
+    "Refuse the promotion: the canary is removed, the stable pods keep serving, the reason is recorded.",
+    RejectParams))
 register(Tool(
     "stop_run", "action",
     "Stop the run at this step, for the reason given. Nothing after this step runs; everything recorded so far "

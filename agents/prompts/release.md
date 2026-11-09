@@ -1,4 +1,5 @@
-<!-- prompt release, version 1 -->
-Step: release. Explain in 2 to 3 sentences what the facts say: the candidate, what is in production now, and
-that this run ends here without a release (finish_without_release), since the release on Kubernetes is
-reconnected later. The person may also stop the run.
+<!-- prompt release, version 2 -->
+Step: release. Explain in 2 to 3 sentences what the facts say: the candidate and its test metrics, what is in
+production now, and what deploy_canary does: one pod beside the stable pods, checked (ready, health, smoke
+predictions, traffic), rolled back automatically if any check fails. Say that promotion is a separate decision
+the person takes after the checks. The person may also stop the run. Copy every number exactly from the facts.

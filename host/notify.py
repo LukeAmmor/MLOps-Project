@@ -1,11 +1,9 @@
 """Discord notifications and CI job summaries (host side, standard library only).
 
-The host announces how each run or release ended: a pipeline run awaiting approval,
-stopped by a rule or failed, from its run record, with the concerns agents raised for the
-approver, in the same message (the run record's message: Block N adapts it, with a
-"waiting for a decision" message, to the new pipeline); a release promoted, rolled back by
-its checks or by an operator, unchanged, refused or failed (host/release.py), with who
-decided, in the same message. The same text goes
+The host announces how each run or release ended: an older run from its run record, with the
+concerns agents raised for the approver; a release rolled back by an operator, refused or
+failed (host/release.py), with who decided. A run of the graph is announced by the watcher
+(host/watcher.py): when it waits for a decision, fails or finishes. The same text goes
 to the GitHub job summary when the process runs in a workflow. The workflows
 (.github/workflows/) post only when a job fails or is cancelled before an orchestrator
 could report (JOB_STATUS: the job's status, failure or cancelled):

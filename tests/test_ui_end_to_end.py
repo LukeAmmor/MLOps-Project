@@ -39,13 +39,13 @@ def test_a_whole_run_through_the_interface(world):
     click(at, f"decide-{world.run().run_id}")
 
     # 1 ingest: the agent's first option
-    assert "Step 1 of 8 · Ingest" in text(at)
+    assert "Step 1 of 9 · Ingest" in text(at)
     click(at, f"{pending(world)}-choose-1")
     words = follow(at, world)
 
     # 2 cleaning: an edited plan the step's container refuses (a column the data does not have),
     # then the agent's first plan
-    assert "Step 2 of 8 · Cleaning plan" in words
+    assert "Step 2 of 9 · Cleaning plan" in words
     did = pending(world)
     click(at, f"{did}-edit-1")
     bad = AGENT_PLAN["transforms"] + [{"tool": "scale", "params": {"columns": ["revenue"], "method": "standard"}}]
@@ -53,12 +53,12 @@ def test_a_whole_run_through_the_interface(world):
     click(at, f"{did}-send")
     words = follow(at, world)
     assert "Decision refused" in at.error[0].value and "revenue" in at.error[0].value
-    assert "Step 2 of 8 · Cleaning plan" in words
+    assert "Step 2 of 9 · Cleaning plan" in words
     click(at, f"{did}-choose-1")
     words = follow(at, world)
 
     # 3 split: a custom request (logged only), then the agent's second option
-    assert "Step 3 of 8 · Split" in words
+    assert "Step 3 of 9 · Split" in words
     did = pending(world)
     at.text_area(key=f"{did}-custom").input("Keep the 2025 customers for testing").run()
     click(at, f"{did}-custom-send")
@@ -68,7 +68,7 @@ def test_a_whole_run_through_the_interface(world):
     words = follow(at, world)
 
     # 4 model: a chat, and the chat's option chosen through the editor
-    assert "Step 4 of 8 · Model choice" in words
+    assert "Step 4 of 9 · Model choice" in words
     did = pending(world)
     at.chat_input(key=f"{did}-ask").set_value("Is there a non-linear option?").run()
     check(at)
@@ -77,14 +77,16 @@ def test_a_whole_run_through_the_interface(world):
     click(at, f"{did}-send")
     words = follow(at, world)
 
-    # 5 to 8: the explaining steps, confirmed one by one
+    # 5 to 9: the explaining steps, confirmed one by one
     for number, step, option in ((5, "Train and evaluate", "train_and_evaluate"),
                                  (6, "Quality gate", "approve_registration"),
-                                 (7, "Registry", "register_candidate"), (8, "Release", "finish_without_release")):
-        assert f"Step {number} of 8 · {step}" in words, step
+                                 (7, "Registry", "register_candidate"),
+                                 (8, "Release (canary)", "deploy_canary"),
+                                 (9, "Promotion", "promote_model")):
+        assert f"Step {number} of 9 · {step}" in words, step
         click(at, f"{pending(world)}-confirm-{option}")
         words = follow(at, world)
-    assert "This run waits for no decision" in words and "finished at step release" in words
+    assert "This run waits for no decision" in words and "finished at step promote" in words
 
     # the audit records: the form's approver on every decision, and the story the pages told
     records = world.view()["audit"]
@@ -94,7 +96,8 @@ def test_a_whole_run_through_the_interface(world):
         ("ingest", "yes", "recommendation"), ("cleaning", "yes", "recommendation"),
         ("split", "no", "recommendation"), ("model", "yes", "chat"),
         ("train", "no_recommendation", None), ("gate", "no_recommendation", None),
-        ("registry", "no_recommendation", None), ("release", "no_recommendation", None)]
+        ("registry", "no_recommendation", None), ("release", "no_recommendation", None),
+        ("promote", "no_recommendation", None)]
     by_step = {r["step"]: r for r in records}
     assert "revenue" in by_step["cleaning"]["rejected"][0]["errors"][0]
     assert by_step["split"]["rejected"][0] | {"at": None} == by_step["split"]["rejected"][0] | {
@@ -110,5 +113,5 @@ def test_a_whole_run_through_the_interface(world):
     click(at, at.button[0].key) if at.button[0].key else at.button[0].click().run()
     check(at)
     words = text(at)
-    assert len(at.subheader) == 8 and "Keep the 2025 customers for testing" in words
+    assert len(at.subheader) == 9 and "Keep the 2025 customers for testing" in words
     assert f"{APPROVER} chose “random forest”: followed the agent (its option 1)" in words

@@ -3,10 +3,9 @@ gate decisions, the human approval and the production pointer."""
 import numpy as np
 import pytest
 
-from tests.fakes import MemoryS3, credit_model_bytes, credit_table, gate_decision, gate_metrics, gate_result
+from tests.fakes import MemoryS3, gate_decision, gate_metrics, gate_result, small_model_bytes, small_table
 from tools import registry
 from tools.storage import IntegrityError, get_json, put_json
-from tools.model_file import predict_scores
 
 RUN_A = "classic-20261024T100000Z-aaaaaa"
 RUN_B = "classic-20261024T110000Z-bbbbbb"
@@ -14,7 +13,7 @@ RUN_B = "classic-20261024T110000Z-bbbbbb"
 
 @pytest.fixture(scope="module")
 def model_bytes():
-    return credit_model_bytes(1500)
+    return small_model_bytes()
 
 
 def metadata(run_id: str) -> dict:
@@ -44,8 +43,7 @@ def test_register_and_load_candidate(model_bytes):
     assert registry.status(s3, RUN_A) == "candidate"
     meta, model = registry.load_candidate(s3, RUN_A)
     assert meta["run_id"] == RUN_A and meta["model"] == refs["model"] and meta["author"] == "tester"
-    df = credit_table(50, seed=9)
-    assert np.isfinite(predict_scores(model, df)).all()
+    assert np.isfinite(model.predict_proba(small_table(50, seed=9)[0])).all()
     with pytest.raises(registry.RegistryError, match="already registered"):
         registry.register_candidate(s3, run_id=RUN_A, model_bytes=model_bytes, metadata=metadata(RUN_A))
 

@@ -1,6 +1,6 @@
 """The watcher: the host-side loop that moves runs forward (standard library only).
 
-    python -m host.watcher [--once] [--poll SECONDS] [--notify] [--interface]
+    python -m host.watcher [--once] [--poll SECONDS] [--no-notify] [--interface]
 
 It never decides and never touches data. It looks at the runs' folders (host/runs.py) and,
 one action at a time (so one run is processed at a time), starts the container that owns
@@ -20,7 +20,9 @@ folders: a decision already applied is filed as such, audit records not yet stor
 stored, a run left between two steps is continued.
 
 Any failure (a container, the recorder) stops that run: failed.json, an event line, and a
-Discord message with --notify. `python -m host.runs retry <run_id>` lets it go on.
+Discord message. `python -m host.runs retry <run_id>` lets it go on. A run pausing for a person
+(with the step and a link to its page), failing or finishing is announced on Discord whenever
+DISCORD_WEBHOOK_URL is set (--no-notify: never).
 
 With --interface (Block M), the watcher also serves the Streamlit interface through its
 mailbox (host/mailbox.py): when idle, a relay container publishes the runs' state and waits
@@ -34,7 +36,7 @@ import sys
 import time
 from pathlib import Path
 
-from host import containers
+from host import containers, notify
 from host.mailbox import IDLE_WAITS, Mailbox
 from host.runs import RUNS_DIR, DockerRunner, RunDir, describe_view, run_dirs, start_inputs
 from tools import run_record as rr
@@ -92,7 +94,7 @@ class Watcher:
         self.settle_decision(run, view)
         self.store_audit(run, view.get("audit") or [])
         if view["status"] == "waiting_decision":
-            where = "in the interface (http://localhost:8501)" if self.mailbox else \
+            where = f"{notify.APPROVAL_UI_URL}/?page=pause&run={run.run_id}" if self.mailbox else \
                 f"python -m host.runs show {run.run_id}"
             self.say(run, f"waiting for a decision at step {view['step']}: {where}", announce=True)
         elif view["status"] in ("finished", "stopped"):
@@ -152,6 +154,11 @@ class Watcher:
                 return run, view["identity"], inputs, decision, view["step"]
         return None
 
+    def needs_image(self, run: RunDir) -> bool:
+        """The release step starts: only the host can build its serving image."""
+        view = run.read("view.json") or {}
+        return view.get("status") == "ready" and view.get("node") == "release_profile"
+
     def tick(self) -> bool:
         """Do one action; False when there was nothing to do."""
         action = self.next_action()
@@ -163,6 +170,10 @@ class Watcher:
         self.say(run, f"{what} ({identity} container)")
         self.sync_mailbox(0)   # the interface shows the run as running before a long container
         try:
+            if self.needs_image(run):
+                trigger = (run.read("start.json") or {}).get("trigger") or {}
+                self.say(run, "building the serving image")
+                inputs = inputs | {"host": self.runner.build_release(run.run_id, trigger.get("by"), trigger.get("fault"))}
             result = self.runner.advance(identity, inputs)
         except containers.PipelineError as e:
             self.fail(run, step, str(e))
@@ -227,7 +238,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m host.watcher", description=__doc__.split("\n\n")[0])
     parser.add_argument("--once", action="store_true", help="do what can be done now, then exit")
     parser.add_argument("--poll", type=float, default=2.0, help="seconds between looks when idle")
-    parser.add_argument("--notify", action="store_true", help="post to Discord when a run waits, ends or fails")
+    parser.add_argument("--no-notify", action="store_true", help="do not post to Discord when a run waits, ends or "
+                                                                  "fails (the default posts if the webhook is set)")
     parser.add_argument("--interface", action="store_true", help="serve the Streamlit interface's mailbox "
                                                                   "(uploads, decisions, chat; host/mailbox.py)")
     args = parser.parse_args(argv)
@@ -243,7 +255,8 @@ def main(argv=None) -> int:
         try:
             runner = DockerRunner()
             box = Mailbox(runner, RUNS_DIR) if args.interface else None
-            Watcher(runner, notify_enabled=args.notify, mailbox=box).run_forever(args.poll, args.once)
+            notify_enabled = not args.no_notify and notify.webhook_url(containers.ENV_FILE) is not None
+            Watcher(runner, notify_enabled=notify_enabled, mailbox=box).run_forever(args.poll, args.once)
         except KeyboardInterrupt:
             print("stopped", file=sys.stderr)
     return 0

@@ -6,7 +6,7 @@ and answers with one tool call:
   - recommending steps (ingest, cleaning, split, model): submit_recommendation, a short
     analysis and 2 to 3 options, best first, each a catalog option, its parameters and a
     one-sentence reason;
-  - explaining steps (train, gate, registry, release): submit_explanation, a short explanation
+  - explaining steps (train, gate, registry, release, promote): submit_explanation, a short explanation
     of the facts; the options stay confirm or stop, unranked.
 Every proposed option is validated against the catalog and the data (the validate function
 the flow passes): an invalid one is dropped and recorded with why. When every option of a
@@ -42,7 +42,7 @@ from agents.llm import LLMError
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
 RECOMMEND_STEPS = ("ingest", "cleaning", "split", "model")
-EXPLAIN_STEPS = ("train", "gate", "registry", "release")
+EXPLAIN_STEPS = ("train", "gate", "registry", "release", "promote")
 NUM_CTX = 8192                 # every agent call: Ollama reloads the model when num_ctx changes
 CALL_TIMEOUT_S = 120           # absorbs a cold model load (about 80 s, see the Ollama notes)
 TIMEOUT_RETRIES = 1            # a call that timed out is sent once more: Ollama can stall for a minute or

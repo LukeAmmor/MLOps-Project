@@ -5,7 +5,7 @@ from approval_ui import view
 
 def test_progress_marks_done_current_and_failed_steps():
     paused = {"code": "paused", "step": "split", "done": 2}
-    assert [s for s, _ in view.progress(paused)] == ["done", "done", "current"] + ["todo"] * 5
+    assert [s for s, _ in view.progress(paused)] == ["done", "done", "current"] + ["todo"] * 6
     failed = {"code": "failed", "step": "train", "done": 4}
     assert view.progress(failed)[4] == ("failed", "Train and evaluate")
     assert view.progress_markdown(paused).startswith(":green[● Ingest]  →  :green[● Cleaning plan]  →  "

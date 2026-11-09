@@ -19,7 +19,7 @@ FOLLOW_TOP_INGEST = [("ingest", "choose_target", {"target": "churn", "kinds": {"
 def test_ingest_pause_shows_the_facts_the_options_and_who_decides(world):
     at, did = at_step(world, "ingest")
     words = text(at)
-    assert "Step 1 of 8 · Ingest" in words and "Which column is the target" in words
+    assert "Step 1 of 9 · Ingest" in words and "Which column is the target" in words
     assert f"Deciding as **{APPROVER}**" in words
     columns = next(f for f in frames(at) if "code-like" in f.columns)
     assert columns.set_index("column").loc["plan_code", "code-like"] == "yes"
@@ -51,7 +51,7 @@ def test_choosing_an_option_sends_it_and_the_step_container_files_it(world):
     world.settle()
     at.run()
     check(at)
-    assert "Step 2 of 8 · Cleaning plan" in text(at)
+    assert "Step 2 of 9 · Cleaning plan" in text(at)
     record = world.view()["audit"][0]
     assert record["followed_agent"] == "yes" and record["decision"]["by"] == APPROVER
 
@@ -137,15 +137,31 @@ def test_explaining_steps_offer_confirm_or_stop_and_show_unsupported_numbers(wor
     assert set(rules["verdict"]) <= {"passed", "off", "not applicable"} and "beats baseline" in set(rules["rule"])
     flags = next(w.value for w in at.warning if "Numbers to check" in w.value)
     assert "0.999 (explanation): not found in the facts, please verify" in flags
-    assert "Step 6 of 8 · Quality gate" in words
+    assert "Step 6 of 9 · Quality gate" in words
     assert [t.label for t in at.tabs] == ["Full catalog", "Custom request", "Stop the run"]   # nothing to edit
     click(at, f"{did}-confirm-approve_registration")
     assert items(world)[-1]["option"] == "approve_registration"
     world.settle()
     at.run()
-    assert "Step 7 of 8 · Registry" in text(at)
+    assert "Step 7 of 9 · Registry" in text(at)
     metrics = next(f for f in frames(at) if "metric" in f.columns)
     assert set(metrics["metric"]) == {"roc_auc", "f1_macro", "balanced_accuracy"}
+
+
+def test_the_promotion_page_shows_both_choices_and_refusing_needs_a_reason(world):
+    at, did = at_step(world, "promote", FOLLOW_TOP_INGEST)
+    words = text(at)
+    assert "Step 9 of 9 · Promotion" in words and "passed every check" in words
+    assert [t.label for t in at.tabs] == ["Full catalog", "Custom request"]             # no plain stop with a canary up
+    assert at.button(key=f"{did}-confirm-reject_promotion").disabled                    # no reason yet
+    assert not at.button(key=f"{did}-confirm-promote_model").disabled
+    at.text_input(key=f"{did}-reject_promotion-reason").input("Not before the demo").run()
+    click(at, f"{did}-confirm-reject_promotion")
+    assert items(world)[-1]["option"] == "reject_promotion"
+    assert items(world)[-1]["params"] == {"reason": "Not before the demo"}
+    world.settle()
+    at.run()
+    assert "rolled_back" in world.view()["outcome"]["reason"]
 
 
 def test_the_chat_answers_and_its_option_can_be_chosen(world):
