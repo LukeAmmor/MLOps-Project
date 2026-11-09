@@ -85,10 +85,11 @@ python3 infra/init_env.py
 # Start core services; init jobs create buckets, RustFS users and MLflow users
 docker compose --env-file .env -f infra/docker-compose.yml up -d --build --wait
 
-# A pipeline run (Block K; Streamlit replaces the decide command in Block M, a Pipeline workflow
-# starts runs in CI in Block N). The watcher moves runs forward; stop it any time, nothing is lost
-python3 -m host.watcher [--notify]                  # in its own terminal; --once: do what can be done, exit
+# A pipeline run. The watcher moves runs forward; stop it any time, nothing is lost. It posts on
+# Discord when a run waits for a person, fails or finishes, if DISCORD_WEBHOOK_URL is set
+python3 -m host.watcher [--interface] [--no-notify] # in its own terminal; --once: do what can be done, exit
 python3 -m host.runs start data.csv [--by "Name"]   # builds the images, files the start request
+python3 -m host.runs start-stored <name or SHA-256> --by "Name"   # a dataset already stored (Pipeline workflow)
 python3 -m host.runs status                         # every run and where it stands
 python3 -m host.runs show <run_id>                  # the pause: facts, the agent's options, the catalog
 python3 -m host.chat <run_id> "a question"          # ask the agent; it answers, may re-rank, runs nothing
@@ -96,7 +97,8 @@ python3 -m host.decide <run_id> <option> ['<JSON parameters>'] --by "Full Name"
 python3 -m host.decide <run_id> --custom "a request in your own words"   # logged, never executed
 python3 -m host.runs retry <run_id>                 # after a failure has been looked at
 
-# Human approval of a run awaiting it: the only way into production (a person's command)
+# A run's model reaches production at its promote step, in the interface. Fallback for the runs
+# registered before that step existed (classic v2 and the Phase 5 runs): records the decision only
 python3 -m host.approve <run_id> --decision approve|reject --approver "Full Name" --reason "..."
 
 # Interface (Streamlit, own identity, localhost only); restarts with Docker once started. The watcher
@@ -109,14 +111,13 @@ docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup pyt
     correct-approver <run_id> --corrected "Name" --corrected-by "Name" --reason "..." --written-by "..."
 
 # Kubernetes, once (operator, admin context of Docker Desktop's cluster): namespace, release
-# identity and Service; writes the release token into .env. Then release an approved model.
-# Ends promoted (exit 0), rolled back by the checks (2), refused (3) or failed (1); posted on
-# Discord. In CI: the Release workflow.
+# identity and Service; writes the release token into .env. A model is released inside its run
+# (steps release and promote). An operator can only roll back (also the Release workflow).
 python3 infra/k8s/setup_cluster.py
-python3 -m host.release deploy [--run <run_id>] [--fault crash|wrong_scores] [--out DIR]
 python3 -m host.release rollback --reason "..."     # stable back to its previous revision
 python3 -m host.release status                      # what the cluster serves
-curl -s localhost:8080/predict -H 'content-type: application/json' -d @serving/example_request.json
+curl -s localhost:8080/schema                       # what a request must carry for the model serving now
+curl -s localhost:8080/predict -H 'content-type: application/json' -d '{"records": [{"<field>": "<value>"}]}'
 
 # Run one step container (same image, each with only its own credentials)
 docker compose --env-file .env -f infra/docker-compose.yml run --rm <data|training|qa|registry|release> <command>
@@ -136,7 +137,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.lock.txt   # once
 |---|---|---|
 | RustFS S3 API | http://localhost:9000 | per-identity keys |
 | Approval interface | http://localhost:8501 | none (localhost only; the approver types their name) |
-| Model API (Kubernetes) | http://localhost:8080 (`/health`, `/ready`, `/model`, `POST /predict`) | none |
+| Model API (Kubernetes) | http://localhost:8080 (`/health`, `/ready`, `/model`, `/schema`, `POST /predict`) | none |
 | Image registry | http://localhost:5001/v2/ (host only) | none |
 | RustFS console | http://localhost:9001/rustfs/console/ | `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` from `.env` |
 | MLflow UI / API | http://localhost:5000 | `MLFLOW_ADMIN_USERNAME` / `MLFLOW_ADMIN_PASSWORD` from `.env` |
@@ -227,16 +228,17 @@ person's decision, or the fixed canary rule). The pipeline image holds `pipeline
 | register | registry | copies a model from MLflow to `models/candidates/<run>/` after checking its hash, with metadata |
 | record_gate_decision | registry | records the QA gate result and decision next to the candidate (made generic in Block L) |
 | approve | registry | records a person's decision; on approve, `models/production.json` points at the candidate |
-| release_prepare, release_deploy, release_rollback, release_failed, release_status | release | see [Release](#release-kubernetes) |
+| find_dataset | data | a dataset already stored, by name or SHA-256 (the Pipeline workflow) |
+| release_prepare, release_rollback, release_failed, release_status | release | see [Release](#release-kubernetes) |
 
-Production changes only through `host/approve.py` (`tools/approval.py`), run by a person: the registry refuses a candidate that did not pass the QA
-gate, records the approval, and moves `models/production.json` (versioned: the promotion history).
+Production changes only by a person's decision: at a run's promote step, or through `host/approve.py` (`tools/approval.py`) for older candidates. The registry refuses a candidate that did not pass the QA
+gate, records the approval, and moves `models/production.json` (versioned: the promotion history). A test run never writes either.
 `tests/test_host.py` checks that the host names only tasks that exist, each in its own step, and that the
 image's dirty-tree check covers everything the image copies.
 
 ## Pipeline graph
 
-The pipeline (`pipeline/flow.py`, `pipeline/steps.py`) is a LangGraph graph of eight steps, each with the
+The pipeline (`pipeline/flow.py`, `pipeline/steps.py`) is a LangGraph graph of nine steps, each with the
 same five stages: PROFILE, RECOMMEND, DECIDE, EXECUTE, RECORD.
 
 | Step | Identity | The person decides |
@@ -248,9 +250,10 @@ same five stages: PROFILE, RECOMMEND, DECIDE, EXECUTE, RECORD.
 | train | training | to train and evaluate (model and Dummy baseline, per-group metrics) |
 | gate | qa | to approve registration, offered only when the gate passed (`configs/quality_gate.yaml`) |
 | registry | registry | to register the model as a candidate (production does not change) |
-| release | release | to finish without a release (the release comes back in Block N) |
+| release | release | to deploy the model as a canary (the serving image is already built); any failed check rolls it back automatically and ends the run |
+| promote | release, then registry | whether to promote the canary, after the agent explains its checks; refusing needs a reason and removes the canary |
 
-`stop_run` (with a reason) is offered at every step. At RECOMMEND the step agent reads the step's facts,
+`stop_run` (with a reason) is offered at every step but promote, where a canary is running and the way out is to refuse it. At RECOMMEND the step agent reads the step's facts,
 its catalog options and the run's earlier decisions (see Step agents below); the full catalog is always
 shown beside its options.
 
@@ -292,32 +295,42 @@ RustFS, write-once, and the approval interface still shows them.
 
 ## Release (Kubernetes)
 
-`python3 -m host.release` runs on the host and holds no credentials; the release step container
-(`tools/release.py`) is the only one with a cluster credential. Release only ever starts from a recorded
-human approval: it never runs as part of a pipeline run. Every release is decided by one fixed canary rule
-(`tools/release.py` `canary_rule`), whatever pipeline produced the run (Phase 6 Block 1, owner's decision;
-before, an agentic run's canary was decided by the release agent).
+A model reaches the cluster inside its run, as two steps of the graph, each after a person's decision
+(`pipeline/steps.py` Release and Promote). The host holds no credentials and only builds the serving image
+(`host/release.py` `prepare_image`, called by the watcher before the release step); the release step container
+(`tools/release.py`) is the only one with a cluster credential. The fixed rule is a floor: any failed canary
+check rolls back with no person needed; passing every check only earns the person's decision.
 
 | Phase | Where | Does |
 |---|---|---|
-| prepare | release container | refuses unless the run (default: the registry's production model) has `approval.json` with decision approve and its model file matches the SHA-256 recorded at registration; hands over the verified file |
-| build, push | host | serving image = serving code + that model file (`serving/Dockerfile`), pushed to the local registry; deployed by digest |
+| prepare | release container | refuses unless a person let the candidate through the gate, its model file matches the SHA-256 recorded at registration, and it has its input schema and smoke sample; hands over the verified files |
+| build, push | host | serving image = serving code + that model file + its input schema (`serving/Dockerfile`), pushed to the local registry; deployed by digest. A failed build stops the run |
 | canary | release container | one canary pod next to the 3 stable pods behind one Service, so about 25% of the traffic once it is ready (the first deployment has no stable version: the canary alone) |
-| checks | release container | canary ready; on every canary pod, health (serves the expected model, image commit and track) and smoke predictions (its scores on 6 synthetic clients equal the registry model's); then 24 requests through the Service: all answered, some by the canary, its answers correct. Stops at the first failure |
+| checks | release container | canary ready; on every canary pod, health (serves the expected model, image commit and track) and smoke predictions (its answers on the candidate's 6 sample rows equal the outputs recorded with it); then 24 requests through the Service: all answered, some by the canary, its answers correct. Stops at the first failure |
 | automatic rollback | release container | after a failed check, at once and before any decision: the canary is scaled to 0, stable untouched and re-checked. A wrong canary never keeps serving |
-| decide | release container | the fixed canary rule: promote only if every check ran and passed, else roll back. After a failed check the decision can only be rollback: `tools/release.py` refuses a promote from whatever decides. Block N adds the owner's approval before a promotion |
+| decide | the person, in the interface | the promote step: the agent explains the checks, the person promotes or refuses. After a failed check the decision can only be rollback: `tools/release.py` refuses a promote from whatever decides |
 | promote / roll back | release container | promote: the stable Deployment rolls to the new version one pod at a time with none down, every stable pod is checked again (if one fails: back to the previous revision), the canary is scaled to 0. Roll back chosen on passing checks: as the automatic rollback |
+| record | registry container | the person's decision into the registry (`approval.json`; a promotion also moves `production.json`). A test run writes neither |
 | report | release container | `reports/deployments/<deployment_id>/report.json`, written once: target and its approval, the pipeline that produced it, image, cluster state before and after, every phase with times, every check, the decision and who made it (reports from before Phase 6 may hold the release agent's concerns, review and release summary), the outcome |
 
-- **Startup check in the pod**: the release step sets `MODEL_SHA256` in the Deployment from the registry;
-  the API refuses to start unless the baked model file has that hash, then loads it with the pipeline's
-  allow-list (`tools/model_file.py`). A pod can serve only the file the registry recorded and a person
-  approved.
-- **Failing-deployment scenarios** (`--fault`, `serving/faults/`): a real serving image plus one layer.
+- **Startup check in the pod**: the release step sets `MODEL_SHA256` and `MODEL_SCHEMA_SHA256` in the
+  Deployment from the registry; the API refuses to start unless the baked files have those hashes, then
+  loads the model with the pipeline's allow-list (`tools/model_file.py`). A pod can serve only the files the
+  registry recorded.
+- **Any dataset**: the API knows no columns. It builds its request from the schema saved with the model:
+  `GET /schema` lists the fields, `POST /predict` takes `{"records": [...]}` (1 to 1000) and answers
+  `{"class", "probabilities"}` or `{"value"}`; a bad field gets a 422 naming the record and the field.
+- **Smoke sample**: 6 rows of the test split with the model's outputs, computed at training
+  (`pipeline/smoke.py`: each class in turn for a classification, evenly spaced along the target for a
+  regression), stored with the candidate. These are the only rows of a dataset the release identity reads.
+- **One Service, one model**: during a canary of another dataset, the stable pods refuse the canary's records
+  and the canary refuses theirs (422): clients get one or the other until the decision. The traffic check counts
+  those refusals apart.
+- **Failing-deployment scenarios** (`host.runs start-stored --test --fault`, `serving/faults/`): a real serving image plus one layer.
   `crash` exits at startup (its entry point names an app object that does not exist, a realistic
   misconfiguration): the canary never becomes ready, never receives traffic, and is rolled back with the
   pod's last log line (`Error loading ASGI app...`) from the pod status. Until Block K it printed a message
-  naming the scenario, which the release agent would have read. `wrong_scores` is healthy and ready but returns 1 - p: only
+  naming the scenario, which the release agent would have read. `wrong_scores` is healthy and ready but its probabilities are reversed (a value is moved): only
   the smoke predictions catch it. The production image never contains this code.
 - **Manual rollback**: `release rollback --reason ...` puts the stable Deployment back on the revision
   before the current one (`kubectl rollout undo`), after re-checking that revision's model approval and
@@ -366,19 +379,18 @@ terminal: `cd ~/actions-runner && ./run.sh`.
 | Workflow | Trigger | Runs | Job result |
 |---|---|---|---|
 | Tests | every push to `main`, or by hand | `tests/run_unit_tests.sh`, then `tests/run_access_tests.sh` (every identity, live stack and cluster) | red on any failure |
-| Release | by hand: `deploy` (a run id or production, optional fault) or `rollback` (a reason) | `host.release`; the canary is decided by the fixed canary rule | green promoted, unchanged or manual rollback; red rolled back by the checks, refused or failed |
+| Pipeline | by hand: a stored dataset (name or SHA-256), the approver, test run or not | files the start request and exits; the watcher and the interface do the rest | red only if the run could not be requested |
+| Release | by hand: a reason | `host.release rollback` | green rolled back; red refused or failed |
 
 To start one: GitHub, Actions, pick the workflow, Run workflow. The Pipeline and Experiment workflows of
-the old direction were removed in Phase 6 Block 1 (tag `classic-final`); a new Pipeline workflow comes in
-Block N (a run that pauses at each human decision and resumes from Streamlit).
+the old direction were removed in Phase 6 Block 1 (tag `classic-final`).
 
 - **Owner only**: the runner is on the owner's PC and a collaborator has write access, so every job
   carries `if: github.actor == 'LukeAmmor'`: anyone else's push or manual start gives a skipped job.
   `tests/test_workflows.py` checks every job of every workflow for exactly this condition.
 
-- **Human approval stays outside CI**: the owner approves or rejects on the host (`host.approve`), then
-  starts the
-  Release workflow, which refuses anything without a recorded approval. No workflow step runs `approve`
+- **Human approval stays outside CI**: a workflow only starts a run or rolls back. Every decision is
+  taken in the interface, or with `host.approve` for older runs. No workflow step runs `approve`
   (`tests/test_workflows.py`).
 - **Triggers**: a push starts the tests, so every change is tested on this machine before anything uses
   it. No trigger on new uploads: it would need polling or a GitHub token stored here.
@@ -417,7 +429,7 @@ The human in the loop at every step (Block M; `approval_ui/`, Streamlit 1.66, ht
 Screenshots of a live run: [`docs/screenshots/`](docs/screenshots/).
 
 - **Runs**: every run with its status in words (paused at step X, running, finished, stopped, failed) and
-  a progress line of the eight steps; a form uploads a CSV (up to 50 MB) with the approver's name, which is
+  a progress line of the nine steps; a form uploads a CSV (up to 50 MB) with the approver's name, which is
   recorded in every decision of that run.
 - **Decision** (one page per pause): the step's facts as tables (columns with kind, missing share,
   code-like flag and warnings; target candidates; missing values by kind with the fill strategies allowed;
@@ -447,8 +459,8 @@ Screenshots of a live run: [`docs/screenshots/`](docs/screenshots/).
 - **Tests**: `tests/test_ui_runs.py`, `test_ui_pause.py`, `test_ui_history.py` (each page driven with
   AppTest against an in-process pipeline), `test_ui_end_to_end.py` (a whole run through the pages with a
   scripted LLM), `test_ui_view.py` (the wording), `test_mailbox.py` (formats, relay, the host side).
-- **Production**: the Block H approve/reject page is gone; registration and release are steps of the run.
-  Promoting a model to production stays a person's command (`host.approve`) until Block N.
+- **Production**: the Block H approve/reject page is gone; registration, release and promotion are steps of
+  the run. `host.approve` stays as the fallback for runs registered before the promote step existed.
 
 ## Step agents
 
