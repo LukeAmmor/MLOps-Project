@@ -821,6 +821,12 @@ def canary(s3, cluster, *, deployment_id: str, run_id: str, image: dict, request
             if smoke is None or target["schema_sha256"] is None:
                 raise ReleaseRefused(f"run {target['run_id']} has no input schema or smoke sample: it cannot be released")
             report["before"] = cluster_state(cluster)
+            # A canary that passed waits for a person, for as long as that takes: another run must not
+            # replace it. The same run may (its step was interrupted and runs again).
+            waiting = report["before"]["canary"]
+            if waiting and waiting["replicas"] and waiting["model_run_id"] != target["run_id"]:
+                raise ReleaseRefused(f"the canary of run {waiting['model_run_id']} is still running and waits for a "
+                                     "decision: decide that run first, then start this one again")
             detail |= {"run_id": target["run_id"], "registration_approved_by": target["approval"]["approver"]}
     except ReleaseRefused as e:
         return finish(report, "refused", str(e))

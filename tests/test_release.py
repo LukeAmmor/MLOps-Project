@@ -319,6 +319,30 @@ def test_conclude_leaves_the_open_report_as_it_was(world):
     assert report == before
 
 
+def test_a_canary_waiting_for_a_person_is_not_replaced_by_another_run(world, models):
+    s3, cluster = world
+    candidate(s3, RUN_B, models[2], decision=None)
+    assert canary(s3, cluster, image("a"))["outcome"] is None                 # RUN_A's canary waits
+    calls = list(cluster.calls)
+    report = canary(s3, cluster, image("c"), run_id=RUN_B)
+    assert report["outcome"]["status"] == "refused" and RUN_A in report["outcome"]["reason"]
+    assert "waits for a decision" in report["outcome"]["reason"] and cluster.calls == calls
+
+
+def test_the_same_run_may_deploy_its_canary_again_after_a_crash(world):
+    s3, cluster = world
+    assert canary(s3, cluster, image("a"))["outcome"] is None
+    assert canary(s3, cluster, image("a"))["outcome"] is None
+
+
+def test_a_canary_scaled_to_zero_does_not_block_the_next_run(world, models):
+    s3, cluster = world
+    candidate(s3, RUN_B, models[2], decision=None)
+    cluster.images[image("b")] = {"kind": "good", "model_bytes": models[2], "git_commit": COMMIT}
+    deploy(s3, cluster, image("e"))                                           # crashes: rolled back, scaled to 0
+    assert canary(s3, cluster, image("b"), run_id=RUN_B)["outcome"] is None
+
+
 # --- what the smoke and traffic checks compare ---------------------------------------------------
 
 @pytest.mark.parametrize("got, want, difference", [
