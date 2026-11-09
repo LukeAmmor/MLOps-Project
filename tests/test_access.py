@@ -381,7 +381,7 @@ def test_ollama_reachable():
 # from every container; without that token every request is refused.
 CLUSTER_STEPS = {"release"}
 KUBE_API = "https://kubernetes.docker.internal:6443"
-SERVING_NAMESPACE = "credit-serving"
+SERVING_NAMESPACE = "model-serving"
 KUBE_VARS = ("KUBE_API_SERVER", "KUBE_CA_DATA", "KUBE_TOKEN")
 
 
@@ -424,18 +424,18 @@ def kubectl_as_release(*args: str) -> subprocess.CompletedProcess:
 # `kubectl auth can-i` arguments. Subresources go through --subresource: "pods/exec" would
 # be read as TYPE/NAME, i.e. a pod named "exec".
 RELEASE_ALLOWED = [
-    "get deployments/credit-api", "patch deployments/credit-api",
-    "get deployments/credit-api-canary", "patch deployments/credit-api-canary",
+    "get deployments/model-api-1", "patch deployments/model-api-1",
+    "get deployments/model-api-1-canary", "patch deployments/model-api-1-canary",
     "create deployments", "get replicasets", "list replicasets", "get pods", "list pods",
     "get pods --subresource=proxy", "create pods --subresource=proxy",
     "get services --subresource=proxy", "create services --subresource=proxy",
 ]
 RELEASE_DENIED = [
-    "delete deployments/credit-api", "deletecollection deployments", "list deployments", "watch deployments",
-    "get deployments/other", "patch deployments/other", "patch deployments/credit-api --subresource=scale",
+    "delete deployments/model-api-1", "deletecollection deployments", "list deployments", "watch deployments",
+    "get deployments/other", "patch deployments/other", "patch deployments/model-api-1 --subresource=scale",
     "delete replicasets", "delete pods", "create pods", "create pods --subresource=exec",
     "create pods --subresource=attach", "create pods --subresource=portforward", "get pods --subresource=log",
-    "get secrets", "list secrets", "create services", "patch services/credit-api", "delete services/credit-api",
+    "get secrets", "list secrets", "create services", "patch services/model-api-1", "delete services/model-api-1",
     "create configmaps", "create roles", "create rolebindings", "patch roles/release",
     "patch resourcequotas/serving-quota", "create serviceaccounts --subresource=token", "patch namespaces",
 ]
@@ -447,6 +447,23 @@ CLUSTER_SCOPED = ["list nodes", "list namespaces", "create namespaces", "create 
 release_only = pytest.mark.skipif(STEP not in CLUSTER_STEPS, reason="the release identity only")
 
 
+def release_token_namespace() -> str | None:
+    """The namespace written inside the release token (its payload, read here, never printed)."""
+    payload = os.environ.get("KUBE_TOKEN", "").split(".")
+    if len(payload) != 3:
+        return None
+    claims = json.loads(base64.urlsafe_b64decode(payload[1] + "=" * (-len(payload[1]) % 4)))
+    return claims.get("kubernetes.io/serviceaccount/namespace")
+
+
+# The code names a namespace the operator creates (infra/k8s/setup_cluster.py). Until the operator has
+# run that, .env holds the old namespace's token and these questions have no meaning. The condition
+# is the token itself, so after the setup every one of them runs and none can be skipped by accident.
+release_in_namespace = pytest.mark.skipif(
+    STEP in CLUSTER_STEPS and release_token_namespace() != SERVING_NAMESPACE,
+    reason=f"the release token is not for {SERVING_NAMESPACE} yet: run python3 infra/k8s/setup_cluster.py")
+
+
 def can_i(question: str) -> str:
     args = question.split()
     scope = [] if "-n" in args else ["-n", SERVING_NAMESPACE]
@@ -454,6 +471,7 @@ def can_i(question: str) -> str:
 
 
 @release_only
+@release_in_namespace
 def test_release_token_is_the_release_service_account():
     res = kubectl_as_release("auth", "whoami", "-o", "jsonpath={.status.userInfo.username}")
     assert res.returncode == 0, res.stderr
@@ -461,22 +479,25 @@ def test_release_token_is_the_release_service_account():
 
 
 @release_only
+@release_in_namespace
 @pytest.mark.parametrize("question", RELEASE_ALLOWED)
 def test_release_role_allows(question):
     assert can_i(question) == "yes", f"release cannot: {question}"
 
 
 @release_only
+@release_in_namespace
 @pytest.mark.parametrize("question", RELEASE_DENIED + OTHER_NAMESPACES + CLUSTER_SCOPED)
 def test_release_role_denies(question):
     assert can_i(question) == "no", f"release may: {question}"
 
 
 @release_only
+@release_in_namespace
 def test_release_real_requests_follow_the_role():
     # Allowed: read its own Deployment by name. Refused: another namespace, and listing
     # Deployments (it may read only the two serving Deployments, by name).
-    res = kubectl_as_release("get", "deployment", "credit-api", "-n", SERVING_NAMESPACE, "--ignore-not-found")
+    res = kubectl_as_release("get", "deployment", "model-api-1", "-n", SERVING_NAMESPACE, "--ignore-not-found")
     assert res.returncode == 0, res.stderr
     for args in (("get", "pods", "-n", "kube-system"), ("get", "deployments", "-n", SERVING_NAMESPACE)):
         res = kubectl_as_release(*args)

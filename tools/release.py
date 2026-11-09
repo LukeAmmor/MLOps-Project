@@ -6,10 +6,10 @@ release: the pipeline image plus a pinned kubectl) and with the only cluster cre
 a ServiceAccount token whose Role is limited to one namespace (infra/k8s/release-rbac.yaml).
 Every cluster call goes through kubectl (KubectlCluster).
 
-Cluster layout (namespace credit-serving, a name kept from the first dataset):
-    Service    credit-api         every ready pod labelled app=credit-api, localhost:8080
-    Deployment credit-api         track=stable, STABLE_REPLICAS pods: production
-    Deployment credit-api-canary  track=canary, 1 pod during a release, 0 otherwise
+Cluster layout (namespace model-serving):
+    Service    model-api-1         every ready pod labelled app=model-api-1, localhost:8080
+    Deployment model-api-1         track=stable, STABLE_REPLICAS pods: production
+    Deployment model-api-1-canary  track=canary, 1 pod during a release, 0 otherwise
 The namespace, the Service and the release identity belong to the operator setup
 (infra/k8s/). Release only applies and patches the two Deployments and reads pods
 and ReplicaSets. It never deletes: a failed canary is scaled to 0, and a bad stable
@@ -68,12 +68,12 @@ from tools.model_file import UntrustedModelError, load_model
 from tools.run_record import RunRecordError, check_run_id, seconds_between, utc_now
 from tools.storage import AlreadyExistsError, IntegrityError, get_json, get_verified, put_json
 
-NAMESPACE = "credit-serving"
-APP = "credit-api"
-SERVICE = "credit-api"
+NAMESPACE = "model-serving"
+APP = "model-api-1"
+SERVICE = "model-api-1"
 SERVICE_PORT_NAME = "http"
 CONTAINER_PORT = 8080
-STABLE, CANARY = "credit-api", "credit-api-canary"
+STABLE, CANARY = "model-api-1", "model-api-1-canary"
 TRACKS = {"stable": STABLE, "canary": CANARY}
 STABLE_REPLICAS = 3
 CANARY_REPLICAS = 1

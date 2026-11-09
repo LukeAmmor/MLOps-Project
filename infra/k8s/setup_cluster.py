@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 ENV_FILE = ROOT / ".env"
 CONTEXT = "docker-desktop"
-NAMESPACE = "credit-serving"
+NAMESPACE = "model-serving"
 MANIFESTS = ["namespace.yaml", "release-rbac.yaml", "service.yaml"]
 
 
@@ -39,7 +39,7 @@ def release_credentials(timeout_s: float = 30) -> dict[str, str]:
             # The CA stays base64 (kubeconfig certificate-authority-data); the token is decoded.
             return {"RELEASE_KUBE_TOKEN": base64.b64decode(token).decode(), "RELEASE_KUBE_CA_DATA": ca}
         if time.monotonic() > deadline:
-            raise SystemExit("the release token was not issued in time: kubectl -n credit-serving describe secret "
+            raise SystemExit("the release token was not issued in time: kubectl -n model-serving describe secret "
                              "release-token")
         time.sleep(1)
 

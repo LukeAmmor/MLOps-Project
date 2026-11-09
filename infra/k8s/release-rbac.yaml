@@ -1,6 +1,6 @@
 # The release step's cluster identity (operator setup: infra/k8s/setup_cluster.py).
 # Its token goes into .env and only the release container receives it
-# (infra/docker-compose.yml). A Role, not a ClusterRole: nothing outside credit-serving.
+# (infra/docker-compose.yml). A Role, not a ClusterRole: nothing outside model-serving.
 # It can roll the two serving Deployments and read what they run. It cannot delete,
 # exec into pods, read Secrets, create pods or Services, or change RBAC.
 # tests/test_access.py checks every line of this, from inside the release container.
@@ -8,19 +8,19 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: release
-  namespace: credit-serving
+  namespace: model-serving
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: release
-  namespace: credit-serving
+  namespace: model-serving
 rules:
   # Read and roll only the two serving Deployments (apply, scale to 0, rollout undo).
   - apiGroups: ["apps"]
     resources: ["deployments"]
-    resourceNames: ["credit-api", "credit-api-canary"]
+    resourceNames: ["model-api-1", "model-api-1-canary"]
     verbs: ["get", "patch"]
   # Creating cannot be limited by name (Kubernetes RBAC); first deployment only.
   - apiGroups: ["apps"]
@@ -43,11 +43,11 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: release
-  namespace: credit-serving
+  namespace: model-serving
 subjects:
   - kind: ServiceAccount
     name: release
-    namespace: credit-serving
+    namespace: model-serving
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -58,7 +58,7 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: release-token
-  namespace: credit-serving
+  namespace: model-serving
   annotations:
     kubernetes.io/service-account.name: release
 type: kubernetes.io/service-account-token

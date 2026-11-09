@@ -216,7 +216,7 @@ def wrong_answer(answer: dict) -> dict:
 
 
 class FakeCluster:
-    """In-memory credit-serving namespace. Deployments keep revisions like Kubernetes
+    """In-memory model-serving namespace. Deployments keep revisions like Kubernetes
     (one ReplicaSet per template, renumbered when reused by an undo). Pods behave as
     their image says: images[ref] = {"kind", "model_bytes", "git_commit", "schema" (optional)},
     kind one of good | wrong_scores (probabilities reversed, value moved) | crash (never ready)

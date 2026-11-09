@@ -5,7 +5,7 @@
 
 Like everything in host/ it runs where Docker is and holds no credentials: it builds images
 and starts the release step container, the only one with a cluster credential (a
-ServiceAccount token limited by RBAC to the credit-serving namespace).
+ServiceAccount token limited by RBAC to the model-serving namespace).
 
 A model reaches the cluster only inside its run, as steps of the graph (pipeline/steps.py Release
 and Promote), each after a person's decision. The one thing a container cannot do is build the

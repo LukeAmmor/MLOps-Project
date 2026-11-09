@@ -4,7 +4,7 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: credit-serving
+  name: model-serving
   labels:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted
@@ -15,7 +15,7 @@ apiVersion: v1
 kind: ResourceQuota
 metadata:
   name: serving-quota
-  namespace: credit-serving
+  namespace: model-serving
 spec:
   hard:
     pods: "6"

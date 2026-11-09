@@ -187,7 +187,7 @@ def test_cluster_refuses_it():
     context = ssl.create_default_context()
     context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
     with pytest.raises(urllib.error.HTTPError) as exc:
-        urllib.request.urlopen("https://kubernetes.docker.internal:6443/apis/apps/v1/namespaces/credit-serving/"
+        urllib.request.urlopen("https://kubernetes.docker.internal:6443/apis/apps/v1/namespaces/model-serving/"
                                "deployments", timeout=5, context=context)
     assert exc.value.code in (401, 403)
 

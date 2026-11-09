@@ -157,7 +157,7 @@ servers and the live cluster.
 | `training` | – | read | – | – | write (own runs) | – |
 | `qa` | – | read | read | write | – | – |
 | `registry` | – | – | read/write | read (list `qa/` only) | read | – |
-| `release` | – | – | read | write | – | `credit-serving` only (Role) |
+| `release` | – | – | read | write | – | `model-serving` only (Role) |
 | `recorder` | – | – | – | write `runs/` only | – | – |
 | `approval-ui` | – | – | read registry facts, no model file; write `approval.json`, `production.json` | read `runs/`, `qa/`, `deployments/`; write `runs/*/approval.json` | – | – |
 | `mlflow-server` | – | – | – | – | owns `mlflow-artifacts` | – |
@@ -194,7 +194,7 @@ servers and the live cluster.
   apply it while keeping the recorded value.
 - **Kubernetes**: only `release` holds a cluster credential, a token of the `release` ServiceAccount
   (`infra/k8s/release-rbac.yaml`), written to `.env` by the operator setup and passed to that service
-  alone; only its image contains kubectl. Its Role, in the `credit-serving` namespace only, lets it
+  alone; only its image contains kubectl. Its Role, in the `model-serving` namespace only, lets it
   read and roll the two serving Deployments (by name), create them the first time, read pods and
   ReplicaSets, and reach pods through the API server's proxy for the checks. It cannot delete
   anything, exec into pods, read Secrets, create pods or Services, touch RBAC or the quota, or act in
@@ -334,8 +334,8 @@ check rolls back with no person needed; passing every check only earns the perso
   the smoke predictions catch it. The production image never contains this code.
 - **Manual rollback**: `release rollback --reason ...` puts the stable Deployment back on the revision
   before the current one (`kubectl rollout undo`), after re-checking that revision's model approval and
-  file, then checks every pod; Kubernetes keeps the revisions (`kubectl -n credit-serving rollout history
-  deployment/credit-api`). The registry's production pointer does not move: what was approved stays
+  file, then checks every pod; Kubernetes keeps the revisions (`kubectl -n model-serving rollout history
+  deployment/model-api-1`). The registry's production pointer does not move: what was approved stays
   recorded, the report says what the cluster serves.
 - **Release never deletes**: a failed canary is scaled to 0 and a bad stable version is rolled back, so
   the cluster keeps every revision, as the buckets keep every version.

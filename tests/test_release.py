@@ -1,7 +1,7 @@
 """Unit tests (no network, no cluster) for the release tools (tools/release.py) and the
 fixed canary rule: checks and refusals, canary checks, promotion by a person, automatic
 and manual rollback, the deployment manifest and the deployment report. The cluster is
-an in-memory fake of the credit-serving namespace with the calls release makes. Also the
+an in-memory fake of the model-serving namespace with the calls release makes. Also the
 automatic rollback before anything is decided, the checks as a floor for any decision,
 the same rule for a run of either pipeline, the host side (host/release.py) and the
 HTTP client of the real cluster. The release agent's tests are kept at tag
@@ -494,9 +494,9 @@ def test_deployment_manifest_runs_only_the_registry_model_locked_down(world):
     assert container["securityContext"] == {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
                                             "capabilities": {"drop": ["ALL"]}}
     assert "limits" in container["resources"] and "hostPath" not in json.dumps(m)
-    assert m["spec"]["selector"]["matchLabels"] == {"app": "credit-api", "track": "canary"}
+    assert m["spec"]["selector"]["matchLabels"] == {"app": "model-api-1", "track": "canary"}
     with pytest.raises(ValueError, match="by digest|sha256"):
-        release.deployment_manifest(track="canary", replicas=1, image="credit-api:latest", target=target,
+        release.deployment_manifest(track="canary", replicas=1, image="model-api-1:latest", target=target,
                                     deployment_id=DEPLOYMENT, git_commit=COMMIT)
 
 
@@ -705,17 +705,17 @@ def test_cluster_posts_json_through_the_api_server_proxy(http_cluster):
     # Found live: kubectl create --raw posts without a Content-Type, and the API refuses it.
     cluster, sent = http_cluster
     assert cluster.service_post("/predict", {"records": []}) == {"predictions": [0.25]}
-    cluster.pod_get("credit-api-canary-abc", "/ready")
+    cluster.pod_get("model-api-1-canary-abc", "/ready")
     post, get = sent
     assert post.get_method() == "POST" and post.get_header("Content-type") == "application/json"
     assert json.loads(post.data) == {"records": []}
-    assert post.full_url == ("http://127.0.0.1:1/api/v1/namespaces/credit-serving/services/credit-api:http"
+    assert post.full_url == ("http://127.0.0.1:1/api/v1/namespaces/model-serving/services/model-api-1:http"
                              "/proxy/predict")
     assert get.get_method() == "GET" and get.data is None
-    assert get.full_url.endswith("/namespaces/credit-serving/pods/credit-api-canary-abc:8080/proxy/ready")
+    assert get.full_url.endswith("/namespaces/model-serving/pods/model-api-1-canary-abc:8080/proxy/ready")
 
 
 def test_cluster_http_errors_are_release_errors(http_cluster):
     cluster, _ = http_cluster
     with pytest.raises(release.KubeError, match="HTTP 403"):
-        cluster.pod_get("credit-api-abc", "/forbidden")
+        cluster.pod_get("model-api-1-abc", "/forbidden")

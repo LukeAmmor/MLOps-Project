@@ -18,7 +18,7 @@
 # never opens it (host/runs.py reads it through a container with no credentials and no network).
 #
 # Kubernetes: only the release service holds a cluster credential (KUBE_TOKEN, a
-# ServiceAccount token limited by RBAC to the credit-serving namespace, written to .env
+# ServiceAccount token limited by RBAC to the model-serving namespace, written to .env
 # by infra/k8s/setup_cluster.py) and only its image contains kubectl.
 name: mlops
 
