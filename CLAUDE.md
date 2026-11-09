@@ -242,7 +242,19 @@ Per-family serving, as built; chosen by Claude while the owner was away (2026-11
 - A candidate registered before families existed gets the same identity computed from its schema (metadata is write-once); one with no schema has no family.
 - One pointer per family: models/production/<family>.json, versioned like the old file (its version history is the family's promotions), holding the family name and identity. No storage policy change: the registry identity may already write under models/.
 - The old production.json stays for models with no input schema (the host.approve fallback); a model with a schema is refused there. resolve_target no longer defaults to "the production model" (no caller since the direct deploy command went).
-- A family name is proposed from the dataset's file name (lowercase, other characters become hyphens, at most 40 characters) and numbered when taken (breastcancer-2).
+- A family name is proposed from the dataset's file name (lowercase, other characters become hyphens, at most 40 characters) and numbered when taken (breastcancer-2). The person confirms it with the deploy decision; it cannot be edited in the interface. A retired family that comes back keeps its name (its production pointer has the same identity).
+- A candidate is compared with what each endpoint serves now, since that is what a canary stands beside. place() in tools/release.py: can replace a serving model: canary beside it. Otherwise: new family on the first free endpoint. No free endpoint: refused before the image is built, naming the families and saying to retire one. A model that refuses an empty value the current one accepts is a new family, on its own endpoint, as for other fields.
+- Which family occupies an endpoint is read from the cluster (annotation mlops/family on the pods), so no new store and no new write right for the release identity.
+- A new family uses the existing first-deployment path: one pod alone, the same four checks (traffic through its own Service, the pod answers all of it), Promotion to three pods. deploy_canary keeps its name for both cases.
+- The placement is shown when the person decides and checked again when the deployment starts: if the endpoints changed in between, the release is refused and the run must be started again.
+- Guard per family: a waiting canary blocks only its own endpoint.
+- check_traffic is unchanged, and so is the rule that counts a stable's 422s apart when the schemas differ; it now covers only a stable that refuses an empty value the canary accepts.
+- Endpoint scaled to 0 counts as empty, so a retired endpoint can be reused. Rollback refuses a revision that served another family.
+- Retire (not in the original list, needed for "stays live until I retire it"): `host.release retire --family X --reason ...`, scales the endpoint to 0, written as a deployment report of kind retire, refused while a canary of that family waits. Nothing is deleted and the family's pointer stays.
+- The family name is added to every API answer ("family", from a MODEL_FAMILY variable on the pod), because the pod name no longer carries it. Report schema 3 adds "endpoint".
+- Quota raised to 14 pods, 1400m and 2688Mi requested, 14 CPU and 7Gi limits: 9 stable, 3 waiting canaries, 1 surge pod, 1 spare (the same arithmetic as before).
+- Step title "Release (canary)" became "Release", since a new family has no canary. Prompts release (v3) and promote (v2) reworded for both cases.
+- Cluster access tests are skipped only while the release token is still the old namespace's (the namespace is read from the token, so nothing can be skipped after the operator's setup).
 
 ## Current infrastructure state (2026-11-09)
 - Model API on localhost:8080, namespace credit-serving: stable agentic-20261109T160702Z-b602f5 (breast cancer, is_test, model 5510c8a13a4f), revision 17, no canary, since the Block N live test. Revision 16 is 68579f (old credit API): `python3 -m host.release rollback --reason "..."` or the Release workflow goes back to it.

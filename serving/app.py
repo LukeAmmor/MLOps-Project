@@ -149,6 +149,7 @@ def create_app(env: dict | None = None) -> FastAPI:
         state["model"] = model
         state["info"] = {
             "model": {"run_id": env.get("MODEL_RUN_ID", "unknown"), "sha256": sha},
+            "family": env.get("MODEL_FAMILY", "unknown"),
             "served_by": {"pod": env.get("POD_NAME", "unknown"), "track": env.get("TRACK", "unknown")},
             "image": {"git_commit": env.get("SERVING_GIT_COMMIT", "unknown")},
         }

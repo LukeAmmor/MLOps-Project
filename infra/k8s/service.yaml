@@ -1,8 +1,8 @@
-# The model API's single entry point: every ready pod labelled app=model-api-1, stable
-# and canary alike, so traffic splits by replica count (3 stable : 1 canary = 25%).
-# Docker Desktop publishes LoadBalancer Services on localhost: http://localhost:8080
-# (port 8000 is taken on this machine). Owned by the operator setup; release cannot
-# create or change Services.
+# The model API's three entry points, one model family on each (tools/release.py ENDPOINTS). Each
+# selects every ready pod labelled app=model-api-N, stable and canary alike, so traffic splits
+# by replica count (3 stable : 1 canary = 25%). Docker Desktop publishes LoadBalancer Services on
+# localhost: http://localhost:8080 to 8082 (port 8000 is taken on this machine). Owned by the
+# operator setup; release cannot create or change Services.
 apiVersion: v1
 kind: Service
 metadata:
@@ -17,4 +17,36 @@ spec:
   ports:
     - name: http
       port: 8080
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: model-api-2
+  namespace: model-serving
+  labels:
+    app: model-api-2
+spec:
+  type: LoadBalancer
+  selector:
+    app: model-api-2
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: model-api-3
+  namespace: model-serving
+  labels:
+    app: model-api-3
+spec:
+  type: LoadBalancer
+  selector:
+    app: model-api-3
+  ports:
+    - name: http
+      port: 8082
       targetPort: http

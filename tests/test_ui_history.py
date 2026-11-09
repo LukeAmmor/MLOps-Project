@@ -25,7 +25,7 @@ def test_a_finished_run_reads_as_a_story(world):
     words = text(at)
     assert [h.value for h in at.subheader] == ["1 · Ingest", "2 · Cleaning plan", "3 · Split", "4 · Model choice",
                                               "5 · Train and evaluate", "6 · Quality gate", "7 · Registry",
-                                              "8 · Release (canary)", "9 · Promotion"]
+                                              "8 · Release", "9 · Promotion"]
     assert "**Agent.** The agent proposed 2 options." in words
     assert f":orange[{APPROVER} chose “choose target”: edited the agent's top option.]" in words
     assert "decided without an agent recommendation" in words                  # cleaning fell to fail-safe

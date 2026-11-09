@@ -93,3 +93,10 @@ def test_retyped_columns_in_words():
                           "to": "categorical"}, "CODE": {"from": "id", "to": "numeric"}}}}}
     assert view.result_lines(record) == ["target y (binary)", "retyped: SEX, PAY_0 → categorical; CODE → numeric",
                                          "left out: ID"]
+
+
+def test_the_release_steps_ask_their_own_question():
+    assert view.question("release", {"question": "Canary beside x. Deploy it?"}) == "Canary beside x. Deploy it?"
+    assert view.question("release", {}) == view.QUESTIONS["release"]
+    assert view.question("split", None) == view.QUESTIONS["split"]
+    assert not {"placement", "question"} & {row["fact"] for row in view.key_facts({"placement": {"kind": "new"}, "question": "q"})}

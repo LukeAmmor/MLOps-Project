@@ -45,7 +45,7 @@ def binary(tmp_path_factory):
 def settings(folder, sha, schema_sha, **extra) -> dict:
     return {"MODEL_PATH": str(folder / "model.skops"), "MODEL_SCHEMA_PATH": str(folder / "schema.json"),
             "MODEL_SHA256": sha, "MODEL_SCHEMA_SHA256": schema_sha, "MODEL_RUN_ID": RUN, "TRACK": "canary",
-            "POD_NAME": "model-api-1-canary-abc", "SERVING_GIT_COMMIT": "c" * 40} | extra
+            "POD_NAME": "model-api-1-canary-abc", "SERVING_GIT_COMMIT": "c" * 40, "MODEL_FAMILY": "churn"} | extra
 
 
 def client_of(bundled, **extra):
@@ -60,7 +60,7 @@ def test_serves_the_verified_model(binary):
         ready = client.get("/ready").json()
         assert ready["model"] == {"run_id": RUN, "sha256": sha}
         assert ready["served_by"] == {"pod": "model-api-1-canary-abc", "track": "canary"}
-        assert ready["image"] == {"git_commit": "c" * 40}
+        assert ready["image"] == {"git_commit": "c" * 40} and ready["family"] == "churn"
         assert client.get("/model").json()["features"] == schema["features"]
 
 

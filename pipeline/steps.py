@@ -683,27 +683,38 @@ class Release(Step):
     name, identity = "release", "release"
 
     def facts(self, state, ctx):
-        from tools.registry import get_production
+        from tools.registry import get_family_production
+        from tools.release import place, placement_words
 
         if not ctx.host:
             raise RuntimeError("the host has not built the serving image for this release")
-        production = get_production(ctx.s3())
+        s3 = ctx.s3()
+        placement = place(s3, ctx.cluster(), state["run_id"])
+        production = get_family_production(s3, placement["family"])
+        words = placement_words(placement)
         facts = {"candidate": state["candidate"]["metadata"]["key"],
                  "model_sha256": state["candidate"]["model"]["sha256"],
                  "metrics": state["training"]["metrics"],
+                 "placement": placement,
+                 "question": f"{words} Deploy it and check it?",
                  "production": (production or {}).get("run_id"),
                  "image": ctx.host["image"]["ref"],
                  "git_commit": ctx.host["image"]["git_commit"],
                  "deployment_id": ctx.host["deployment_id"],
                  "fault": ctx.host["image"].get("fault"),
                  "host_phases": ctx.host["phases"]}
-        summary = _lines(f"Candidate {facts['candidate']} (model {facts['model_sha256'][:12]}).",
+        how = ("Deploying puts one pod of this model beside the stable pods of its family, then checks it: ready, "
+               "health, smoke predictions, traffic. Any failed check rolls the canary back automatically."
+               if placement["kind"] == "canary" else
+               "No other model is on this endpoint, so there is no canary beside anything: one pod of this model "
+               "goes up alone and the same checks run on it: ready, health, smoke predictions, traffic. Any failed "
+               "check scales it back to 0 automatically.")
+        summary = _lines(words, *[f"Not beside family {o['family']} ({o['address']}): {o['why']}." for o in placement["others"]],
+                         f"Candidate {facts['candidate']} (model {facts['model_sha256'][:12]}).",
                          f"Test metrics: {facts['metrics']}.",
-                         f"In production now: {facts['production'] or 'nothing'}.",
+                         f"In production for this family: {facts['production'] or 'nothing yet'}.",
                          f"Serving image built and pushed: {facts['image']}.",
-                         "Deploying the canary puts one pod of this model beside the stable pods, then checks it: "
-                         "ready, health, smoke predictions, traffic. Any failed check rolls the canary back "
-                         "automatically. If every check passes, the next step asks you whether to promote it.")
+                         f"{how} If every check passes, the next step asks you whether to promote it.")
         return facts, summary, None
 
     def options(self, state):
@@ -716,7 +727,7 @@ class Release(Step):
         report = canary(s3, ctx.cluster(), deployment_id=facts["deployment_id"], run_id=state["run_id"],
                         image={"ref": facts["image"], "git_commit": facts["git_commit"], "fault": facts["fault"]},
                         requested={"by": decision["by"], "via": "manual", "target": state["run_id"]},
-                        host_phases=facts["host_phases"], sleep=ctx.sleep)
+                        host_phases=facts["host_phases"], sleep=ctx.sleep, placement=facts["placement"])
         summary = {"deployment_id": report["deployment_id"], "checks": [
             {k: c[k] for k in ("check", "target", "passed", "summary")} for c in report["checks"]]}
         if report["outcome"] is None:
@@ -736,31 +747,40 @@ class Promote(Step):
     can_stop = False   # a canary is running: the way out is reject_promotion, which rolls it back
 
     def facts(self, state, ctx):
+        from tools.release import placement_words
+
         report = state["release"]["report"]
         traffic = next(c for c in report["checks"] if c["check"] == "traffic")
-        before = report["before"]["stable"]
+        before, placement = report["before"]["stable"], report["endpoint"]
+        serving = before["model_run_id"] if before and before["replicas"] else None
+        canary = placement["kind"] == "canary"
         facts = {"candidate": state["candidate"]["metadata"]["key"],
                  "model_sha256": state["candidate"]["model"]["sha256"],
                  "metrics": state["training"]["metrics"],
-                 "serving_now": before["model_run_id"] if before else None,
+                 "placement": placement,
+                 "question": f"{placement_words(placement)} Every check passed: promote it to all of this endpoint's traffic?",
+                 "serving_now": serving,
                  "deployment_id": report["deployment_id"],
                  "checks_passed": sum(c["passed"] for c in report["checks"]),
                  "checks_failed": sum(not c["passed"] for c in report["checks"]),
                  "traffic": traffic["details"],
                  "checks": [{k: c[k] for k in ("check", "target", "passed", "summary")} for c in report["checks"]]}
-        summary = _lines("The canary is running beside the stable pods and passed every check:",
+        promote = ("promote_model rolls the stable pods to this model; reject_promotion removes the canary and the "
+                   "stable pods keep serving." if canary else
+                   "promote_model brings this endpoint to its full number of pods; reject_promotion scales it back to "
+                   "0 and the endpoint stays free.")
+        summary = _lines(placement_words(placement),
+                         "The canary is running beside the stable pods and passed every check:" if canary else
+                         "The first pod of this family is running alone on its endpoint and passed every check:",
                          *_check_lines(report["checks"]),
-                         f"Serving now (stable): {facts['serving_now'] or 'nothing'}.",
-                         f"Test metrics of the candidate: {facts['metrics']}.",
-                         "promote_model rolls the stable pods to this model; reject_promotion removes the canary "
-                         "and the stable pods keep serving.")
+                         f"Serving now on this endpoint (stable): {serving or 'nothing'}.",
+                         f"Test metrics of the candidate: {facts['metrics']}.", promote)
         return facts, summary, None
 
     def options(self, state):
         return ["promote_model", "reject_promotion"]
 
     def execute(self, state, option, params, ctx):
-        from tools.family import dataset_name, proposed_name
         from tools.release import conclude
 
         s3, decision = ctx.s3(), state["current"]["decision"]
@@ -783,7 +803,7 @@ class Promote(Step):
         # the cluster did not end as decided, or this is a test run: a test model never enters production.
         as_decided = status == ("promoted" if option == "promote_model" else "rolled_back")
         promotion = {"decision": approval["decision"], "by": by, "reason": reason,
-                     "family": proposed_name(dataset_name(state)), "write_registry": as_decided and not test}
+                     "family": state["release"]["report"]["endpoint"]["family"], "write_registry": as_decided and not test}
         return summary, [artifact], {"outcome": outcome, "promotion": promotion}
 
 

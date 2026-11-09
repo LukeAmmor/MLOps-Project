@@ -424,8 +424,8 @@ def kubectl_as_release(*args: str) -> subprocess.CompletedProcess:
 # `kubectl auth can-i` arguments. Subresources go through --subresource: "pods/exec" would
 # be read as TYPE/NAME, i.e. a pod named "exec".
 RELEASE_ALLOWED = [
-    "get deployments/model-api-1", "patch deployments/model-api-1",
-    "get deployments/model-api-1-canary", "patch deployments/model-api-1-canary",
+    *[f"{verb} deployments/{name}" for verb in ("get", "patch") for n in (1, 2, 3)
+      for name in (f"model-api-{n}", f"model-api-{n}-canary")],
     "create deployments", "get replicasets", "list replicasets", "get pods", "list pods",
     "get pods --subresource=proxy", "create pods --subresource=proxy",
     "get services --subresource=proxy", "create services --subresource=proxy",
@@ -435,7 +435,7 @@ RELEASE_DENIED = [
     "get deployments/other", "patch deployments/other", "patch deployments/model-api-1 --subresource=scale",
     "delete replicasets", "delete pods", "create pods", "create pods --subresource=exec",
     "create pods --subresource=attach", "create pods --subresource=portforward", "get pods --subresource=log",
-    "get secrets", "list secrets", "create services", "patch services/model-api-1", "delete services/model-api-1",
+    "get secrets", "list secrets", "create services", *[f"{verb} services/model-api-{n}" for verb in ("patch", "delete") for n in (1, 2, 3)],
     "create configmaps", "create roles", "create rolebindings", "patch roles/release",
     "patch resourcequotas/serving-quota", "create serviceaccounts --subresource=token", "patch namespaces",
 ]

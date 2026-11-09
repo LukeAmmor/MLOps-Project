@@ -10,6 +10,10 @@ run-name: "Manual rollback"
 on:
   workflow_dispatch:
     inputs:
+      family:
+        description: "the model family to roll back (python3 -m host.release status lists them)"
+        type: string
+        required: true
       reason:
         description: "why (required, kept in the deployment report)"
         type: string
@@ -50,8 +54,9 @@ jobs:
       - name: Roll back
         id: release
         env:  # inputs go through the environment, never into the script text
+          FAMILY: ${{ inputs.family }}
           REASON: ${{ inputs.reason }}
-        run: python3 -m host.release rollback --reason "$REASON"
+        run: python3 -m host.release rollback --family "$FAMILY" --reason "$REASON"
 
       - name: Notify (only if the release could not report)
         if: (failure() || cancelled()) && steps.release.outcome != 'failure'

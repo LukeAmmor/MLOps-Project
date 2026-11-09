@@ -9,8 +9,8 @@ metadata:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted
 ---
-# Ceiling on what the release identity can start here: 3 stable pods, 1 surge pod
-# during a rolling update and 1 canary = 5, plus one spare.
+# Ceiling on what the release identity can start here: three endpoints with 3 stable pods each = 9,
+# a canary waiting on each = 3, 1 surge pod during a rolling update = 13, plus one spare.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -18,8 +18,8 @@ metadata:
   namespace: model-serving
 spec:
   hard:
-    pods: "6"
-    requests.cpu: "1"
-    requests.memory: 1536Mi
-    limits.cpu: "6"
-    limits.memory: 3Gi
+    pods: "14"
+    requests.cpu: "1400m"
+    requests.memory: 2688Mi
+    limits.cpu: "14"
+    limits.memory: 7Gi

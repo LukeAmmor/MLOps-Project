@@ -6,7 +6,7 @@ import json
 from tools.mailbox import STEPS
 
 TITLES = {"ingest": "Ingest", "cleaning": "Cleaning plan", "split": "Split", "model": "Model choice",
-          "train": "Train and evaluate", "gate": "Quality gate", "registry": "Registry", "release": "Release (canary)", "promote": "Promotion"}
+          "train": "Train and evaluate", "gate": "Quality gate", "registry": "Registry", "release": "Release", "promote": "Promotion"}
 QUESTIONS = {
     "ingest": "Which column is the target, which task is it, and which columns should be retyped or left out?",
     "cleaning": "Which rows to remove before the split, and which transforms the model learns from the training rows?",
@@ -15,8 +15,8 @@ QUESTIONS = {
     "train": "Train the chosen model and its baseline, and evaluate both on the test rows?",
     "gate": "The quality gate's verdict: approve registering this model?",
     "registry": "Store the model in the registry as a candidate?",
-    "release": "Deploy this model as a canary and check it?",
-    "promote": "The canary passed every check: promote it to all traffic?",
+    "release": "Deploy this model and check it?",
+    "promote": "Every check passed: promote it to all of its endpoint's traffic?",
 }
 WORKING = {
     "ingest": "Reading the file and profiling its columns; the agent then reads the profile.",
@@ -27,7 +27,7 @@ WORKING = {
              "This is usually the longest step.",
     "gate": "Recording the gate's result; the agent then prepares the registry step.",
     "registry": "Storing the model and its metadata in the registry; the serving image is then built.",
-    "release": "Deploying the canary on Kubernetes and checking it (health, smoke predictions, traffic). "
+    "release": "Deploying one pod on Kubernetes and checking it (health, smoke predictions, traffic). "
                "This takes a minute or two.",
     "promote": "Applying your decision on Kubernetes and checking the result.",
 }
@@ -41,6 +41,12 @@ FOLLOWED = {
 }
 def title(step: str | None) -> str:
     return TITLES.get(step, step or "")
+
+
+def question(step: str, facts: dict | None) -> str:
+    """The question a step asks: the fixed one, or the step's own when it depends on the run (the
+    release steps say whether this is a canary beside a model or a new endpoint for a family)."""
+    return (facts or {}).get("question") or QUESTIONS.get(step, "")
 
 
 def step_number(step: str | None) -> int | None:
@@ -136,7 +142,8 @@ def _pct(x) -> str:
 
 
 TABLES = {"columns", "issues", "target_candidates", "rows_by_test_size", "rules", "missing_by_kind",
-          "impute_strategies_by_kind", "report"}   # shown as their own tables (report: a storage reference)
+          "impute_strategies_by_kind", "report",   # shown as their own tables (report: a storage reference)
+          "placement", "question"}                 # in the question at the top of the step
 NESTED = {"dataset", "target", "facts"}             # flattened into the key facts
 LABELS = {
     "dataset.name": "file", "dataset.sha256": "file SHA-256", "dataset.rows": "rows", "dataset.columns": "columns",

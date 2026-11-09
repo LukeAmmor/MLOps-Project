@@ -1,7 +1,7 @@
 # The release step's cluster identity (operator setup: infra/k8s/setup_cluster.py).
 # Its token goes into .env and only the release container receives it
 # (infra/docker-compose.yml). A Role, not a ClusterRole: nothing outside model-serving.
-# It can roll the two serving Deployments and read what they run. It cannot delete,
+# It can roll the serving Deployments of the three endpoints and read what they run. It cannot delete,
 # exec into pods, read Secrets, create pods or Services, or change RBAC.
 # tests/test_access.py checks every line of this, from inside the release container.
 apiVersion: v1
@@ -17,10 +17,11 @@ metadata:
   name: release
   namespace: model-serving
 rules:
-  # Read and roll only the two serving Deployments (apply, scale to 0, rollout undo).
+  # Read and roll only the serving Deployments (apply, scale to 0, rollout undo).
   - apiGroups: ["apps"]
     resources: ["deployments"]
-    resourceNames: ["model-api-1", "model-api-1-canary"]
+    resourceNames: ["model-api-1", "model-api-1-canary", "model-api-2", "model-api-2-canary", "model-api-3",
+                    "model-api-3-canary"]
     verbs: ["get", "patch"]
   # Creating cannot be limited by name (Kubernetes RBAC); first deployment only.
   - apiGroups: ["apps"]

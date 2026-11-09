@@ -26,6 +26,7 @@ registry step (pipeline/steps.py Registry) and deleted at the Block L review.
     find_dataset          data      raw-data/datasets/                 -
     release_prepare       release   registry (candidate, model file)   (refusal report)
     release_rollback      release   registry, cluster                  cluster, reports/deployments/<id>/
+    release_retire        release   cluster                            cluster, reports/deployments/<id>/
     release_failed        release   -                                  reports/deployments/<id>/
     release_status        release   cluster                            -
 
@@ -65,6 +66,7 @@ STEP_OF = {
     "approve": "registry",
     "release_prepare": "release",
     "release_rollback": "release",
+    "release_retire": "release",
     "release_failed": "release",
     "release_status": "release",
 }
@@ -273,7 +275,7 @@ def task_release_prepare(inp: dict) -> dict:
 
     s3 = s3_client()
     try:
-        return {"outputs": release.prepared(s3, inp["target_run_id"])}
+        return {"outputs": release.prepared(s3, inp["target_run_id"], release.KubectlCluster())}
     except release.ReleaseRefused as e:
         return _stored_report(s3, release.closed_report(
             deployment_id=inp["deployment_id"], kind="deploy", requested=_requested(inp), status="refused",
@@ -285,7 +287,16 @@ def task_release_rollback(inp: dict) -> dict:
 
     s3 = s3_client()
     report = release.rollback(s3, release.KubectlCluster(), deployment_id=inp["deployment_id"],
-                              requested=_requested(inp))
+                              requested=_requested(inp), family=inp["family"])
+    return _stored_report(s3, report)
+
+
+def task_release_retire(inp: dict) -> dict:
+    from tools import release
+
+    s3 = s3_client()
+    report = release.retire(s3, release.KubectlCluster(), deployment_id=inp["deployment_id"],
+                            requested=_requested(inp), family=inp["family"])
     return _stored_report(s3, report)
 
 
@@ -303,7 +314,7 @@ def task_release_failed(inp: dict) -> dict:
 def task_release_status(inp: dict) -> dict:
     from tools import release
 
-    return {"outputs": release.status(release.KubectlCluster())}
+    return {"outputs": release.status(release.KubectlCluster(), inp.get("family"))}
 
 
 TASKS = {
@@ -317,6 +328,7 @@ TASKS = {
     "approve": task_approve,
     "release_prepare": task_release_prepare,
     "release_rollback": task_release_rollback,
+    "release_retire": task_release_retire,
     "release_failed": task_release_failed,
     "release_status": task_release_status,
 }

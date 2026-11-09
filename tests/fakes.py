@@ -192,10 +192,10 @@ FAMILY = "churn"
 
 
 def candidate(s3, run_id, model_bytes, *, gate_passed=True, decision="approve", approver="Owner", reason="checked",
-              generic=True, is_test=False, schema=None, family=FAMILY):
+              generic=True, is_test=False, schema=None, family=FAMILY, dataset=FAMILY):
     """A registered candidate; gate_passed=False stops it at the gate, decision=None leaves it awaiting;
     generic=False: registered before the input schema and the smoke sample existed."""
-    metadata = {"pipeline": run_id.split("-")[0], "author": "t", "git_commit": COMMIT, "dataset": {"id": "upload-01"},
+    metadata = {"pipeline": run_id.split("-")[0], "author": "t", "git_commit": COMMIT, "dataset": {"id": "upload-01", "name": f"{dataset}.csv"},
                 "is_test": is_test}
     if generic:
         data = json.dumps(smoke_of(model_bytes)).encode()
@@ -229,15 +229,20 @@ class FakeCluster:
 
     namespace = release.NAMESPACE
 
-    def __init__(self, images: dict):
-        self.images = images
+    def __init__(self, images: dict, endpoint: release.Endpoint = release.ENDPOINTS[0]):
+        self.images, self.endpoint = images, endpoint
         self.deployments: dict[str, dict] = {}
         self.calls: list[tuple] = []     # every change to the cluster, in order
         self._models, self._pods, self._turn = {}, {}, 0
 
+    def on(self, endpoint):
+        bound = copy.copy(self)   # the deployments, the calls and the images stay shared
+        bound.endpoint = endpoint
+        return bound
+
     # -- state -----------------------------------------------------------------
     def _track(self, name):
-        return next(t for t, n in release.TRACKS.items() if n == name)
+        return "canary" if name.endswith("-canary") else "stable"
 
     def _current(self, d):
         return next(rs for rs in d["replicasets"] if rs["template"] == d["spec"]["template"])
@@ -294,7 +299,7 @@ class FakeCluster:
         self.calls.append(("undo", name, revision))
 
     def pods(self, track):
-        d = self.deployments.get(release.TRACKS[track])
+        d = self.deployments.get(self.endpoint.tracks[track])
         if d is None:
             return []
         crash = self._kind(d) == "crash"
@@ -313,7 +318,7 @@ class FakeCluster:
         return pods
 
     def replicasets(self, track):
-        d = self.deployments.get(release.TRACKS[track])
+        d = self.deployments.get(self.endpoint.tracks[track])
         if d is None:
             return []
         current = self._current(d)
@@ -349,7 +354,8 @@ class FakeCluster:
         return self._answer(self._pods[pod], path, body, pod)
 
     def service_post(self, path, body):
-        ready = [(p["metadata"]["name"], self.deployments[release.TRACKS[t]]) for t in release.TRACKS
+        tracks = self.endpoint.tracks
+        ready = [(p["metadata"]["name"], self.deployments[tracks[t]]) for t in tracks
                  for p in self.pods(t) if p["status"]["conditions"][0]["status"] == "True"]
         name, d = ready[self._turn % len(ready)]
         self._turn += 1

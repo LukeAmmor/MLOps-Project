@@ -1,6 +1,6 @@
 """The host's part of releasing a model (standard library only).
 
-    python3 -m host.release rollback --reason "..." [--out DIR]
+    python3 -m host.release rollback --family NAME --reason "..." [--out DIR]
     python3 -m host.release status
 
 Like everything in host/ it runs where Docker is and holds no credentials: it builds images
@@ -199,6 +199,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     back = sub.add_parser("rollback", help="stable Deployment back to its previous revision")
+    back.add_argument("--family", required=True, help="the model family to roll back (see status)")
     back.add_argument("--reason", required=True, help="why (kept in the deployment report)")
     back.add_argument("--by", default=None, help="who asks (default: the GitHub user under CI, else git user.name)")
     back.add_argument("--out", type=Path, help="also write the deployment report to this directory")
@@ -221,7 +222,7 @@ def release(args) -> int:
     if not args.reason.strip():
         raise PipelineError("a manual rollback needs a reason")
     check_services()
-    result = release_task("release_rollback", {"deployment_id": new_deployment_id(),
+    result = release_task("release_rollback", {"deployment_id": new_deployment_id(), "family": args.family,
                                                 "requested": requested | {"reason": args.reason}})
     return finish(result["report"], result["report_ref"], args)
 

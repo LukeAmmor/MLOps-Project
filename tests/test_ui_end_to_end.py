@@ -81,7 +81,7 @@ def test_a_whole_run_through_the_interface(world):
     for number, step, option in ((5, "Train and evaluate", "train_and_evaluate"),
                                  (6, "Quality gate", "approve_registration"),
                                  (7, "Registry", "register_candidate"),
-                                 (8, "Release (canary)", "deploy_canary"),
+                                 (8, "Release", "deploy_canary"),
                                  (9, "Promotion", "promote_model")):
         assert f"Step {number} of 9 · {step}" in words, step
         click(at, f"{pending(world)}-confirm-{option}")

@@ -629,6 +629,25 @@ def test_the_release_step_shows_the_image_and_touches_nothing_before_the_decisio
     assert [o["option"] for o in view["pending"]["payload"]["options"]] == ["deploy_canary", "stop_run"]
 
 
+def test_the_release_step_says_a_new_endpoint_for_a_first_model(setup):
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, UNTIL_RELEASE)
+    payload = run.read("view.json")["pending"]["payload"]
+    assert payload["facts"]["question"] == "New endpoint for family churn (localhost:8080). Deploy it and check it?"
+    assert "New endpoint for family churn (localhost:8080)." in payload["summary"]
+    assert "no canary beside anything" in payload["summary"]
+
+
+def test_the_promote_step_says_what_is_being_promoted(setup):
+    _, run, _ = paused_at_promote(setup)
+    payload = run.read("view.json")["pending"]["payload"]
+    assert payload["facts"]["question"].startswith("New endpoint for family churn (localhost:8080). Every check passed")
+    assert "running alone on its endpoint" in payload["summary"]
+
+
 def test_the_person_sees_the_checks_and_cannot_stop_with_a_canary_up(setup):
     runner, run, _ = paused_at_promote(setup)
     view = run.read("view.json")
@@ -637,7 +656,7 @@ def test_the_person_sees_the_checks_and_cannot_stop_with_a_canary_up(setup):
     assert [o["option"] for o in payload["options"]] == ["promote_model", "reject_promotion"]
     assert payload["facts"]["checks_passed"] == 4 and payload["facts"]["checks_failed"] == 0
     assert "every check" in payload["summary"]
-    assert runner.cluster.calls == [("apply", release.CANARY, 1, image("a"))]   # the canary, nothing else
+    assert runner.cluster.calls == [("apply", release.ENDPOINTS[0].canary, 1, image("a"))]   # the canary, nothing else
     assert decide_as(run, runner, "stop_run", {"reason": "no"})["status"] != "valid"
 
 
@@ -649,7 +668,7 @@ def test_a_failed_canary_is_rolled_back_recorded_and_ends_the_run(setup):
     last = view["audit"][-1]
     assert last["step"] == "release" and last["result"]["status"] == "stopped"
     assert last["result"]["summary"]["canary"] == "rolled_back"
-    assert runner.cluster.calls[-1] == ("scale", release.CANARY, 0)
+    assert runner.cluster.calls[-1] == ("scale", release.ENDPOINTS[0].canary, 0)
     [key] = [k for k in runner.s3.keys("reports") if k.startswith("deployments/")]
     report = json.loads(runner.s3.get_object(Bucket="reports", Key=key)["Body"].read())
     assert report["outcome"]["status"] == "rolled_back" and report["decision"]["decided_by"] == "fixed_rules"
@@ -669,7 +688,7 @@ def test_a_promotion_is_written_to_the_registry_by_the_registry_identity(setup):
     assert approval["approver"] == "Amine Ammor" and approval["decision"] == "approve"
     assert registry.get_family_production(runner.s3, "churn")["run_id"] == RUN_A
     assert registry.get_production(runner.s3) is None   # the pointer from before families is not touched
-    assert ("apply", release.STABLE, release.STABLE_REPLICAS, image("a")) in runner.cluster.calls
+    assert ("apply", release.ENDPOINTS[0].stable, release.STABLE_REPLICAS, image("a")) in runner.cluster.calls
     report_key = next(k for k in runner.s3.keys("reports") if k.startswith("deployments/"))
     report = json.loads(runner.s3.get_object(Bucket="reports", Key=report_key)["Body"].read())
     assert report["outcome"]["status"] == "promoted" and report["decision"]["decided_by"] == "person:Amine Ammor"
@@ -682,7 +701,7 @@ def test_a_refused_promotion_removes_the_canary_and_records_the_reason(setup):
     view = run.read("view.json")
     assert view["status"] == "stopped" and view["outcome"]["reason"].startswith("rolled_back: the demo is on Friday")
     assert view["audit"][-1]["result"]["status"] == "completed"   # the step did what the person asked
-    assert runner.cluster.calls[-1] == ("scale", release.CANARY, 0)
+    assert runner.cluster.calls[-1] == ("scale", release.ENDPOINTS[0].canary, 0)
     assert registry.status(runner.s3, RUN_A) == "rejected" and registry.family_pointers(runner.s3) == []
 
 

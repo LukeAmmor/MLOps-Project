@@ -18,12 +18,14 @@ import pytest
 from host import release as host_release
 from host.containers import PipelineError
 from pipeline import tasks
-from tests.fakes import COMMIT, FakeCluster, MemoryS3, candidate, image, schema_of, small_model_bytes, smoke_of
+from tests.fakes import COMMIT, FAMILY, FakeCluster, MemoryS3, candidate, image, schema_of, small_model_bytes, smoke_of
 from tools import release
 from tools.storage import get_json
 
 RUN_A = "classic-20261024T100000Z-aaaaaa"
 RUN_B = "classic-20261024T110000Z-bbbbbb"
+RUN_C = "agentic-20261109T120000Z-cccccc"
+RUN_D = "agentic-20261109T120001Z-dddddd"
 DEPLOYMENT = "deploy-20261026T120000Z-0a0b0c"
 REQUESTED = {"by": "tester", "via": "manual"}
 
@@ -43,6 +45,12 @@ def world(models):
               for ch, kind in (("a", "good"), ("c", "good"), ("d", "wrong_scores"), ("e", "crash"),
                                ("f", "wrong_on_stable"))}
     return s3, FakeCluster(images)
+
+
+def manifest(track, replicas, ref, run_id, endpoint=release.ENDPOINTS[0], family=FAMILY):
+    return release.deployment_manifest(endpoint=endpoint, family=family, track=track, replicas=replicas, image=ref,
+                                       target={"run_id": run_id, "model": {"sha256": "a" * 64}, "schema_sha256": "0" * 64},
+                                       deployment_id=DEPLOYMENT, git_commit=COMMIT)
 
 
 APPROVAL = {"decision": "approve", "approver": "Owner", "reason": "checked", "at": "2026-11-08T12:00:00Z"}
@@ -74,8 +82,8 @@ def test_a_canary_that_passes_every_check_waits_for_the_person(world):
     assert report["outcome"] is None
     assert [c["check"] for c in report["checks"]] == ["ready", "health", "smoke", "traffic"]
     assert all(c["passed"] for c in report["checks"])
-    assert [c for c in cluster.calls] == [("apply", release.CANARY, 1, image("a"))]   # only the canary
-    assert release.STABLE not in cluster.deployments
+    assert [c for c in cluster.calls] == [("apply", release.ENDPOINTS[0].canary, 1, image("a"))]   # only the canary
+    assert release.ENDPOINTS[0].stable not in cluster.deployments
     json.dumps(report, allow_nan=False)                                               # it waits in the checkpoint
 
 
@@ -118,7 +126,7 @@ def test_failing_canary_is_rolled_back_and_stable_keeps_serving(world, ref, fail
     assert "traffic" not in [c["check"] for c in report["checks"]]  # stopped at the first failure
     assert report["after"]["stable"]["image"] == image("a") and report["after"]["canary"]["replicas"] == 0
     assert all(c["passed"] for c in report["checks"] if c["check"].startswith("stable_"))
-    assert ("apply", release.STABLE, 3, ref) not in cluster.calls  # never promoted
+    assert ("apply", release.ENDPOINTS[0].stable, 3, ref) not in cluster.calls  # never promoted
 
 
 def test_crash_diagnosis_is_in_the_report(world):
@@ -133,7 +141,7 @@ def test_promoted_version_that_fails_goes_back_to_the_previous_revision(world):
     deploy(s3, cluster, image("a"))
     report = deploy(s3, cluster, image("f"))
     assert report["outcome"]["status"] == "rolled_back", report["outcome"]
-    assert ("undo", release.STABLE, 1) in cluster.calls
+    assert ("undo", release.ENDPOINTS[0].stable, 1) in cluster.calls
     assert report["after"]["stable"]["image"] == image("a") and report["after"]["canary"]["replicas"] == 0
 
 
@@ -222,7 +230,7 @@ def test_an_invalid_decision_fails_the_release_and_removes_the_canary(world):
     s3, cluster = world
     report = deploy(s3, cluster, image("a"), decision={"decision": "ship it", "reason": "looks fine"})
     assert report["outcome"]["status"] == "failed"
-    assert cluster.calls[-1] == ("scale", release.CANARY, 0)
+    assert cluster.calls[-1] == ("scale", release.ENDPOINTS[0].canary, 0)
 
 
 class Recorder:
@@ -244,7 +252,7 @@ def test_a_failed_check_rolls_back_before_anything_is_decided(world):
     recorder = Recorder(cluster)
     report = deploy(s3, cluster, image("d"), decide=recorder)
     [asked] = recorder.calls
-    assert asked["cluster_calls"][-1] == ("scale", release.CANARY, 0)
+    assert asked["cluster_calls"][-1] == ("scale", release.ENDPOINTS[0].canary, 0)
     assert [c["check"] for c in asked["checks"]] == ["ready", "health", "smoke"]  # the canary checks only
     rolled = asked["evidence"]["automatic_rollback"]
     assert rolled["canary"] == "scaled to 0" and rolled["stable_checks"] and all(c["passed"] for c in rolled["stable_checks"])
@@ -277,7 +285,7 @@ def test_the_checks_are_a_floor_for_any_decide(world):
     reckless = Recorder(cluster, {"decision": "promote", "reason": "ship it", "decided_by": "test"})
     report = deploy(s3, cluster, image("d"), decide=reckless)
     assert report["outcome"]["status"] == "failed" and "promote after a failed check" in report["outcome"]["reason"]
-    assert ("apply", release.STABLE, 3, image("d")) not in cluster.calls
+    assert ("apply", release.ENDPOINTS[0].stable, 3, image("d")) not in cluster.calls
     assert report["after"]["canary"]["replicas"] == 0 and report["after"]["stable"]["image"] == image("a")
 
 
@@ -287,7 +295,7 @@ def test_the_checks_are_a_floor_for_the_persons_decision_too(world):
     report["checks"][1]["passed"] = False                # however a failed check got into an open report
     finished = conclude(s3, cluster, report)
     assert finished["outcome"]["status"] == "failed" and "promote after a failed check" in finished["outcome"]["reason"]
-    assert ("apply", release.STABLE, 3, image("a")) not in cluster.calls
+    assert ("apply", release.ENDPOINTS[0].stable, 3, image("a")) not in cluster.calls
 
 
 def test_the_person_may_refuse_a_canary_that_passed_every_check(world):
@@ -365,20 +373,17 @@ def test_output_diff_needs_one_answer_per_record():
     assert release._output_diff([{"value": 1.0}, {"value": 2.0}], want) == 0.0
 
 
-def test_a_canary_beside_a_stable_of_another_dataset(world, models):
-    # The Service holds one model: the stable pods refuse the canary's records (422), which is
-    # expected here and is counted apart; a canary of the same fields gets no such allowance.
+def test_a_stable_that_refuses_the_records_is_counted_apart(world, models):
+    # A model of the same family may refuse an empty value the canary accepts (a 422 from the stable
+    # pods): counted apart; a canary of the same fields gets no such allowance (next test).
     s3, cluster = world
     other = schema_of() | {"features": ["a", "b"], "numeric": ["a", "b"], "categorical": [], "nullable": [],
                            "categories": {}}
-    candidate(s3, RUN_B, models[2], schema=other)
     cluster.images[image("b")] = {"kind": "good", "model_bytes": models[2], "git_commit": COMMIT, "schema": other}
-    cluster.apply(release.deployment_manifest(track="stable", replicas=3, image=image("b"), target={
-        "run_id": RUN_B, "model": {"sha256": release._metadata(s3, RUN_B)["model"]["sha256"]}, "schema_sha256": "0" * 64},
-        deployment_id=DEPLOYMENT, git_commit=COMMIT))
-    report = canary(s3, cluster, image("a"))
-    traffic = next(c for c in report["checks"] if c["check"] == "traffic")
-    assert report["outcome"] is None and traffic["passed"], traffic
+    for track, ref, replicas in (("stable", image("b"), 3), ("canary", image("a"), 1)):
+        cluster.apply(manifest(track, replicas, ref, RUN_A))
+    traffic = release.check_traffic(cluster, smoke_of(models[1]), other_schema=True)
+    assert traffic["passed"], traffic
     assert traffic["details"]["refused_by_stable_other_schema"] == 18 and traffic["details"]["served"]["canary"] == 6
 
 
@@ -417,9 +422,9 @@ def test_the_report_names_the_pipeline_of_the_model_released(world):
 
 # --- manual rollback ------------------------------------------------------------------------
 
-def rollback(s3, cluster):
+def rollback(s3, cluster, family=FAMILY):
     return release.rollback(s3, cluster, deployment_id=DEPLOYMENT, requested=REQUESTED | {"reason": "demo"},
-                            sleep=lambda _: None)
+                            family=family, sleep=lambda _: None)
 
 
 def test_manual_rollback_returns_to_the_previous_revision(world):
@@ -438,7 +443,7 @@ def test_manual_rollback_returns_to_the_previous_revision(world):
 
 def test_manual_rollback_refuses_without_an_earlier_revision(world):
     s3, cluster = world
-    assert "nothing is deployed" in rollback(s3, cluster)["outcome"]["reason"]
+    assert "no endpoint serves a family named" in rollback(s3, cluster)["outcome"]["reason"]
     deploy(s3, cluster, image("a"))
     report = rollback(s3, cluster)
     assert report["outcome"]["status"] == "refused" and "no revision before" in report["outcome"]["reason"]
@@ -473,7 +478,7 @@ def test_manual_rollback_refuses_an_unapproved_model_that_is_not_a_test(models):
 def test_manual_rollback_needs_a_reason(world):
     s3, cluster = world
     with pytest.raises(ValueError, match="needs a reason"):
-        release.rollback(s3, cluster, deployment_id=DEPLOYMENT, requested=REQUESTED, sleep=lambda _: None)
+        release.rollback(s3, cluster, deployment_id=DEPLOYMENT, requested=REQUESTED, family=FAMILY, sleep=lambda _: None)
 
 
 # --- manifest, report, rule --------------------------------------------------------------------
@@ -481,22 +486,23 @@ def test_manual_rollback_needs_a_reason(world):
 def test_deployment_manifest_runs_only_the_registry_model_locked_down(world):
     s3, _ = world
     target, _ = release.resolve_target(s3, RUN_A)
-    m = release.deployment_manifest(track="canary", replicas=1, image=image("a"), target=target,
-                                    deployment_id=DEPLOYMENT, git_commit=COMMIT)
+    m = release.deployment_manifest(endpoint=release.ENDPOINTS[1], family="churn", track="canary", replicas=1,
+                                    image=image("a"), target=target, deployment_id=DEPLOYMENT, git_commit=COMMIT)
     pod = m["spec"]["template"]["spec"]
     container = pod["containers"][0]
     env = {e["name"]: e.get("value") for e in container["env"]}
     assert env["MODEL_SHA256"] == target["model"]["sha256"] and env["MODEL_RUN_ID"] == RUN_A
+    assert env["MODEL_FAMILY"] == "churn" and m["metadata"]["name"] == "model-api-2-canary"
+    assert m["spec"]["selector"]["matchLabels"] == {"app": "model-api-2", "track": "canary"}
     assert env["MODEL_SCHEMA_SHA256"] == target["schema_sha256"] and len(target["schema_sha256"]) == 64
     assert container["image"] == image("a") and m["metadata"]["namespace"] == release.NAMESPACE
     assert pod["automountServiceAccountToken"] is False and pod["securityContext"]["runAsNonRoot"] is True
     assert container["securityContext"] == {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
                                             "capabilities": {"drop": ["ALL"]}}
     assert "limits" in container["resources"] and "hostPath" not in json.dumps(m)
-    assert m["spec"]["selector"]["matchLabels"] == {"app": "model-api-1", "track": "canary"}
     with pytest.raises(ValueError, match="by digest|sha256"):
-        release.deployment_manifest(track="canary", replicas=1, image="model-api-1:latest", target=target,
-                                    deployment_id=DEPLOYMENT, git_commit=COMMIT)
+        release.deployment_manifest(endpoint=release.ENDPOINTS[0], family="churn", track="canary", replicas=1,
+                                    image="model-api-1:latest", target=target, deployment_id=DEPLOYMENT, git_commit=COMMIT)
 
 
 def test_report_is_written_once(world):
@@ -537,7 +543,7 @@ def test_report_records_who_asked_how_and_for_what(kind, requested, message):
     report = release.closed_report(deployment_id=DEPLOYMENT, kind=kind, requested=REQUESTED | {"target": "production"}
                                    if kind == "deploy" else REQUESTED | {"reason": "why"}, status="refused",
                                    reason="test")
-    assert report["schema_version"] == 2
+    assert report["schema_version"] == 3
     report["requested"] = requested
     with pytest.raises(ValueError, match=message):
         release.validate_report(report)
@@ -598,6 +604,7 @@ def host_with(monkeypatch, s3):
     monkeypatch.setattr(host_release, "git_state", lambda: (COMMIT, False))
     monkeypatch.setattr(host_release, "check_services", lambda: None)
     monkeypatch.setattr(host_release, "release_task", release_task)
+    monkeypatch.setattr(release, "KubectlCluster", lambda: FakeCluster({}))
     return calls
 
 
@@ -687,7 +694,7 @@ def test_a_schema_that_is_not_the_recorded_one_is_never_built(monkeypatch):
 def http_cluster(monkeypatch):
     cluster = release.KubectlCluster(env={"KUBE_API_SERVER": "https://cluster.invalid:6443",
                                           "KUBE_CA_DATA": "Y2E=", "KUBE_TOKEN": "token"})
-    cluster._proxy = "http://127.0.0.1:1"  # as if kubectl proxy were running
+    cluster._proxy["url"] = "http://127.0.0.1:1"  # as if kubectl proxy were running
     sent = []
 
     def urlopen(request, timeout):
@@ -718,3 +725,244 @@ def test_cluster_http_errors_are_release_errors(http_cluster):
     cluster, _ = http_cluster
     with pytest.raises(release.KubeError, match="HTTP 403"):
         cluster.pod_get("model-api-1-abc", "/forbidden")
+
+
+# --- one endpoint per family ------------------------------------------------------------------
+
+OTHER_FIELDS = schema_of() | {"features": ["a", "b"], "numeric": ["a", "b"], "categorical": [], "nullable": [],
+                              "categories": {}}
+FIRST, SECOND, THIRD = release.ENDPOINTS
+
+
+@pytest.fixture
+def families(models):
+    """RUN_A serving as family churn on the first endpoint; a candidate RUN_B to place."""
+    s3 = MemoryS3()
+    candidate(s3, RUN_A, models[1])
+    images = {image(ch): {"kind": kind, "model_bytes": models[1], "git_commit": COMMIT}
+              for ch, kind in (("a", "good"), ("c", "good"), ("e", "crash"))}
+    images[image("b")] = {"kind": "good", "model_bytes": models[2], "git_commit": COMMIT}   # answers the smoke sample
+    cluster = FakeCluster(images)
+    deploy(s3, cluster, image("a"))
+    return s3, cluster, models
+
+
+def other_candidate(s3, models, run_id=RUN_B, schema=OTHER_FIELDS, dataset="credit"):
+    candidate(s3, run_id, models[2], schema=schema, decision=None, dataset=dataset)
+
+
+def test_the_three_endpoints_are_the_prepared_addresses():
+    assert [(e.service, e.stable, e.canary, e.address) for e in release.ENDPOINTS] == [
+        ("model-api-1", "model-api-1", "model-api-1-canary", "localhost:8080"),
+        ("model-api-2", "model-api-2", "model-api-2-canary", "localhost:8081"),
+        ("model-api-3", "model-api-3", "model-api-3-canary", "localhost:8082")]
+
+
+def test_a_first_deployment_takes_the_first_endpoint_as_a_new_family(models):
+    s3 = MemoryS3()
+    candidate(s3, RUN_A, models[1], decision=None, dataset="breast.cancer")
+    placed = release.place(s3, FakeCluster({}), RUN_A)
+    assert placed["kind"] == "new" and placed["number"] == 1 and placed["family"] == "breast-cancer"
+    assert release.placement_words(placed) == "New endpoint for family breast-cancer (localhost:8080)."
+
+
+def test_a_retrain_of_the_same_contract_is_a_canary_beside_what_is_serving(families):
+    s3, cluster, models = families
+    candidate(s3, RUN_B, models[2], decision=None)
+    placed = release.place(s3, cluster, RUN_B)
+    assert (placed["kind"], placed["number"], placed["family"], placed["beside"]) == ("canary", 1, "churn", RUN_A)
+    assert release.placement_words(placed) == f"Canary beside {RUN_A} (family churn, localhost:8080)."
+
+
+def test_other_fields_go_to_a_new_endpoint_and_say_why(families):
+    s3, cluster, models = families
+    other_candidate(s3, models)
+    placed = release.place(s3, cluster, RUN_B)
+    assert (placed["kind"], placed["number"], placed["family"], placed["beside"]) == ("new", 2, "credit", None)
+    assert placed["others"] == [{"family": "churn", "address": "localhost:8080",
+                                 "why": "its fields differ: without amount, city, visits, with a, b added"}]
+
+
+def test_the_same_dataset_with_other_fields_is_a_new_family_numbered(families):
+    s3, cluster, models = families
+    other_candidate(s3, models, dataset="churn")
+    placed = release.place(s3, cluster, RUN_B)
+    assert (placed["kind"], placed["number"], placed["family"]) == ("new", 2, "churn-2")
+
+
+def test_a_model_that_refuses_an_accepted_empty_value_is_a_new_family(families):
+    s3, cluster, models = families
+    other_candidate(s3, models, schema=schema_of() | {"nullable": ["visits"]}, dataset="churn")
+    placed = release.place(s3, cluster, RUN_B)
+    assert (placed["kind"], placed["family"]) == ("new", "churn-2")
+    assert placed["others"][0]["why"] == "it refuses empty values the current model accepts: city"
+
+
+def test_a_model_that_accepts_more_empty_values_stays_in_the_family(models):
+    s3 = MemoryS3()
+    strict = schema_of() | {"nullable": ["visits"]}
+    candidate(s3, RUN_A, models[1], schema=strict)
+    cluster = FakeCluster({image("a"): {"kind": "good", "model_bytes": models[1], "git_commit": COMMIT, "schema": strict}})
+    deploy(s3, cluster, image("a"))
+    candidate(s3, RUN_B, models[2], decision=None)
+    assert release.place(s3, cluster, RUN_B)["kind"] == "canary"
+
+
+def test_a_new_family_is_deployed_alone_on_its_endpoint_and_promoted_there(families):
+    s3, cluster, models = families
+    other_candidate(s3, models)
+    before = list(cluster.calls)
+    report = canary(s3, cluster, image("b"), run_id=RUN_B)
+    assert report["outcome"] is None and report["endpoint"]["kind"] == "new"
+    assert cluster.calls[len(before):] == [("apply", SECOND.canary, 1, image("b"))]
+    traffic = next(c for c in report["checks"] if c["check"] == "traffic")
+    assert traffic["target"] == SECOND.service and traffic["details"]["served"]["canary"] == release.TRAFFIC_REQUESTS
+    finished = conclude(s3, cluster, report)
+    assert finished["outcome"]["status"] == "promoted" and finished["after"]["stable"]["family"] == "credit"
+    assert cluster.calls[-2:] == [("apply", SECOND.stable, release.STABLE_REPLICAS, image("b")), ("scale", SECOND.canary, 0)]
+    assert release.cluster_state(cluster.on(FIRST))["stable"]["model_run_id"] == RUN_A   # the old family stays live
+
+
+def test_a_new_family_that_fails_a_check_leaves_its_endpoint_empty(families):
+    s3, cluster, models = families
+    other_candidate(s3, models)
+    report = canary(s3, cluster, image("e"), run_id=RUN_B)
+    assert report["outcome"]["status"] == "rolled_back" and cluster.calls[-1] == ("scale", SECOND.canary, 0)
+    assert release.cluster_state(cluster.on(FIRST))["stable"]["model_run_id"] == RUN_A
+
+
+def test_a_person_can_refuse_a_new_family_and_its_endpoint_stays_free(families):
+    s3, cluster, models = families
+    other_candidate(s3, models)
+    report = conclude(s3, cluster, canary(s3, cluster, image("b"), run_id=RUN_B), REFUSE)
+    assert report["outcome"]["status"] == "rolled_back" and cluster.calls[-1] == ("scale", SECOND.canary, 0)
+    assert release.place(s3, cluster, RUN_B)["number"] == 2   # still free
+
+
+def test_a_waiting_canary_blocks_its_own_family_only(families):
+    s3, cluster, models = families
+    candidate(s3, RUN_C, models[2], decision=None)
+    assert canary(s3, cluster, image("b"), run_id=RUN_C)["outcome"] is None   # waits beside family churn
+    candidate(s3, RUN_B, models[2], decision=None)
+    refused = canary(s3, cluster, image("a"), run_id=RUN_B)
+    assert refused["outcome"]["status"] == "refused" and "waits for a decision" in refused["outcome"]["reason"]
+    other_candidate(s3, models, run_id=RUN_D)
+    assert canary(s3, cluster, image("b"), run_id=RUN_D)["outcome"] is None   # another family goes ahead
+
+
+def test_the_person_is_told_what_will_happen_and_a_change_is_refused(families):
+    s3, cluster, models = families
+    other_candidate(s3, models)
+    told = release.place(s3, cluster, RUN_B)
+    assert canary(s3, cluster, image("b"), run_id=RUN_B, placement=told | {"others": ["ignored"]})["outcome"] is None
+    candidate(s3, RUN_C, models[2], schema=OTHER_FIELDS, decision=None, dataset="credit")
+    told_new = told | {"number": 3}
+    refused = canary(s3, cluster, image("b"), run_id=RUN_C, placement=told_new)
+    assert refused["outcome"]["status"] == "refused" and "changed since" in refused["outcome"]["reason"]
+
+
+def test_when_every_endpoint_serves_another_family_the_release_is_refused(families):
+    s3, cluster, models = families
+    for endpoint, name, run in ((SECOND, "b-family", "b"), (THIRD, "c-family", "c")):
+        cluster.on(endpoint).apply(manifest("stable", 3, image(run), RUN_A, endpoint=endpoint, family=name))
+    other_candidate(s3, models, schema=OTHER_FIELDS | {"target": "another"})
+    with pytest.raises(release.ReleaseRefused, match="all 3 endpoints serve another family .* retire one"):
+        release.place(s3, cluster, RUN_B)
+    with pytest.raises(release.ReleaseRefused, match="retire one"):
+        release.prepared(s3, RUN_B, cluster)
+
+
+# --- operators, per family ----------------------------------------------------------------------
+
+def retire(s3, cluster, family=FAMILY, reason="demo over"):
+    return release.retire(s3, cluster, deployment_id=DEPLOYMENT, requested=REQUESTED | {"reason": reason}, family=family)
+
+
+def two_families(families):
+    s3, cluster, models = families
+    other_candidate(s3, models)
+    conclude(s3, cluster, canary(s3, cluster, image("b"), run_id=RUN_B))
+    return s3, cluster, models
+
+
+def test_rollback_touches_only_the_family_it_names(families):
+    s3, cluster, models = two_families(families)
+    deploy(s3, cluster, image("c"))   # second version of churn
+    report = rollback(s3, cluster)
+    assert report["outcome"]["status"] == "rolled_back" and report["endpoint"]["number"] == 1
+    assert release.cluster_state(cluster.on(SECOND))["stable"]["model_run_id"] == RUN_B
+
+
+def test_rollback_of_a_family_nothing_serves_is_refused(families):
+    s3, cluster, _ = families
+    report = rollback(s3, cluster, family="unknown")
+    assert report["outcome"]["status"] == "refused" and "no endpoint serves a family named" in report["outcome"]["reason"]
+    assert report["endpoint"] is None
+
+
+def test_status_lists_every_endpoint_or_one_family(families):
+    s3, cluster, models = two_families(families)
+    everything = release.status(cluster)
+    assert [(e["endpoint"], e["address"], e["family"]) for e in everything["endpoints"]] == [
+        (1, "localhost:8080", "churn"), (2, "localhost:8081", "credit"), (3, "localhost:8082", None)]
+    assert everything["endpoints"][1]["stable"]["model_run_id"] == RUN_B
+    assert len(everything["endpoints"][1]["pods"]) == release.STABLE_REPLICAS
+    assert [e["endpoint"] for e in release.status(cluster, "credit")["endpoints"]] == [2]
+    assert release.status(cluster, "nothing")["endpoints"] == []
+
+
+def test_a_family_is_retired_by_scaling_its_endpoint_to_0(families):
+    s3, cluster, models = two_families(families)
+    report = retire(s3, cluster, "credit")
+    assert report["outcome"]["status"] == "retired" and "localhost:8081 is free" in report["outcome"]["reason"]
+    assert cluster.calls[-1] == ("scale", SECOND.stable, 0) and report["kind"] == "retire"
+    assert report["after"]["stable"]["replicas"] == 0
+    assert release.cluster_state(cluster.on(FIRST))["stable"]["replicas"] == release.STABLE_REPLICAS
+    release.validate_report(report)
+
+
+def test_retiring_needs_a_reason(families):
+    s3, cluster, _ = families
+    with pytest.raises(ValueError, match="needs a reason"):
+        retire(s3, cluster, reason=" ")
+
+
+def test_retiring_a_family_nothing_serves_is_refused(families):
+    s3, cluster, _ = families
+    assert retire(s3, cluster, "unknown")["outcome"]["status"] == "refused"
+
+
+def test_a_family_with_a_waiting_canary_cannot_be_retired(families):
+    s3, cluster, models = families
+    candidate(s3, RUN_C, models[2], decision=None)
+    assert canary(s3, cluster, image("b"), run_id=RUN_C)["outcome"] is None
+    report = retire(s3, cluster)
+    assert report["outcome"]["status"] == "refused" and "waits for a decision" in report["outcome"]["reason"]
+    assert release.cluster_state(cluster)["stable"]["replicas"] == release.STABLE_REPLICAS
+
+
+def test_a_retired_endpoint_is_free_and_counts_as_empty(families):
+    s3, cluster, models = two_families(families)
+    retire(s3, cluster, "credit")
+    candidate(s3, RUN_C, models[2], schema=OTHER_FIELDS | {"target": "another"}, decision=None, dataset="third")
+    placed = release.place(s3, cluster, RUN_C)
+    assert (placed["kind"], placed["number"], placed["family"]) == ("new", 2, "third")
+    # refused by a person: nothing to return to, and the checks do not look for pods that were retired
+    report = conclude(s3, cluster, canary(s3, cluster, image("b"), run_id=RUN_C), REFUSE)
+    assert report["outcome"]["status"] == "rolled_back" and report["checks"][-1]["check"] == "traffic"
+
+
+def test_a_retired_family_that_comes_back_keeps_its_name(models):
+    s3 = MemoryS3()
+    candidate(s3, RUN_A, models[1], family="churn-renamed")   # production pointer of the family
+    cluster = FakeCluster({image("a"): {"kind": "good", "model_bytes": models[1], "git_commit": COMMIT}})
+    assert release.place(s3, cluster, RUN_A)["family"] == "churn-renamed"
+
+
+def test_rollback_will_not_return_to_another_familys_revision(families):
+    s3, cluster, models = two_families(families)
+    retire(s3, cluster, "credit")
+    candidate(s3, RUN_C, models[2], schema=OTHER_FIELDS | {"target": "another"}, dataset="third")
+    conclude(s3, cluster, canary(s3, cluster, image("b"), run_id=RUN_C))
+    report = rollback(s3, cluster, family="third")
+    assert report["outcome"]["status"] == "refused" and "served another family (credit)" in report["outcome"]["reason"]

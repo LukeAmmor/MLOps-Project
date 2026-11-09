@@ -6,14 +6,19 @@ release: the pipeline image plus a pinned kubectl) and with the only cluster cre
 a ServiceAccount token whose Role is limited to one namespace (infra/k8s/release-rbac.yaml).
 Every cluster call goes through kubectl (KubectlCluster).
 
-Cluster layout (namespace model-serving):
-    Service    model-api-1         every ready pod labelled app=model-api-1, localhost:8080
-    Deployment model-api-1         track=stable, STABLE_REPLICAS pods: production
-    Deployment model-api-1-canary  track=canary, 1 pod during a release, 0 otherwise
-The namespace, the Service and the release identity belong to the operator setup
-(infra/k8s/). Release only applies and patches the two Deployments and reads pods
-and ReplicaSets. It never deletes: a failed canary is scaled to 0, and a bad stable
-version is rolled back to an earlier revision, which Kubernetes keeps.
+Cluster layout (namespace model-serving): three endpoints, prepared by the operator setup
+(infra/k8s/), one model family on each (tools/family.py):
+    Service    model-api-N         every ready pod labelled app=model-api-N, localhost:8079+N
+    Deployment model-api-N         track=stable, STABLE_REPLICAS pods: what the family serves
+    Deployment model-api-N-canary  track=canary, 1 pod during a release, 0 otherwise
+The namespace, the Services and the release identity belong to the operator setup. Release only
+applies and patches the Deployments and reads pods and ReplicaSets. It never deletes: a failed
+canary is scaled to 0, a bad stable version is rolled back to an earlier revision, which Kubernetes
+keeps, and a family is retired by scaling its endpoint to 0.
+
+Which endpoint a candidate goes to (place): the one whose model it can replace, as a canary beside
+that model; if there is none, a new family on a free endpoint, with no canary beside it. Both are
+the same code below: a new family is a first deployment, with no stable version yet.
 
 A run's release has two parts, each after a person's decision (pipeline/steps.py):
 canary (the release step):
@@ -38,11 +43,13 @@ conclude (the promote step, with the person's decision):
      the CI run), for a deploy which model ("target": a run id), for a manual rollback why
      ("reason"). "pipeline": the pipeline that produced the model released (or, for a manual
      rollback, returned to); None when the release ended before a model was resolved.
-     "decision": the decision and who made it. Schema 2; the Block F reports are schema 1,
-     which had no "target" and no "ci_run".
+     "decision": the decision and who made it. "endpoint": where it happened, and for which
+     family. Schema 3; the earlier schemas had no "endpoint" (2) or no "target" and "ci_run" (1).
 Manual rollback (rollback): the stable Deployment goes back to its previous revision
 (kubectl rollout undo), after re-checking that revision's model approval and file,
-then every stable pod is checked.
+then every stable pod is checked. A revision of another family is refused.
+Retire (retire): an operator's decision with a reason: the family's endpoint scaled to 0, free for
+another family. Its registry pointer stays.
 
 A model registered before serving became generic has no smoke sample: its pods are checked for
 health only when they serve again after a rollback (its image still has the old API).
@@ -61,20 +68,18 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from tools import family as families
 from tools import registry
 from tools.model_file import UntrustedModelError, load_model
 from tools.run_record import RunRecordError, check_run_id, seconds_between, utc_now
 from tools.storage import AlreadyExistsError, IntegrityError, get_json, get_verified, put_json
 
 NAMESPACE = "model-serving"
-APP = "model-api-1"
-SERVICE = "model-api-1"
 SERVICE_PORT_NAME = "http"
 CONTAINER_PORT = 8080
-STABLE, CANARY = "model-api-1", "model-api-1-canary"
-TRACKS = {"stable": STABLE, "canary": CANARY}
 STABLE_REPLICAS = 3
 CANARY_REPLICAS = 1
 
@@ -84,9 +89,9 @@ IMAGE_PATTERN = re.compile(rf"^{re.escape(REPOSITORY)}@sha256:[0-9a-f]{{64}}$")
 
 REPORTS_BUCKET = "reports"
 REPORTS_PREFIX = "deployments/"
-REPORT_SCHEMA_VERSION = 2
+REPORT_SCHEMA_VERSION = 3
 DEPLOYMENT_ID_PATTERN = re.compile(r"^deploy-\d{8}T\d{6}Z-[0-9a-f]{6}$")
-KINDS = {"deploy", "rollback"}
+KINDS = {"deploy", "rollback", "retire"}
 VIA = {"manual", "ci"}
 OUTCOMES = {
     "promoted",      # the new version passed every check and serves all traffic
@@ -94,6 +99,7 @@ OUTCOMES = {
     "unchanged",     # the requested version already serves as stable: nothing to do
     "refused",       # not approved, or a model file that does not match, or no schema or smoke sample
     "failed",        # an error stopped the release; the report says what the cluster runs
+    "retired",       # an operator retired the family: its endpoint is free
 }
 RELEASE_DECISIONS = {"promote", "rollback"}
 PIPELINES = {"classic", "agentic"}        # tools/run_record.py PIPELINES
@@ -110,7 +116,47 @@ ANNOTATION_RUN = "mlops/model-run-id"
 ANNOTATION_SHA = "mlops/model-sha256"
 ANNOTATION_DEPLOYMENT = "mlops/deployment-id"
 ANNOTATION_COMMIT = "mlops/git-commit"
+ANNOTATION_FAMILY = "mlops/family"
 REVISION_ANNOTATION = "deployment.kubernetes.io/revision"
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    """One of the addresses the operator setup prepared (infra/k8s/service.yaml): every name below
+    comes from here, so a family's release touches only its own endpoint."""
+    number: int
+    port: int
+
+    @property
+    def app(self) -> str:
+        return f"model-api-{self.number}"
+
+    @property
+    def service(self) -> str:
+        return self.app
+
+    @property
+    def stable(self) -> str:
+        return self.app
+
+    @property
+    def canary(self) -> str:
+        return f"{self.app}-canary"
+
+    @property
+    def tracks(self) -> dict[str, str]:
+        return {"stable": self.stable, "canary": self.canary}
+
+    @property
+    def address(self) -> str:
+        return f"localhost:{self.port}"
+
+
+ENDPOINTS = (Endpoint(1, 8080), Endpoint(2, 8081), Endpoint(3, 8082))
+
+
+def endpoint_numbered(number: int) -> Endpoint:
+    return next(e for e in ENDPOINTS if e.number == number)
 
 
 class ReleaseRefused(Exception):
@@ -224,38 +270,41 @@ def load_smoke(s3, run_id: str) -> dict | None:
     return json.loads(data)
 
 
-def prepared(s3, run_id: str) -> dict:
+def prepared(s3, run_id: str, cluster=None) -> dict:
     """What the host needs to build the serving image of a run's candidate: the checked model
-    file and the schema. Refused (ReleaseRefused) when the candidate cannot be released."""
+    file and the schema. Refused (ReleaseRefused) when the candidate cannot be released, or, given
+    the cluster, when no endpoint can take it: nothing is built for a release that cannot happen."""
     target, model_bytes = resolve_target(s3, run_id, awaiting=True)
     if target["schema_sha256"] is None or load_smoke(s3, run_id) is None:
         raise ReleaseRefused(f"run {run_id} has no input schema or smoke sample (registered before serving became "
                              "generic): it cannot be released")
+    if cluster is not None:
+        place(s3, cluster, run_id)
     return {"target": target, "model_b64": model_b64(model_bytes),
             "schema_b64": base64.b64encode(schema_bytes(_metadata(s3, run_id)["schema"])).decode()}
 
 
 # --- manifests ------------------------------------------------------------------------------
 
-def deployment_manifest(*, track: str, replicas: int, image: str, target: dict, deployment_id: str,
-                        git_commit: str) -> dict:
+def deployment_manifest(*, endpoint: Endpoint, family: str, track: str, replicas: int, image: str, target: dict,
+                        deployment_id: str, git_commit: str) -> dict:
     """One Deployment of the serving image. The pod runs under restricted Pod Security
     (non-root, read-only root filesystem, no capabilities, no service account token) and
     receives MODEL_SHA256 and MODEL_SCHEMA_SHA256 from the registry: it refuses to start on any
     other model or schema file."""
-    if track not in TRACKS:
+    if track not in endpoint.tracks:
         raise ValueError(f"unknown track {track!r}")
     check_image(image)
     sha, run_id = target["model"]["sha256"], target["run_id"]
-    selector = {"app": APP, "track": track}
+    selector = {"app": endpoint.app, "track": track}
     model_annotations = {ANNOTATION_RUN: run_id, ANNOTATION_SHA: sha, ANNOTATION_DEPLOYMENT: deployment_id,
-                         ANNOTATION_COMMIT: git_commit}
+                         ANNOTATION_COMMIT: git_commit, ANNOTATION_FAMILY: family}
     probe = {"httpGet": {"path": "/ready", "port": "http"}}
     return {
         "apiVersion": "apps/v1",
         "kind": "Deployment",
         "metadata": {
-            "name": TRACKS[track],
+            "name": endpoint.tracks[track],
             "namespace": NAMESPACE,
             "labels": selector,
             # Shown by `kubectl rollout history`; copied to each revision.
@@ -285,6 +334,7 @@ def deployment_manifest(*, track: str, replicas: int, image: str, target: dict, 
                             {"name": "MODEL_SCHEMA_SHA256", "value": target["schema_sha256"]},
                             {"name": "MODEL_RUN_ID", "value": run_id},
                             {"name": "TRACK", "value": track},
+                            {"name": "MODEL_FAMILY", "value": family},
                             {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
                         ],
                         "startupProbe": probe | {"periodSeconds": 2, "failureThreshold": 30},
@@ -312,8 +362,8 @@ class KubectlCluster:
     container's environment (KUBE_API_SERVER, KUBE_CA_DATA, KUBE_TOKEN), written to a
     private kubeconfig that lives only as long as the process."""
 
-    def __init__(self, namespace: str = NAMESPACE, env: dict | None = None):
-        self.namespace = namespace
+    def __init__(self, namespace: str = NAMESPACE, env: dict | None = None, endpoint: Endpoint = ENDPOINTS[0]):
+        self.namespace, self.endpoint = namespace, endpoint
         env = os.environ if env is None else env
         missing = [k for k in ("KUBE_API_SERVER", "KUBE_CA_DATA", "KUBE_TOKEN") if not env.get(k)]
         if missing:
@@ -330,7 +380,13 @@ class KubectlCluster:
         with os.fdopen(fd, "w") as f:
             json.dump(config, f)
         atexit.register(lambda: os.path.exists(self.kubeconfig) and os.remove(self.kubeconfig))
-        self._proxy = None
+        self._proxy = {"url": None}   # one local proxy, shared with the handles from on()
+
+    def on(self, endpoint: Endpoint) -> "KubectlCluster":
+        """The same cluster, looking at one endpoint: pods, ReplicaSets and the Service are that endpoint's."""
+        bound = copy.copy(self)
+        bound.endpoint = endpoint
+        return bound
 
     def kubectl(self, *args: str, stdin: str | None = None, timeout: float = 60) -> str:
         cmd = ["kubectl", "--kubeconfig", self.kubeconfig, "--namespace", self.namespace, *args]
@@ -357,10 +413,10 @@ class KubectlCluster:
         self.kubectl("patch", "deployment", name, "--type=merge", "-p", json.dumps({"spec": {"replicas": replicas}}))
 
     def pods(self, track: str) -> list[dict]:
-        return self._json("get", "pods", "-l", f"app={APP},track={track}")["items"]
+        return self._json("get", "pods", "-l", f"app={self.endpoint.app},track={track}")["items"]
 
     def replicasets(self, track: str) -> list[dict]:
-        return self._json("get", "replicasets", "-l", f"app={APP},track={track}")["items"]
+        return self._json("get", "replicasets", "-l", f"app={self.endpoint.app},track={track}")["items"]
 
     def rollout_undo(self, name: str, revision: int) -> None:
         self.kubectl("rollout", "undo", f"deployment/{name}", f"--to-revision={revision}")
@@ -376,11 +432,11 @@ class KubectlCluster:
         return self._http("POST", f"/pods/{pod}:{CONTAINER_PORT}/proxy{path}", body)
 
     def service_post(self, path: str, body: dict) -> dict:
-        return self._http("POST", f"/services/{SERVICE}:{SERVICE_PORT_NAME}/proxy{path}", body)
+        return self._http("POST", f"/services/{self.endpoint.service}:{SERVICE_PORT_NAME}/proxy{path}", body)
 
     def _proxy_url(self) -> str:
         """Start `kubectl proxy` once, on a free port of 127.0.0.1 inside this container."""
-        if self._proxy is None:
+        if self._proxy["url"] is None:
             proc = subprocess.Popen(["kubectl", "--kubeconfig", self.kubeconfig, "proxy", "--address=127.0.0.1",
                                      "--port=0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             line = proc.stdout.readline()  # "Starting to serve on 127.0.0.1:<port>"
@@ -389,8 +445,8 @@ class KubectlCluster:
                 proc.kill()
                 raise KubeError(f"kubectl proxy did not start: {line.strip() or proc.stderr.read().strip()}")
             atexit.register(proc.terminate)
-            self._proxy = f"http://127.0.0.1:{port.group(1)}"
-        return self._proxy
+            self._proxy["url"] = f"http://127.0.0.1:{port.group(1)}"
+        return self._proxy["url"]
 
     def _http(self, method: str, path: str, body: dict | None = None, timeout: float = 30) -> dict:
         data = None if body is None else json.dumps(body).encode()
@@ -425,11 +481,23 @@ def describe(deployment: dict | None) -> dict | None:
         "model_sha256": annotations.get(ANNOTATION_SHA),
         "deployment_id": annotations.get(ANNOTATION_DEPLOYMENT),
         "git_commit": annotations.get(ANNOTATION_COMMIT),
+        "family": annotations.get(ANNOTATION_FAMILY),
     }
 
 
 def cluster_state(cluster) -> dict:
-    return {track: describe(cluster.deployment(name)) for track, name in TRACKS.items()}
+    """What this endpoint's two Deployments run."""
+    return {track: describe(cluster.deployment(name)) for track, name in cluster.endpoint.tracks.items()}
+
+
+def _live(version: dict | None) -> dict | None:
+    """A Deployment that has pods; a retired or never used one (scaled to 0) serves nothing."""
+    return version if version and version["replicas"] else None
+
+
+def _serving(state: dict) -> dict | None:
+    """What an endpoint serves: its stable version, or a first deployment's canary still waiting."""
+    return _live(state["stable"]) or _live(state["canary"])
 
 
 def history(cluster) -> list[dict]:
@@ -446,19 +514,29 @@ def history(cluster) -> list[dict]:
             "model_sha256": model.get(ANNOTATION_SHA),
             "deployment_id": model.get(ANNOTATION_DEPLOYMENT),
             "git_commit": model.get(ANNOTATION_COMMIT),
+            "family": model.get(ANNOTATION_FAMILY),
             "change_cause": annotations.get("kubernetes.io/change-cause"),
             "replicas": rs["spec"].get("replicas", 0),
         })
     return sorted(revisions, key=lambda r: r["revision"])
 
 
-def status(cluster) -> dict:
-    """Read-only: what the cluster serves now, with pods and the stable history."""
-    pods = []
-    for track in TRACKS:
+def status(cluster, family: str | None = None) -> dict:
+    """Read-only: what every endpoint serves, or only the family's, with pods and the stable history."""
+    endpoints = [_endpoint_status(cluster.on(e)) for e in ENDPOINTS]
+    if family is not None:
+        endpoints = [e for e in endpoints if e["family"] == family]
+    return {"namespace": cluster.namespace, "endpoints": endpoints}
+
+
+def _endpoint_status(cluster) -> dict:
+    endpoint, state, pods = cluster.endpoint, cluster_state(cluster), []
+    for track in endpoint.tracks:
         for pod in cluster.pods(track):
             pods.append({"pod": pod["metadata"]["name"], "track": track, **_pod_condition(pod)})
-    return {"namespace": cluster.namespace, **cluster_state(cluster), "pods": pods, "history": history(cluster)}
+    serving = _serving(state)
+    return {"endpoint": endpoint.number, "address": endpoint.address, "service": endpoint.service,
+            "family": serving["family"] if serving else None, **state, "pods": pods, "history": history(cluster)}
 
 
 def _pod_condition(pod: dict) -> dict:
@@ -490,7 +568,7 @@ def wait_ready(cluster, track: str, image: str, *, timeout_s: float = READY_TIME
                sleep=time.sleep, clock=time.monotonic) -> dict:
     """Check "ready": the Deployment of `track` rolled out `image` with every replica ready.
     Fails early on a state that waiting will not fix (crash loop, image pull error)."""
-    name, deadline = TRACKS[track], clock() + timeout_s
+    name, deadline = cluster.endpoint.tracks[track], clock() + timeout_s
     started = clock()
     while True:
         deployment = cluster.deployment(name)
@@ -600,9 +678,9 @@ def check_traffic(cluster, smoke: dict, requests: int = TRAFFIC_REQUESTS, other_
     details = {"requests": requests, "served": served, "errors": errors[:5], "wrong_canary_answers": wrong,
                "refused_by_stable_other_schema": refused_by_stable}
     if errors or wrong or not served.get("canary"):
-        return _check("traffic", SERVICE, False, f"{len(errors)} errors, {wrong} wrong canary answers, canary served "
+        return _check("traffic", cluster.endpoint.service, False, f"{len(errors)} errors, {wrong} wrong canary answers, canary served "
                       f"{served.get('canary', 0)}/{requests}", details)
-    return _check("traffic", SERVICE, True, f"canary served {served['canary']}/{requests} requests, "
+    return _check("traffic", cluster.endpoint.service, True, f"canary served {served['canary']}/{requests} requests, "
                   "all answered correctly", details)
 
 
@@ -611,7 +689,7 @@ def check_pods(cluster, track: str, *, target: dict, git_commit: str, smoke: dic
     sample (a model registered before it existed): health only."""
     pods = _live_pods(cluster, track)
     if not pods:
-        return [_check("health", TRACKS[track], False, "no ready pod")]
+        return [_check("health", cluster.endpoint.tracks[track], False, "no ready pod")]
     checks = []
     for pod in pods:
         checks.append(check_health(cluster, pod, track=track, target=target, git_commit=git_commit))
@@ -620,6 +698,57 @@ def check_pods(cluster, track: str, *, target: dict, git_commit: str, smoke: dic
         if not checks[-1]["passed"]:
             break
     return checks
+
+
+# --- which endpoint ---------------------------------------------------------------------------
+
+def _placement(kind: str, endpoint: Endpoint, family: str, *, beside: str | None = None, others=()) -> dict:
+    return {"kind": kind, "number": endpoint.number, "address": endpoint.address, "service": endpoint.service,
+            "family": family, "beside": beside, "others": list(others)}
+
+
+def place(s3, cluster, run_id: str) -> dict:
+    """Where a candidate goes (read-only). As a canary beside the model of an endpoint when it can
+    replace it (tools/family.py); otherwise it is a new family, on the first free endpoint. Decided
+    against what the endpoints serve now, since that is what a canary stands beside. A retired family
+    that comes back keeps its name. Refused when every endpoint serves another family."""
+    metadata = _metadata(s3, run_id)
+    identity = families.of_metadata(metadata)
+    if identity is None:
+        raise ReleaseRefused(f"run {run_id} has no input schema: it belongs to no family and cannot be released")
+    live, others = [(e, v) for e in ENDPOINTS if (v := _serving(cluster_state(cluster.on(e))))], []
+    for endpoint, version in live:
+        theirs = families.of_metadata(_metadata(s3, version["model_run_id"]))
+        why = families.why_not_same(identity, theirs) if theirs else "the model it serves has no input schema"
+        if why is None:
+            return _placement("canary", endpoint, version["family"], beside=version["model_run_id"])
+        others.append({"family": version["family"], "address": endpoint.address, "why": why})
+    free = next((e for e in ENDPOINTS if e.number not in {used.number for used, _ in live}), None)
+    if free is None:
+        names = ", ".join(str(v["family"]) for _, v in live)
+        raise ReleaseRefused(f"all {len(ENDPOINTS)} endpoints serve another family ({names}): retire one first, "
+                             "then start this run again")
+    pointers, serving = registry.family_pointers(s3), {v["family"] for _, v in live}
+    back = next((p["family"] for p in pointers if p["family"] not in serving
+                 and families.why_not_same(identity, p["identity"]) is None), None)
+    name = back or families.proposed_name(families.dataset_name(metadata), serving | {p["family"] for p in pointers})
+    return _placement("new", free, name, others=others)
+
+
+def placement_words(placement: dict) -> str:
+    """What the person is told: the same sentence in the facts and in the interface."""
+    if placement["kind"] == "canary":
+        return f"Canary beside {placement['beside']} (family {placement['family']}, {placement['address']})."
+    return f"New endpoint for family {placement['family']} ({placement['address']})."
+
+
+def _endpoint_of(cluster, family: str) -> Endpoint:
+    """The endpoint serving a family (an operator's rollback or retire names the family)."""
+    for endpoint in ENDPOINTS:
+        serving = _serving(cluster_state(cluster.on(endpoint)))
+        if serving and serving["family"] == family:
+            return endpoint
+    raise ReleaseRefused(f"no endpoint serves a family named {family!r}")
 
 
 # --- deployment report --------------------------------------------------------------------------
@@ -632,6 +761,7 @@ def new_report(*, deployment_id: str, kind: str, requested: dict, pipeline: str 
         "pipeline": pipeline,
         "requested": requested,
         "namespace": NAMESPACE,
+        "endpoint": None,
         "target": None,
         "image": None,
         "before": None,
@@ -675,7 +805,7 @@ def _require(cond: bool, message: str) -> None:
 
 
 def validate_report(report: dict) -> dict:
-    keys = {"schema_version", "deployment_id", "kind", "pipeline", "requested", "namespace", "target", "image",
+    keys = {"schema_version", "deployment_id", "kind", "pipeline", "requested", "namespace", "endpoint", "target", "image",
             "before", "after", "started_at", "ended_at", "duration_s", "phases", "checks", "decision", "outcome"}
     _require(isinstance(report, dict) and set(report) == keys, f"fields must be exactly {sorted(keys)}")
     _require(report["schema_version"] == REPORT_SCHEMA_VERSION, "wrong schema_version")
@@ -694,7 +824,7 @@ def validate_report(report: dict) -> dict:
         _require(isinstance(requested["target"], str) and requested["target"].strip() != "",
                  "requested.target must be a run id or production")
     else:
-        _require(str(requested["reason"]).strip() != "", "a manual rollback needs a reason")
+        _require(str(requested["reason"]).strip() != "", f"a manual {report['kind']} needs a reason")
     outcome = report["outcome"]
     _require(isinstance(outcome, dict) and outcome.get("status") in OUTCOMES, f"outcome must be one of {sorted(OUTCOMES)}")
     _require(str(outcome.get("reason", "")).strip() != "", "outcome needs a reason")
@@ -768,9 +898,9 @@ def _validated_decision(decision: dict, checks: list[dict]) -> dict:
 
 
 def _scale_down_canary(cluster) -> dict:
-    if cluster.deployment(CANARY) is None:
+    if cluster.deployment(cluster.endpoint.canary) is None:
         return {"canary": "none"}
-    cluster.scale(CANARY, 0)
+    cluster.scale(cluster.endpoint.canary, 0)
     return {"canary": "scaled to 0"}
 
 
@@ -799,12 +929,14 @@ def _decision_evidence(report: dict, stable_after: list[dict] | None) -> dict:
 
 
 def canary(s3, cluster, *, deployment_id: str, run_id: str, image: dict, requested: dict, decide=canary_rule,
-           host_phases: list[dict] = (), ready_timeout_s: float = READY_TIMEOUT_S, sleep=time.sleep) -> dict:
+           host_phases: list[dict] = (), ready_timeout_s: float = READY_TIMEOUT_S, sleep=time.sleep,
+           placement: dict | None = None) -> dict:
     """Canary release of a run's candidate (the module docstring's steps 1 to 4). Returns the
     report: finished (refused, unchanged, rolled back, failed; the caller writes it), or open, with
     no outcome, when every check passed: the canary serves beside stable and `conclude` finishes
     it with a person's decision. `image` = {"ref": repo@digest, "git_commit", "fault"}; `decide`:
-    records why a failed canary was rolled back (the fixed rule; tests pass others to exercise the floor)."""
+    records why a failed canary was rolled back (the fixed rule; tests pass others to exercise the floor);
+    `placement`: what the person was told (place), refused if the endpoints have changed since."""
     report = new_report(deployment_id=deployment_id, kind="deploy", requested=requested)
     report["phases"] += list(host_phases)
     try:
@@ -816,9 +948,15 @@ def canary(s3, cluster, *, deployment_id: str, run_id: str, image: dict, request
             smoke = load_smoke(s3, target["run_id"])
             if smoke is None or target["schema_sha256"] is None:
                 raise ReleaseRefused(f"run {target['run_id']} has no input schema or smoke sample: it cannot be released")
+            placed = place(s3, cluster, target["run_id"])
+            told = ("kind", "number", "family", "beside")
+            if placement is not None and [placed[k] for k in told] != [placement[k] for k in told]:
+                raise ReleaseRefused(f"the endpoints changed since this was decided (now: {placement_words(placed)}): "
+                                     "start this run again")
+            report["endpoint"], cluster = placed, cluster.on(endpoint_numbered(placed["number"]))
             report["before"] = cluster_state(cluster)
-            # A canary that passed waits for a person, for as long as that takes: another run must not
-            # replace it. The same run may (its step was interrupted and runs again).
+            # A canary that passed waits for a person, for as long as that takes: another run of its
+            # family must not replace it. The same run may (its step was interrupted and runs again).
             waiting = report["before"]["canary"]
             if waiting and waiting["replicas"] and waiting["model_run_id"] != target["run_id"]:
                 raise ReleaseRefused(f"the canary of run {waiting['model_run_id']} is still running and waits for a "
@@ -829,7 +967,7 @@ def canary(s3, cluster, *, deployment_id: str, run_id: str, image: dict, request
     except Exception as e:
         return finish(report, "failed", f"resolve failed: {e}")
 
-    stable = report["before"]["stable"]
+    stable = _live(report["before"]["stable"])
     if stable and stable["image"] == ref and stable["model_sha256"] == target["model"]["sha256"]:
         report["after"] = report["before"]
         return finish(report, "unchanged", f"stable already serves {target['run_id']} with image {ref}")
@@ -837,7 +975,8 @@ def canary(s3, cluster, *, deployment_id: str, run_id: str, image: dict, request
     git_commit = image["git_commit"]
     try:
         with phase(report, "canary") as detail:
-            cluster.apply(deployment_manifest(track="canary", replicas=CANARY_REPLICAS, image=ref, target=target,
+            cluster.apply(deployment_manifest(endpoint=cluster.endpoint, family=placed["family"], track="canary",
+                                              replicas=CANARY_REPLICAS, image=ref, target=target,
                                               deployment_id=deployment_id, git_commit=git_commit))
             detail["replicas"] = {"canary": CANARY_REPLICAS, "stable": stable["ready_replicas"] if stable else 0}
         with phase(report, "checks") as detail:
@@ -874,7 +1013,7 @@ def conclude(s3, cluster, report: dict, decision: dict, *, approval: dict, ready
     report. Returns the finished report; the caller writes it."""
     report = copy.deepcopy(report)
     target, ref, git_commit = report["target"], report["image"]["ref"], report["image"]["git_commit"]
-    stable = report["before"]["stable"]
+    stable, cluster = _live(report["before"]["stable"]), cluster.on(endpoint_numbered(report["endpoint"]["number"]))
     try:
         report["decision"] = _validated_decision(decision, report["checks"])
         report["target"]["approval"] = approval
@@ -889,7 +1028,8 @@ def conclude(s3, cluster, report: dict, decision: dict, *, approval: dict, ready
 
         smoke = load_smoke(s3, target["run_id"])
         with phase(report, "promote") as detail:
-            cluster.apply(deployment_manifest(track="stable", replicas=STABLE_REPLICAS, image=ref, target=target,
+            cluster.apply(deployment_manifest(endpoint=cluster.endpoint, family=report["endpoint"]["family"],
+                                              track="stable", replicas=STABLE_REPLICAS, image=ref, target=target,
                                               deployment_id=report["deployment_id"], git_commit=git_commit))
             promoted = [wait_ready(cluster, "stable", ref, timeout_s=ready_timeout_s * 2, sleep=sleep)]
             if promoted[0]["passed"]:
@@ -938,31 +1078,37 @@ def _smoke_for(s3, state: dict) -> dict | None:
 def _undo_stable(cluster, before: dict | None) -> dict:
     """Back to the stable revision that served before this release (none: scale to 0)."""
     if before is None:
-        cluster.scale(STABLE, 0)
+        cluster.scale(cluster.endpoint.stable, 0)
         return {"stable": "no earlier version: scaled to 0"}
-    cluster.rollout_undo(STABLE, before["revision"])
+    cluster.rollout_undo(cluster.endpoint.stable, before["revision"])
     return {"stable": f"rolled back to revision {before['revision']}"}
 
 
-def rollback(s3, cluster, *, deployment_id: str, requested: dict, ready_timeout_s: float = READY_TIMEOUT_S,
+def rollback(s3, cluster, *, deployment_id: str, requested: dict, family: str, ready_timeout_s: float = READY_TIMEOUT_S,
              sleep=time.sleep) -> dict:
-    """Manual rollback (an operator's decision, with a reason): the stable Deployment goes back
-    to the revision before the current one. Refused if there is none, or if that revision's
-    model no longer has a recorded approval (a test model is released without one: it never
-    enters production) or its file does not match the registry."""
+    """Manual rollback of one family (an operator's decision, with a reason): its stable Deployment
+    goes back to the revision before the current one. Refused if there is none, if that revision
+    served another family (an endpoint can be reused after a retire), or if its model no longer has
+    a recorded approval (a test model is released without one: it never enters production) or its
+    file does not match the registry."""
     if not str(requested.get("reason", "")).strip():
         raise ValueError("a manual rollback needs a reason")
     report = new_report(deployment_id=deployment_id, kind="rollback", requested=requested)
     try:
         with phase(report, "resolve") as detail:
+            endpoint = _endpoint_of(cluster, family)
+            cluster, report["endpoint"] = cluster.on(endpoint), _placement("rollback", endpoint, family)
             report["before"] = cluster_state(cluster)
-            current = report["before"]["stable"]
+            current = _live(report["before"]["stable"])
             if current is None:
-                raise ReleaseRefused("nothing is deployed: there is no stable version to roll back")
+                raise ReleaseRefused(f"family {family} has no stable version to roll back")
             earlier = [r for r in history(cluster) if r["revision"] < current["revision"]]
             if not earlier:
                 raise ReleaseRefused(f"the stable Deployment has no revision before {current['revision']}")
             previous = earlier[-1]
+            if previous["family"] != family:
+                raise ReleaseRefused(f"revision {previous['revision']} served another family ({previous['family']}): "
+                                     f"family {family} has nothing to go back to")
             test_model = bool(_metadata(s3, previous["model_run_id"]).get("is_test"))
             target, _ = resolve_target(s3, previous["model_run_id"], awaiting=test_model)
             if target["model"]["sha256"] != previous["model_sha256"]:
@@ -981,7 +1127,7 @@ def rollback(s3, cluster, *, deployment_id: str, requested: dict, ready_timeout_
                           "decided_by": f"operator:{requested['by']}", "details": {}}
     try:
         with phase(report, "rollback") as detail:
-            cluster.rollout_undo(STABLE, previous["revision"])
+            cluster.rollout_undo(cluster.endpoint.stable, previous["revision"])
             detail |= _scale_down_canary(cluster)
         with phase(report, "checks") as detail:
             checks = report["checks"]
@@ -1002,6 +1148,37 @@ def rollback(s3, cluster, *, deployment_id: str, requested: dict, ready_timeout_
         except Exception as cleanup:
             report["after"] = {"error": f"could not read the cluster after the failure: {cleanup}"}
         return finish(report, "failed", f"{type(e).__name__}: {str(e)[:500]}")
+
+
+def retire(s3, cluster, *, deployment_id: str, requested: dict, family: str) -> dict:
+    """Retire a family (an operator's decision, with a reason): its endpoint scaled to 0, free for
+    another family. Nothing is deleted, and the family's registry pointer stays. Refused while a canary of
+    that family waits for a person: that run must be decided first."""
+    if not str(requested.get("reason", "")).strip():
+        raise ValueError("retiring a family needs a reason")
+    report = new_report(deployment_id=deployment_id, kind="retire", requested=requested)
+    try:
+        with phase(report, "resolve") as detail:
+            endpoint = _endpoint_of(cluster, family)
+            cluster, report["endpoint"] = cluster.on(endpoint), _placement("retire", endpoint, family)
+            report["before"] = cluster_state(cluster)
+            waiting = _live(report["before"]["canary"])
+            if waiting:
+                raise ReleaseRefused(f"the canary of run {waiting['model_run_id']} waits for a decision: decide that "
+                                     "run first")
+            detail["address"] = endpoint.address
+    except ReleaseRefused as e:
+        return finish(report, "refused", str(e))
+    except Exception as e:
+        return finish(report, "failed", f"resolve failed: {e}")
+    try:
+        with phase(report, "retire") as detail:
+            cluster.scale(endpoint.stable, 0)
+            detail["stable"] = "scaled to 0"
+        report["after"] = cluster_state(cluster)
+        return finish(report, "retired", f"family {family} is retired, {endpoint.address} is free: {requested['reason']}")
+    except Exception as e:
+        return _failed(cluster, report, e)
 
 
 def model_b64(model_bytes: bytes) -> str:

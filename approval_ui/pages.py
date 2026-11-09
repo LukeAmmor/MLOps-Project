@@ -431,7 +431,7 @@ def pause_page(s3, run_id: str | None) -> None:
         return
     by = (st.session_state.get("approver_override") or "").strip() or state["start"].get("by") or ""
     st.subheader(f"Step {view.step_number(step)} of {len(STEPS)} · {view.title(step)}")
-    st.markdown(f"*{view.QUESTIONS.get(step, '')}*")
+    st.markdown(f"*{view.question(step, payload.get('facts'))}*")
     refusals(state, did)
     st.header("1 · What the data says", anchor="facts")
     facts_section(payload)
