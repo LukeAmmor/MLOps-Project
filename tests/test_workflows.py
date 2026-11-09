@@ -11,7 +11,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
-TRIGGERS = {"tests.yml": {"push", "workflow_dispatch"}, "release.yml": {"workflow_dispatch"}}
+TRIGGERS = {"tests.yml": {"push", "workflow_dispatch"}, "release.yml": {"workflow_dispatch"},
+            "pipeline.yml": {"workflow_dispatch"}}
 MAX_JOB_MINUTES = 60
 OWNER_ONLY = "github.actor == 'LukeAmmor'"  # Phase 6 Block 1, owner's rule: every job, every workflow
 

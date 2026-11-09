@@ -1,0 +1,67 @@
+# Starts a run of the pipeline on a dataset already stored, then exits. The run goes on through the
+# watcher on this PC (python -m host.watcher --interface) and the interface, pausing at every step
+# for a person. This workflow files the start request in the runs folder the watcher reads; it
+# decides nothing and never touches the cluster.
+name: Pipeline
+run-name: "Pipeline on ${{ inputs.dataset }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      dataset:
+        description: "a dataset already stored: its file name or its SHA-256"
+        type: string
+        required: true
+      approver:
+        description: "the approver: who starts this run"
+        type: string
+        required: true
+      test_run:
+        description: "a test run (marked in the audit log, never enters production)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  KUBECONFIG: /dev/null  # the workflow never reaches the cluster
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  start:
+    # Only the owner's runs reach the self-hosted runner on the owner's PC (Phase 6 Block 1, owner's rule).
+    if: github.actor == 'LukeAmmor'
+    runs-on: [self-hosted, linux, x64, mlops-wsl]
+    timeout-minutes: 20
+    steps:
+      - name: Use the project's .env (read in place, never copied)
+        timeout-minutes: 1
+        run: echo "MLOPS_ENV_FILE=$HOME/MLOps-Project/.env" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Ask the watcher to start the run
+        timeout-minutes: 15
+        env:  # inputs go through the environment, never into the script text
+          DATASET: ${{ inputs.dataset }}
+          APPROVER: ${{ inputs.approver }}
+          TEST_RUN: ${{ inputs.test_run }}
+        run: |
+          export MLOPS_RUNS_DIR="$HOME/MLOps-Project/runs"
+          args=(start-stored "$DATASET" --by "$APPROVER")
+          if [ "$TEST_RUN" = true ]; then args+=(--test); fi
+          python3 -m host.runs "${args[@]}"
+
+      - name: Notify (only if the run could not be started)
+        if: failure() || cancelled()
+        timeout-minutes: 2
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: python3 -m host.notify job-failed

@@ -1,36 +1,19 @@
-# Release to Kubernetes, started by hand after the owner has approved a run, or a
-# manual rollback. Release refuses anything without a recorded human approval
-# (tools/release.py). The canary is decided by the decision layer of the pipeline that
-# produced the run: the fixed rule for a classic run, the release agent for an agentic one. The orchestrator posts every outcome on Discord and writes it to
-# the job summary: promoted, rolled back by the checks, rolled back by an operator,
-# unchanged, refused, failed. This workflow posts only when the job fails or is
-# cancelled before the orchestrator could.
-# Job: green promoted, unchanged or manual rollback; red rolled back by the checks,
-# refused or failed.
+# Manual rollback of the model serving on Kubernetes: the stable version goes back to its previous
+# revision. A model is released only inside its run (the Pipeline workflow, then the watcher and the
+# interface): the canary and the promotion are steps of the run, each after a person's decision.
+# The orchestrator posts every outcome on Discord and writes it to the job summary: rolled back,
+# refused, failed. This workflow posts only when the job fails or is cancelled before the
+# orchestrator could. Job: green rolled back; red refused or failed.
 name: Release
-run-name: "${{ inputs.action == 'rollback' && 'Manual rollback' || format('Release {0}', inputs.run_id || 'production') }}"
+run-name: "Manual rollback"
 
 on:
   workflow_dispatch:
     inputs:
-      action:
-        description: deploy a model, or roll the stable version back to its previous revision
-        type: choice
-        options: [deploy, rollback]
-        default: deploy
-      run_id:
-        description: "deploy: run id of an approved run (empty: the registry's production model)"
-        type: string
-        required: false
-      fault:
-        description: "deploy: failing-deployment scenario (a deliberately broken image)"
-        type: choice
-        options: [none, crash, wrong_scores]
-        default: none
       reason:
-        description: "rollback: why (required, kept in the deployment report)"
+        description: "why (required, kept in the deployment report)"
         type: string
-        required: false
+        required: true
 
 permissions:
   contents: read
@@ -43,7 +26,7 @@ defaults:
     shell: bash
 
 jobs:
-  release:
+  rollback:
     # Only the owner's runs reach the self-hosted runner on the owner's PC: a collaborator
     # with write access who pushes or starts the workflow gets a skipped job (Phase 6 Block 1,
     # owner's rule; every new workflow job carries it too, tests/test_workflows.py).
@@ -64,22 +47,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Release
+      - name: Roll back
         id: release
         env:  # inputs go through the environment, never into the script text
-          ACTION: ${{ inputs.action }}
-          RUN_ID: ${{ inputs.run_id }}
-          FAULT: ${{ inputs.fault }}
           REASON: ${{ inputs.reason }}
-        run: |
-          if [ "$ACTION" = rollback ]; then
-            python3 -m host.release rollback --reason "$REASON"
-          else
-            args=(deploy)
-            if [ -n "$RUN_ID" ]; then args+=(--run "$RUN_ID"); fi
-            if [ "$FAULT" != none ]; then args+=(--fault "$FAULT"); fi
-            python3 -m host.release "${args[@]}"
-          fi
+        run: python3 -m host.release rollback --reason "$REASON"
 
       - name: Notify (only if the release could not report)
         if: (failure() || cancelled()) && steps.release.outcome != 'failure'
