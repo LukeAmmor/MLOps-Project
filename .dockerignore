@@ -12,6 +12,7 @@
 !infra/pipeline/requirements.lock.txt
 !approval_ui/
 !infra/ui/requirements.lock.txt
+!infra/ui/streamlit-config.toml
 
 **/__pycache__
 **/*.py[cod]

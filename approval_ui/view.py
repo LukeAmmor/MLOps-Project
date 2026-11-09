@@ -1,6 +1,8 @@
 """Plain-language views of what the pipeline records, for the interface (no Streamlit here, so
 every sentence is unit-tested): step names, progress, readable parameters, fact tables and
-each recorded decision told as a short story."""
+each recorded decision told as a short story. Also the colored step bar and result cards, as
+HTML built from inline styles that read on a light and on a dark page; every value is escaped."""
+import html
 import json
 
 from tools.mailbox import STEPS
@@ -70,9 +72,33 @@ def progress(status: dict) -> list[tuple[str, str]]:
     return out
 
 
-def progress_markdown(status: dict) -> str:
-    marks = {"done": ":green[● {}]", "current": ":orange[**◉ {}**]", "failed": ":red[**✖ {}**]", "todo": ":gray[○ {}]"}
-    return "  →  ".join(marks[state].format(name) for state, name in progress(status))
+STEP_MARKS = {"done": "●", "current": "◉", "failed": "✖", "todo": "○"}   # the state is not told by color alone
+STEP_STYLES = {"done": "background:#0F766E;color:#FFFFFF;",
+               "current": "background:#F59E0B;color:#1F2937;font-weight:700;",
+               "failed": "background:#DC2626;color:#FFFFFF;font-weight:700;",
+               "todo": "border:1px solid currentColor;opacity:.6;"}
+TONES = {"good": ("#059669", "rgba(5,150,105,.14)"), "bad": ("#DC2626", "rgba(220,38,38,.14)"),
+         "warn": ("#D97706", "rgba(217,119,6,.16)"), "info": ("#0D9488", "rgba(13,148,136,.14)")}
+
+
+def progress_html(status: dict) -> str:
+    """The step bar: one colored pill per step, wrapping on a narrow page."""
+    pills = "".join(f'<span title="{state}" style="padding:2px 10px;border-radius:999px;font-size:.85rem;white-space:nowrap;'
+                    f'{STEP_STYLES[state]}">{STEP_MARKS[state]} {html.escape(name)}</span>' for state, name in progress(status))
+    return f'<div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px">{pills}</div>'
+
+
+def cards_html(cards: list[dict]) -> str:
+    """Result cards: {"label", "value", "tone" (good, bad, warn, info), "note" (optional)}."""
+    blocks = []
+    for card in cards:
+        border, tint = TONES[card["tone"]]
+        note = f'<div style="font-size:.8rem;opacity:.8;margin-top:2px">{html.escape(str(card["note"]))}</div>' if card.get("note") else ""
+        blocks.append(f'<div style="flex:1 1 170px;min-width:0;padding:10px 12px;border-left:4px solid {border};border-radius:6px;'
+                      f'background:{tint};overflow-wrap:anywhere"><div style="font-size:.8rem;opacity:.8">'
+                      f'{html.escape(str(card["label"]))}</div><div style="font-size:1.05rem;font-weight:700">'
+                      f'{html.escape(str(card["value"]))}</div>{note}</div>')
+    return f'<div style="display:flex;flex-wrap:wrap;gap:10px;margin:4px 0 12px">{"".join(blocks)}</div>'
 
 
 def status_line(status: dict) -> str:
@@ -143,7 +169,8 @@ def _pct(x) -> str:
 
 TABLES = {"columns", "issues", "target_candidates", "rows_by_test_size", "rules", "missing_by_kind",
           "impute_strategies_by_kind", "report",   # shown as their own tables (report: a storage reference)
-          "placement", "question"}                 # in the question at the top of the step
+          "placement", "question",                 # in the question at the top of the step
+          "checks"}                                # shown as result cards
 NESTED = {"dataset", "target", "facts"}             # flattened into the key facts
 LABELS = {
     "dataset.name": "file", "dataset.sha256": "file SHA-256", "dataset.rows": "rows", "dataset.columns": "columns",
@@ -255,6 +282,25 @@ def metric_rows(facts: dict) -> list[dict]:
         return []
     baseline = facts.get("baseline") if isinstance(facts.get("baseline"), dict) else None
     return [{"metric": k, "model": v} | ({"baseline": baseline.get(k)} if baseline else {}) for k, v in model.items()]
+
+
+def metric_cards(facts: dict) -> list[dict]:
+    """One card per test metric, with the baseline's score when there is one."""
+    return [{"label": row["metric"], "value": row["model"], "tone": "info",
+             "note": f"baseline {row['baseline']}" if row.get("baseline") is not None else None} for row in metric_rows(facts)]
+
+
+def check_cards(facts: dict) -> list[dict]:
+    """One card per release check, passed or failed, with what it found."""
+    return [{"label": check["check"].replace("_", " "), "value": "passed" if check["passed"] else "FAILED",
+             "tone": "good" if check["passed"] else "bad", "note": check["summary"]} for check in facts.get("checks") or []]
+
+
+def result_card(record: dict) -> dict:
+    """What a recorded step did."""
+    status = (record.get("result") or {}).get("status")
+    tone = "good" if status == "completed" else "warn" if status == "stopped" else "bad"
+    return {"label": "Result", "value": "; ".join(result_lines(record)), "tone": tone}
 
 
 def rule_rows(facts: dict) -> list[dict]:

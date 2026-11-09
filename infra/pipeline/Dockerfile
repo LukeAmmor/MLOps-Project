@@ -79,6 +79,7 @@ RUN pip install --no-deps -r /tmp/ui-requirements.lock.txt \
     && pip check \
     && rm /tmp/ui-requirements.lock.txt
 COPY approval_ui/ approval_ui/
+COPY infra/ui/streamlit-config.toml .streamlit/config.toml
 # streamlit run puts only the script's folder on the import path: /app makes the
 # approval_ui and tools packages importable. No usage statistics, no file watcher, no
 # developer menu; uploads up to 50 MB (tools/mailbox.py MAX_UPLOAD_BYTES).

@@ -50,6 +50,11 @@ def text(at: AppTest) -> str:
     return "\n".join(str(e.value) for kind in kinds for e in getattr(at, kind))
 
 
+def html_blocks(at: AppTest) -> str:
+    """The HTML blocks of the page: the colored step bar and the result cards."""
+    return "\n".join(element.proto.body for element in at.get("html"))
+
+
 def click(at: AppTest, key: str) -> AppTest:
     at.button(key=key).click().run()
     return check(at)

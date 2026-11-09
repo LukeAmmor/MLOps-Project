@@ -48,7 +48,7 @@ def header(state: dict) -> None:
     st.title(f"{start.get('name') or state['run_id']}")
     st.caption(f"Run {state['run_id']} · started by {start.get('by') or 'unknown'} via {start.get('via') or '?'}"
                + (" · test run" if start.get("is_test") else ""))
-    st.markdown(view.progress_markdown(status))
+    st.html(view.progress_html(status))
     st.markdown(f"**{view.status_line(status)}**")
 
 
@@ -148,7 +148,7 @@ def runs_page(s3, index: dict) -> None:
             left.caption(f"{run['run_id']}\n\nstarted by {run.get('by') or '?'}" + (" · test run" if run.get("is_test")
                                                                                      else ""))
             middle.markdown(f"**{view.status_line(status)}**")
-            middle.markdown(view.progress_markdown(status))
+            middle.html(view.progress_html(status))
             if status["code"] == "paused":
                 right.button("Decide", key=f"decide-{run['run_id']}", type="primary", on_click=go,
                              args=("pause", run["run_id"]), width="stretch")
@@ -160,6 +160,12 @@ def runs_page(s3, index: dict) -> None:
 # --- page 2: a pause ------------------------------------------------------------------------------
 
 ROW_PX, HEADER_PX, MAX_ROWS_SHOWN = 35, 38, 30
+
+
+def cards(title: str, items: list[dict]) -> None:
+    if items:
+        st.markdown(f"**{title}**")
+        st.html(view.cards_html(items))
 
 
 def table(title: str, rows: list[dict], caption: str | None = None) -> None:
@@ -192,7 +198,8 @@ def facts_section(payload: dict) -> None:
           f"{facts['columns_not_listed']} more columns not listed" if facts.get("columns_not_listed") else None)
     table("Missing values by kind, and the fill strategies allowed", view.missing_rows(facts))
     table("Rows for each test share (exact, computed with the run's seed)", view.split_rows(facts))
-    table("Test metrics", view.metric_rows(facts))
+    cards("Test metrics", view.metric_cards(facts))
+    cards("Checks", view.check_cards(facts))
     with st.expander("The facts exactly as the agent read them"):
         st.code(payload.get("summary") or "", language=None, wrap_lines=True)
 
@@ -494,7 +501,7 @@ def history_page(s3, run_id: str | None) -> None:
                     for turn in record["chat"]:
                         st.markdown(f"**{turn.get('by')}:** {turn['question']}")
                         st.markdown(f"**Agent:** {turn.get('answer') or turn.get('error')}")
-            st.markdown("**Result.** " + "; ".join(view.result_lines(record)))
+            st.html(view.cards_html([view.result_card(record)]))
     status = state["status"]
     if status["code"] == "paused":
         st.info(f"Now waiting at step {view.step_number(status['step'])}, {view.title(status['step'])}.")

@@ -1,5 +1,10 @@
 """The interface's wording (approval_ui/view.py): plain functions, no Streamlit, so they run with
 the other unit tests. Progress, parameters in words, fact tables and the story sentences."""
+import tomllib
+from pathlib import Path
+
+import pytest
+
 from approval_ui import view
 
 
@@ -8,8 +13,10 @@ def test_progress_marks_done_current_and_failed_steps():
     assert [s for s, _ in view.progress(paused)] == ["done", "done", "current"] + ["todo"] * 6
     failed = {"code": "failed", "step": "train", "done": 4}
     assert view.progress(failed)[4] == ("failed", "Train and evaluate")
-    assert view.progress_markdown(paused).startswith(":green[● Ingest]  →  :green[● Cleaning plan]  →  "
-                                                     ":orange[**◉ Split**]")
+    bar = view.progress_html(paused)
+    assert bar.count("<span") == len(view.TITLES) and "● Ingest" in bar and "◉ Split" in bar and "○ Promotion" in bar
+    assert view.STEP_STYLES["current"] in bar and view.STEP_STYLES["failed"] not in bar
+    assert view.STEP_STYLES["failed"] in view.progress_html(failed) and "✖ Train and evaluate" in view.progress_html(failed)
     assert view.status_line({"code": "stopped", "text": "stopped at step split"}) == "⏹️ stopped at step split"
 
 
@@ -100,3 +107,40 @@ def test_the_release_steps_ask_their_own_question():
     assert view.question("release", {}) == view.QUESTIONS["release"]
     assert view.question("split", None) == view.QUESTIONS["split"]
     assert not {"placement", "question"} & {row["fact"] for row in view.key_facts({"placement": {"kind": "new"}, "question": "q"})}
+
+
+def test_a_card_shows_its_values_and_escapes_them():
+    card = view.cards_html([{"label": "<b>x</b>", "value": "<script>1</script>", "tone": "bad", "note": "a & b"}])
+    assert "<script>" not in card and "&lt;script&gt;1&lt;/script&gt;" in card and "&lt;b&gt;x&lt;/b&gt;" in card
+    assert "a &amp; b" in card and view.TONES["bad"][0] in card
+
+
+def test_a_card_without_a_note_has_none():
+    assert view.cards_html([{"label": "l", "value": 1, "tone": "info"}]).count("<div") == 4
+
+
+def test_metric_cards_carry_the_baseline_when_there_is_one():
+    facts = {"metrics": {"roc_auc": 0.98}, "baseline": {"roc_auc": 0.5}}
+    assert view.metric_cards(facts) == [{"label": "roc_auc", "value": 0.98, "tone": "info", "note": "baseline 0.5"}]
+    assert view.metric_cards({"metrics": {"r2": 0.7}})[0]["note"] is None and view.metric_cards({}) == []
+
+
+def test_check_cards_say_passed_or_failed():
+    facts = {"checks": [{"check": "stable_health", "target": "p", "passed": True, "summary": "ok"},
+                        {"check": "smoke", "target": "p", "passed": False, "summary": "differs"}]}
+    assert view.check_cards(facts) == [{"label": "stable health", "value": "passed", "tone": "good", "note": "ok"},
+                                       {"label": "smoke", "value": "FAILED", "tone": "bad", "note": "differs"}]
+    assert view.key_facts(facts) == []
+
+
+@pytest.mark.parametrize("status, tone", [("completed", "good"), ("stopped", "warn"), ("failed", "bad"), (None, "bad")])
+def test_a_results_color_follows_how_the_step_ended(status, tone):
+    record = {"step": "split", "result": {"status": status, "summary": {"train_rows": 8, "test_rows": 2}}}
+    assert view.result_card(record) == {"label": "Result", "value": "8 training rows, 2 test rows", "tone": tone}
+
+
+def test_the_theme_has_a_light_and_a_dark_side_and_is_in_the_image():
+    root = Path(__file__).resolve().parent.parent
+    theme = tomllib.loads((root / "infra" / "ui" / "streamlit-config.toml").read_text())["theme"]
+    assert set(theme) == {"light", "dark"} and all(side["primaryColor"].startswith("#") for side in theme.values())
+    assert "COPY infra/ui/streamlit-config.toml .streamlit/config.toml" in (root / "infra" / "pipeline" / "Dockerfile").read_text()

@@ -10,7 +10,7 @@ import pytest
 pytest.importorskip("streamlit")
 from tests.mailbox_world import APPROVER  # noqa: E402
 from tests.test_flow import SCRIPT, mlflow_client  # noqa: E402,F401 - fixture
-from tests.ui_pages import at_step, check, click, frames, items, page, text, world  # noqa: E402,F401 - fixture
+from tests.ui_pages import at_step, check, click, frames, html_blocks, items, page, text, world  # noqa: E402,F401 - fixture
 
 FOLLOW_TOP_INGEST = [("ingest", "choose_target", {"target": "churn", "kinds": {"plan_code": "categorical"},
                                                   "drop": ["signup", "source"], "sensitive": "group"})] + SCRIPT[1:]
@@ -144,8 +144,7 @@ def test_explaining_steps_offer_confirm_or_stop_and_show_unsupported_numbers(wor
     world.settle()
     at.run()
     assert "Step 7 of 9 · Registry" in text(at)
-    metrics = next(f for f in frames(at) if "metric" in f.columns)
-    assert set(metrics["metric"]) == {"roc_auc", "f1_macro", "balanced_accuracy"}
+    assert all(metric in html_blocks(at) for metric in ("roc_auc", "f1_macro", "balanced_accuracy"))
 
 
 def test_the_promotion_page_shows_both_choices_and_refusing_needs_a_reason(world):

@@ -7,7 +7,7 @@ import pytest
 pytest.importorskip("streamlit")
 from tests.mailbox_world import APPROVER  # noqa: E402
 from tests.test_flow import SCRIPT, mlflow_client  # noqa: E402,F401 - fixture
-from tests.ui_pages import check, page, text, world  # noqa: E402,F401 - fixture
+from tests.ui_pages import check, html_blocks, page, text, world  # noqa: E402,F401 - fixture
 
 TURN = {"question": "Why a quarter for testing?", "answer": "More test rows make the estimate steadier.",
         "options": None, "dropped": [], "number_flags": [], "error": None, "agent": None,
@@ -34,9 +34,10 @@ def test_a_finished_run_reads_as_a_story(world):
     assert ":violet[Asked, not executed]: “Split by signup date” — no catalog option does this" in words
     assert "**Test Approver:** Why a quarter for testing?" in words
     assert "**Agent:** More test rows make the estimate steadier." in words
-    assert "238 training rows, 80 test rows (stratified)" in words
-    assert "drop_duplicates removed 4, drop_missing_target removed 2" in words
-    assert "roc_auc:" in words and "(baseline 0.5)" in words
+    results = html_blocks(at)
+    assert "238 training rows, 80 test rows (stratified)" in results
+    assert "drop_duplicates removed 4, drop_missing_target removed 2" in results
+    assert "roc_auc:" in results and "(baseline 0.5)" in results
     assert "> The gate passed; the model scores 0.999 on the main metric." in words
     assert "finished at step promote" in at.success[0].value
     assert [e.label for e in at.expander] == ["Chat with the agent (1 turn)"]

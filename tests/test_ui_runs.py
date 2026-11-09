@@ -6,7 +6,7 @@ import pytest
 pytest.importorskip("streamlit")
 from tests.mailbox_world import APPROVER  # noqa: E402
 from tests.test_flow import churn_csv, mlflow_client  # noqa: E402,F401 - fixture
-from tests.ui_pages import check, click, page, text, world  # noqa: E402,F401 - fixture
+from tests.ui_pages import check, click, html_blocks, page, text, world  # noqa: E402,F401 - fixture
 from tools import mailbox  # noqa: E402
 from tools.storage import get_json, put_json, put_new  # noqa: E402
 
@@ -45,7 +45,7 @@ def test_upload_starts_a_run_that_appears_paused_with_its_progress(world):
     check(at)
     words = text(at)
     assert "Runs (1)" in words and "paused at step ingest: waiting for a decision" in words
-    assert ":orange[**◉ Ingest**]" in words and ":gray[○ Promotion]" in words
+    assert "◉ Ingest" in html_blocks(at) and "○ Promotion" in html_blocks(at)
     assert f"started by {APPROVER} · test run" in words
     click(at, f"decide-{world.run().run_id}")
     assert "Step 1 of 9 · Ingest" in text(at)
@@ -63,7 +63,7 @@ def test_a_refused_file_reads_in_plain_words_and_marks_the_ingest_step(world):
     check(at)
     words = text(at)
     assert "The file was not accepted: duplicate column names" in words and "Correct it and upload it again." in words
-    assert "IngestError" not in words and ":red[**✖ Ingest**]" in words
+    assert "IngestError" not in words and "✖ Ingest" in html_blocks(at)
 
 
 def test_a_refused_upload_is_shown_to_its_sender(world):

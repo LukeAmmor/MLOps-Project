@@ -1,0 +1,14 @@
+# The interface's colors (option B, chosen by the owner 2026-11-09). Copied into the ui image as
+# /app/.streamlit/config.toml. Both a light and a dark theme, so the page still follows the
+# viewer's system. The step bar and the result cards use the same teal (approval_ui/view.py).
+[theme.light]
+primaryColor = "#0F766E"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F0FDFA"
+textColor = "#0F172A"
+
+[theme.dark]
+primaryColor = "#0D9488"
+backgroundColor = "#0F172A"
+secondaryBackgroundColor = "#1E293B"
+textColor = "#E2E8F0"
