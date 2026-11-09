@@ -788,6 +788,24 @@ def test_a_stored_start_is_refused_when_the_dataset_is_not_found(setup):
     assert not runs.exists() or not list(runs.iterdir())
 
 
+def test_a_stored_start_builds_the_images_before_looking_for_the_dataset(setup, monkeypatch):
+    # The lookup runs in the data image: a stale image would not know the task.
+    from host import runs as host_runs
+
+    runner, runs, _ = setup
+    order = []
+    monkeypatch.setattr(host_runs, "build_images", lambda: order.append("build") or {"git_commit": COMMIT})
+
+    class Lookup:
+        def find_dataset(self, wanted):
+            order.append("find")
+            return {"status": "not_found", "reason": "none"}
+
+    with pytest.raises(host_runs.containers.PipelineError):
+        host_runs.request_stored_start("x.csv", "A", runs, runner=Lookup())
+    assert order == ["build", "find"]
+
+
 def test_a_fault_is_for_a_test_run_only(setup):
     from host.containers import PipelineError
 

@@ -200,10 +200,11 @@ def request_stored_start(dataset: str, by: str, root: Path = RUNS_DIR, *, runner
     and the interface do the rest. A fault (test runs only) breaks the serving image on purpose."""
     if fault and not is_test:
         raise containers.PipelineError("a fault is for a test run only (--test)")
+    # The images first: the lookup itself runs in the data image, which must be this commit's.
+    code = build_images() if build else {"git_commit": None, "git_dirty": None, "image_id": None}  # tests
     found = (runner or DockerRunner()).find_dataset(dataset)
     if found["status"] != "found":
         raise containers.PipelineError(found["reason"])
-    code = build_images() if build else {"git_commit": None, "git_dirty": None, "image_id": None}  # tests
     run_id = rr.new_run_id("agentic")
     trigger = containers.trigger(by, is_test) | {"code": code} | ({"fault": fault} if fault else {})
     RunDir(root, run_id).write("start.json", {"run_id": run_id, "name": found["name"], "sha256": found["dataset"]["sha256"],
