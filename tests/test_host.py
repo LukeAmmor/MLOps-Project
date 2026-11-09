@@ -56,7 +56,7 @@ def task_calls() -> list[tuple[str, str, str]]:
 def test_the_host_names_only_tasks_that_exist_in_their_own_step():
     calls = task_calls()
     assert {task for _, task, _ in calls} >= {"approve", "release_prepare", "release_failed", "release_rollback",
-                                              "release_status"}
+                                              "release_retire", "release_status"}
     for module, task, step in calls:
         assert task in tasks.TASKS, f"host/{module} starts an unknown task {task}"
         assert tasks.STEP_OF[task] == step, f"host/{module} starts {task} in {step}, not {tasks.STEP_OF[task]}"

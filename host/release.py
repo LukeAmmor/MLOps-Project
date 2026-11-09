@@ -231,9 +231,8 @@ def operate(args) -> int:
     if not args.reason.strip():
         raise PipelineError(f"a manual {args.command} needs a reason")
     check_services()
-    task = {"rollback": "release_rollback", "retire": "release_retire"}[args.command]
-    result = release_task(task, {"deployment_id": new_deployment_id(), "family": args.family,
-                                 "requested": requested | {"reason": args.reason}})
+    inputs = {"deployment_id": new_deployment_id(), "family": args.family, "requested": requested | {"reason": args.reason}}
+    result = release_task("release_rollback", inputs) if args.command == "rollback" else release_task("release_retire", inputs)
     return finish(result["report"], result["report_ref"], args)
 
 
