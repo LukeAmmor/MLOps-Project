@@ -613,6 +613,7 @@ class Registry(Step):
         from pathlib import Path
 
         from pipeline.gate import PRIMARY
+        from tools.family import identity as family_identity
         from tools.model_file import load_model
         from tools.registry import BUCKET, RegistryError, candidate_key, record_gate_decision, register_candidate
 
@@ -634,7 +635,8 @@ class Registry(Step):
         try:
             refs = register_candidate(s3, run_id=state["run_id"], model_bytes=model_bytes, metadata={
                 "pipeline": "agentic", "is_test": is_test(state), "task_type": state["task_type"],
-                "target": state["target"], "schema": training["schema"], "smoke": smoke, "metrics": training["metrics"],
+                "target": state["target"], "schema": training["schema"], "family": family_identity(training["schema"]),
+                "smoke": smoke, "metrics": training["metrics"],
                 "baseline": training["baseline"], "mlflow": training["mlflow"], "dataset": state["dataset"],
                 "train": state["train"], "test": state["test"], "gate": state["gate"]["report"],
                 "git_commit": ((state.get("trigger") or {}).get("code") or {}).get("git_commit")})
@@ -758,6 +760,7 @@ class Promote(Step):
         return ["promote_model", "reject_promotion"]
 
     def execute(self, state, option, params, ctx):
+        from tools.family import dataset_name, proposed_name
         from tools.release import conclude
 
         s3, decision = ctx.s3(), state["current"]["decision"]
@@ -780,7 +783,7 @@ class Promote(Step):
         # the cluster did not end as decided, or this is a test run: a test model never enters production.
         as_decided = status == ("promoted" if option == "promote_model" else "rolled_back")
         promotion = {"decision": approval["decision"], "by": by, "reason": reason,
-                     "write_registry": as_decided and not test}
+                     "family": proposed_name(dataset_name(state)), "write_registry": as_decided and not test}
         return summary, [artifact], {"outcome": outcome, "promotion": promotion}
 
 

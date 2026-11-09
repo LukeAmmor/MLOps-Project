@@ -8,7 +8,10 @@ step writes it; QA and release read it.
     candidates/<run_id>/approval.json       the human decision (approve / reject)
     candidates/<run_id>/approval_correction.json  correction of a recorded approval
                                             (operator only, setup credentials)
-    production.json                         pointer to the production model
+    production/<family>.json                pointer to the production model of one family
+                                            (tools/family.py; version history = its promotions)
+    production.json                         the pointer from before families: models with no
+                                            input schema only, left as it was
 
 Every fact is its own object, written once (the server refuses a second write),
 so the status of a candidate is derived from which objects exist, never stored
@@ -25,12 +28,14 @@ import json
 import os
 import sys
 
+from tools import family as families
 from tools.run_record import SCHEMA_VERSION, check_run_id, utc_now
-from tools.storage import AlreadyExistsError, exists, get_json, get_verified, put_json, put_versioned
+from tools.storage import AlreadyExistsError, exists, get_json, get_verified, iter_objects, put_json, put_versioned
 from tools.model_file import MODEL_FORMAT, load_model
 
 BUCKET = "models"
 PRODUCTION_KEY = "production.json"
+PRODUCTION_PREFIX = "production/"
 CORRECTION_FILE = "approval_correction.json"
 
 STATUSES = ("unknown", "candidate", "awaiting_approval", "rejected_by_gate", "approved", "rejected")
@@ -149,11 +154,16 @@ def status(s3, run_id: str) -> str:
 
 # --- human approval and production -----------------------------------------------------------
 
-def record_approval(s3, run_id: str, *, decision: str, approver: str, reason: str) -> dict:
-    """Record a human decision on a candidate awaiting approval; on approve, point
-    production at it. There is no other way into production: a candidate that failed
-    the gate, or was never judged by it, cannot be approved, and neither can a test run
-    (is_test in its metadata)."""
+def family_key(family: str) -> str:
+    return f"{PRODUCTION_PREFIX}{families.check_name(family)}.json"
+
+
+def record_approval(s3, run_id: str, *, decision: str, approver: str, reason: str, family: str | None = None) -> dict:
+    """Record a human decision on a candidate awaiting approval; on approve, point production at
+    it: the pointer of its family (`family`, the name the release step gave it). A candidate with no
+    input schema has no family and moves the old production.json, as before families. There is no
+    other way into production: a candidate that failed the gate, or was never judged by it, cannot
+    be approved, and neither can a test run (is_test in its metadata)."""
     if decision not in ("approve", "reject"):
         raise RegistryError(f"decision must be approve or reject, got {decision!r}")
     if not approver.strip() or not reason.strip():
@@ -161,17 +171,21 @@ def record_approval(s3, run_id: str, *, decision: str, approver: str, reason: st
     current = status(s3, run_id)
     if current != "awaiting_approval":
         raise RegistryError(f"run {run_id} is {current}, not awaiting_approval")
-    metadata = None
+    metadata, identity = None, None
     if decision == "approve":   # a test run may be rejected (cleared), never approved into production
         metadata, _ = get_json(s3, BUCKET, candidate_key(run_id, "metadata.json"))
         if metadata.get("is_test"):
             raise RegistryError(f"run {run_id} is a test run: it cannot be approved into production")
+        identity = families.of_metadata(metadata)
+        if identity is not None and family is None:
+            raise RegistryError(f"run {run_id} belongs to a model family: it enters production through its promote step")
     at = utc_now()
     approval = {"run_id": run_id, "decision": decision, "approver": approver, "reason": reason, "at": at}
     result = {"approval": _put_once(s3, candidate_key(run_id, "approval.json"), approval, run_id) | approval,
               "production": None}
     if decision == "approve":
-        previous = get_production(s3)
+        key = family_key(family) if identity is not None else PRODUCTION_KEY
+        previous = _read_pointer(s3, key)
         pointer = {
             "run_id": run_id,
             "model": metadata["model"],
@@ -182,22 +196,45 @@ def record_approval(s3, run_id: str, *, decision: str, approver: str, reason: st
             "reason": reason,
             "previous_run_id": previous["run_id"] if previous else None,
         }
-        stored = put_json(s3, BUCKET, PRODUCTION_KEY, pointer, {"run-id": run_id})
-        result["production"] = {"bucket": BUCKET, "key": PRODUCTION_KEY, "version_id": stored["version_id"],
+        if identity is not None:
+            pointer |= {"family": family, "identity": identity}
+        stored = put_json(s3, BUCKET, key, pointer, {"run-id": run_id})
+        result["production"] = {"bucket": BUCKET, "key": key, "version_id": stored["version_id"],
                                 "sha256": stored["sha256"]}
     return result
 
 
-def get_production(s3) -> dict | None:
-    """The production pointer, with any correction of its approval applied to approved_by."""
-    if not exists(s3, BUCKET, PRODUCTION_KEY):
+def _read_pointer(s3, key: str) -> dict | None:
+    """A production pointer, with any correction of its approval applied to approved_by."""
+    if not exists(s3, BUCKET, key):
         return None
-    pointer, info = get_json(s3, BUCKET, PRODUCTION_KEY)
+    pointer, info = get_json(s3, BUCKET, key)
     approver = _corrected_approver(pointer["approved_by"], _correction(s3, pointer["run_id"]))
     corrected = {"approved_by": approver["approver"]}
     if "recorded_approver" in approver:
         corrected |= {"approved_by_recorded": approver["recorded_approver"], "correction": approver["correction"]}
     return pointer | corrected | {"pointer_version_id": info["version_id"]}
+
+
+def get_production(s3) -> dict | None:
+    """The pointer from before families (models with no input schema)."""
+    return _read_pointer(s3, PRODUCTION_KEY)
+
+
+def get_family_production(s3, family: str) -> dict | None:
+    """The production model of one family."""
+    return _read_pointer(s3, family_key(family))
+
+
+def family_pointers(s3) -> list[dict]:
+    """The production pointer of every family that has one, by family name."""
+    keys = [item["Key"] for item in iter_objects(s3, BUCKET, PRODUCTION_PREFIX)]
+    return [_read_pointer(s3, key) for key in sorted(keys)]
+
+
+def production_pointer_of(s3, run_id: str) -> dict | None:
+    """The production pointer that names this run, if any."""
+    return next((p for p in [get_production(s3), *family_pointers(s3)] if p and p["run_id"] == run_id), None)
 
 
 def load_production(s3) -> tuple[dict | None, object | None]:
@@ -234,10 +271,10 @@ def record_approver_correction(s3, run_id: str, *, corrected_approver: str, corr
     record, record_info = get_json(s3, RECORDS_BUCKET, record_key)
     corrects = [{"bucket": BUCKET, "key": approval_key, "version_id": info["version_id"], "sha256": info["sha256"]},
                 {"bucket": RECORDS_BUCKET, "key": record_key, "sha256": record_info["sha256"]}]
-    pointer = get_production(s3)
-    if pointer and pointer["run_id"] == run_id:
-        corrects.append({"bucket": BUCKET, "key": PRODUCTION_KEY, "version_id": pointer["pointer_version_id"],
-                         "field": "approved_by"})
+    pointer = production_pointer_of(s3, run_id)
+    if pointer:
+        key = family_key(pointer["family"]) if "family" in pointer else PRODUCTION_KEY
+        corrects.append({"bucket": BUCKET, "key": key, "version_id": pointer["pointer_version_id"], "field": "approved_by"})
     document = {
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,

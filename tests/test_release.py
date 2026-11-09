@@ -152,7 +152,6 @@ def test_same_version_is_left_unchanged(world):
     ("rejected_by_gate", RUN_B, "is rejected_by_gate"),
     ("unknown", RUN_B, "is unknown"),
     ("invalid id", "../production", "invalid run id"),
-    ("no production", None, "no production model"),
 ])
 def test_refuses_a_model_that_was_not_approved_at_the_gate(models, state, run_id, reason):
     s3 = MemoryS3()

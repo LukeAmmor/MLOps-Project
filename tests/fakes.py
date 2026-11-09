@@ -188,8 +188,11 @@ def gate_metrics(task_type: str = "binary") -> dict:
             "baseline": {primary: 0.5}, "groups": None}
 
 
+FAMILY = "churn"
+
+
 def candidate(s3, run_id, model_bytes, *, gate_passed=True, decision="approve", approver="Owner", reason="checked",
-              generic=True, is_test=False, schema=None):
+              generic=True, is_test=False, schema=None, family=FAMILY):
     """A registered candidate; gate_passed=False stops it at the gate, decision=None leaves it awaiting;
     generic=False: registered before the input schema and the smoke sample existed."""
     metadata = {"pipeline": run_id.split("-")[0], "author": "t", "git_commit": COMMIT, "dataset": {"id": "upload-01"},
@@ -205,7 +208,8 @@ def candidate(s3, run_id, model_bytes, *, gate_passed=True, decision="approve", 
                                   decision=gate_decision("approve_registration" if gate_passed else "stop"),
                                   metrics=gate_metrics())
     if gate_passed and decision:
-        registry.record_approval(s3, run_id, decision=decision, approver=approver, reason=reason)
+        registry.record_approval(s3, run_id, decision=decision, approver=approver, reason=reason,
+                                 family=family if generic else None)
 
 
 def wrong_answer(answer: dict) -> dict:

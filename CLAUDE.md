@@ -233,6 +233,17 @@ Block N, as built (2026-11-09); chosen by Claude, to review:
 - Pipeline workflow: builds the images, looks up the stored dataset (name or SHA-256; an ambiguous name is refused), files a start request and exits.
 - Known limit, shown by the live test: one Service hosts one model at a time, so a canary of another dataset gets 422s from the old pods, and the traffic check counts them apart. One deployment per model family was proposed in the Block N report, not built, waiting for the owner's decision.
 
+Per-family serving, the owner's decisions on the Block N proposal (2026-11-09): option A, three endpoints prepared in advance (localhost:8080 to 8082), one per demo dataset; the same dataset with different fields is a new family on its own endpoint, and the old family stays live until the owner retires it; Promotion stays the second confirmation for a new family; generic names replace credit-api and credit-serving; interface colors option B.
+
+Per-family serving, as built; chosen by Claude while the owner was away (2026-11-09), to review:
+- Names: namespace model-serving; endpoints model-api-1 to model-api-3 (Service and stable Deployment) and model-api-N-canary. Numbered, not named after a family, because the Services exist before any family does and the release identity cannot create them.
+- A recorded Block F report keeps its old name in tests/test_notify.py: recorded facts are not rewritten.
+- Family identity (tools/family.py, saved as metadata["family"] by the registry step): target, task type, classes, sorted field names with kinds, their SHA-256 (signature), and accepts_empty. accepts_empty and the known categories stay outside the signature, because they change with the model and the training data. Rule on top: a new model must accept empty every field the current one accepts empty.
+- A candidate registered before families existed gets the same identity computed from its schema (metadata is write-once); one with no schema has no family.
+- One pointer per family: models/production/<family>.json, versioned like the old file (its version history is the family's promotions), holding the family name and identity. No storage policy change: the registry identity may already write under models/.
+- The old production.json stays for models with no input schema (the host.approve fallback); a model with a schema is refused there. resolve_target no longer defaults to "the production model" (no caller since the direct deploy command went).
+- A family name is proposed from the dataset's file name (lowercase, other characters become hyphens, at most 40 characters) and numbered when taken (breastcancer-2).
+
 ## Current infrastructure state (2026-11-09)
 - Model API on localhost:8080, namespace credit-serving: stable agentic-20261109T160702Z-b602f5 (breast cancer, is_test, model 5510c8a13a4f), revision 17, no canary, since the Block N live test. Revision 16 is 68579f (old credit API): `python3 -m host.release rollback --reason "..."` or the Release workflow goes back to it.
 - Production model in the registry: agentic-20261030T231025Z-68579f (Production, above). Unchanged by the live test: a test run never writes it, so the registry's production and what localhost:8080 serves differ for now.

@@ -310,7 +310,7 @@ def _production(ctx):
         s3, promotion = ctx.s3(), state["promotion"]
         try:
             record_approval(s3, state["run_id"], decision=promotion["decision"], approver=promotion["by"],
-                            reason=promotion["reason"])
+                            reason=promotion["reason"], family=promotion["family"])
         except RegistryError:
             done = read_approval(s3, state["run_id"])
             if not done or (done["decision"], done["approver"]) != (promotion["decision"], promotion["by"]):

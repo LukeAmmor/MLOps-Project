@@ -613,7 +613,7 @@ def paused_at_promote(setup, kind="good", is_test=True):
 
 
 def registry_files(runner) -> list[str]:
-    return [k for k in runner.s3.keys("models") if k.endswith(("approval.json", "production.json"))]
+    return [k for k in runner.s3.keys("models") if k.endswith("approval.json") or k.startswith("production")]
 
 
 def test_the_release_step_shows_the_image_and_touches_nothing_before_the_decision(setup):
@@ -667,7 +667,8 @@ def test_a_promotion_is_written_to_the_registry_by_the_registry_identity(setup):
     assert registry.status(runner.s3, RUN_A) == "approved"
     approval = registry.read_approval(runner.s3, RUN_A)
     assert approval["approver"] == "Amine Ammor" and approval["decision"] == "approve"
-    assert registry.get_production(runner.s3)["run_id"] == RUN_A
+    assert registry.get_family_production(runner.s3, "churn")["run_id"] == RUN_A
+    assert registry.get_production(runner.s3) is None   # the pointer from before families is not touched
     assert ("apply", release.STABLE, release.STABLE_REPLICAS, image("a")) in runner.cluster.calls
     report_key = next(k for k in runner.s3.keys("reports") if k.startswith("deployments/"))
     report = json.loads(runner.s3.get_object(Bucket="reports", Key=report_key)["Body"].read())
@@ -682,7 +683,7 @@ def test_a_refused_promotion_removes_the_canary_and_records_the_reason(setup):
     assert view["status"] == "stopped" and view["outcome"]["reason"].startswith("rolled_back: the demo is on Friday")
     assert view["audit"][-1]["result"]["status"] == "completed"   # the step did what the person asked
     assert runner.cluster.calls[-1] == ("scale", release.CANARY, 0)
-    assert registry.status(runner.s3, RUN_A) == "rejected" and registry.get_production(runner.s3) is None
+    assert registry.status(runner.s3, RUN_A) == "rejected" and registry.family_pointers(runner.s3) == []
 
 
 def test_refusing_needs_a_reason(setup):
@@ -705,7 +706,7 @@ def test_the_production_node_may_be_repeated_after_a_crash(setup):
     runner, run, watcher = paused_at_promote(setup, is_test=False)
     assert decide_as(run, runner, "promote_model", {})["status"] == "valid"
     drain(watcher)
-    state = {"run_id": RUN_A, "promotion": {"decision": "approve", "by": "Amine Ammor", "reason": "r"}}
+    state = {"run_id": RUN_A, "promotion": {"decision": "approve", "by": "Amine Ammor", "reason": "r", "family": "churn"}}
     updates = flow._production(runner.ctx("registry"))(state)   # the write happened, the checkpoint did not
     assert updates["promotion"]["written_at"]
 

@@ -171,16 +171,11 @@ def _registration_approval(s3, run_id: str) -> dict:
             "at": gate["at"]}
 
 
-def resolve_target(s3, run_id: str | None = None, *, awaiting: bool = False) -> tuple[dict, bytes]:
-    """(target, model file) of the run to deploy: the registry's production model by default.
-    Refused unless the run has a recorded human approval with decision approve, or, with
-    awaiting (a canary, whose promotion is decided after its checks), its registration was
-    approved at the gate. The model file must match the SHA-256 recorded at registration."""
-    production = registry.get_production(s3)
-    if run_id is None:
-        if production is None:
-            raise ReleaseRefused("the registry has no production model: no candidate has been approved")
-        run_id = production["run_id"]
+def resolve_target(s3, run_id: str, *, awaiting: bool = False) -> tuple[dict, bytes]:
+    """(target, model file) of the run to deploy. Refused unless the run has a recorded human
+    approval with decision approve, or, with awaiting (a canary, whose promotion is decided after
+    its checks), its registration was approved at the gate. The model file must match the
+    SHA-256 recorded at registration."""
     try:
         check_run_id(run_id)
     except RunRecordError as e:
@@ -193,7 +188,8 @@ def resolve_target(s3, run_id: str | None = None, *, awaiting: bool = False) -> 
         raise ReleaseRefused(f"run {run_id}: the recorded decision is {approval['decision']}")
     metadata = _metadata(s3, run_id)
     ref = metadata["model"]
-    is_production = production is not None and production["run_id"] == run_id
+    production = registry.production_pointer_of(s3, run_id)
+    is_production = production is not None
     if is_production and production["model"] != ref:
         raise ReleaseRefused(f"production pointer names a different model file than run {run_id} registered")
     try:
