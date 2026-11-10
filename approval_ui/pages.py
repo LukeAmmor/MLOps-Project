@@ -330,6 +330,9 @@ def facts_section(payload: dict, audit: list[dict] | None = None) -> None:
     facts, step = payload.get("facts") or {}, payload["step"]
     if "passed" in facts:
         gate_rules(facts)
+    target = facts.get("target") or {}
+    if target.get("column"):   # a long name does not fit a metric card
+        st.markdown(f"**Target:** {target['column']} ({target.get('task_type')})")
     metric_row(view.overview_cards(facts))
     if step in ("gate", "registry", "release", "promote"):
         training_result(view.train_result(audit))

@@ -519,7 +519,7 @@ def overview_cards(facts: dict) -> list[dict]:
                   {"label": "Missing cells", "value": _pct(dataset.get("missing_share")) or "0.0%"},
                   {"label": "Duplicate rows", "value": dataset.get("duplicate_rows")}]
     if target.get("column"):
-        cards += [{"label": "Target", "value": target["column"], "help": f"task {target.get('task_type')}"},
+        cards += [{"label": "Task", "value": target.get("task_type"), "help": f"target {target['column']}"},
                   {"label": "Rows without a target", "value": target.get("missing", 0)}]
         if "duplicate_rows" in facts:
             cards.append({"label": "Duplicate rows", "value": facts["duplicate_rows"]})
