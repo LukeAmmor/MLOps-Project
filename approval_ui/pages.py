@@ -240,31 +240,34 @@ def badges_line(label: str, color: str, columns: list[str], limit: int = 12) -> 
 
 
 def charts(facts: dict) -> None:
-    """Missing values per column, and the target's classes (or a regression target's spread)."""
+    """Missing values per column, and the target's classes (or a regression target's spread),
+    side by side from the left."""
     missing, classes = view.missing_chart_rows(facts), view.class_chart_rows(facts)
     spread = view.target_distribution_cards(facts)
-    if not (facts.get("columns") or classes or spread):
-        return
-    left, right = st.columns(2)
-    if facts.get("columns"):
-        with left:
-            st.markdown("**Missing values per column**")
-            if missing:
-                st.bar_chart(pd.DataFrame(missing[:20]), x="column", y="missing %", horizontal=True,
-                             height=max(140, 28 * min(len(missing), 20)), color="#0F766E")
-                if len(missing) > 20:
-                    st.caption(f"{len(missing) - 20} more columns with missing values, in the table of all columns.")
-            else:
-                st.success("No missing values in any column.", icon=":material/check_circle:")
     target = (facts.get("target") or {}).get("column")
-    with right:
-        if classes:
-            st.markdown(f"**Class balance{f' of {target}' if target else ''}**")
-            st.bar_chart(pd.DataFrame(classes), x="class", y="rows", height=220, color="#D97706")
-        elif spread:
-            st.markdown(f"**Values of {target}**")
-            for column, card in zip(st.columns(len(spread)), spread):
-                column.metric(card["label"], card["value"], border=True)
+    shown = []
+    if facts.get("columns"):
+        shown.append("missing")
+    if classes or spread:
+        shown.append("target")
+    for name, column in zip(shown, st.columns(2) if shown else []):
+        with column:
+            if name == "missing":
+                st.markdown("**Missing values per column**")
+                if missing:
+                    st.bar_chart(pd.DataFrame(missing[:20]), x="column", y="missing %", horizontal=True,
+                                 height=max(140, 28 * min(len(missing), 20)), color="#0F766E")
+                    if len(missing) > 20:
+                        st.caption(f"{len(missing) - 20} more columns with missing values, in the table of all columns.")
+                else:
+                    st.success("No missing values in any column.", icon=":material/check_circle:")
+            elif classes:
+                st.markdown(f"**Class balance{f' of {target}' if target else ''}**")
+                st.bar_chart(pd.DataFrame(classes), x="class", y="rows", height=220, color="#D97706")
+            else:
+                st.markdown(f"**Values of {target}**")
+                for card_column, card in zip(st.columns(len(spread)), spread):
+                    card_column.metric(card["label"], card["value"], border=True)
 
 
 def column_badges(facts: dict) -> None:
