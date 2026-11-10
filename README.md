@@ -105,6 +105,10 @@ python3 -m host.approve <run_id> --decision approve|reject --approver "Full Name
 # serves it with --interface: python3 -m host.watcher --interface
 docker compose --env-file .env -f infra/docker-compose.yml --profile ui up -d --build --wait approval-ui
 
+# Audit summary for the report (operator, setup credentials, reads only): per step, how often the person
+# followed, edited or overrode the agent, had no recommendation; fail-safe, retry, custom and chat counts
+docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup python -m tools.audit_summary [--include-tests]
+
 # Correct the approver's name of a recorded approval (operator, setup credentials). Adds
 # approval_correction.json next to the approval and its record; nothing recorded is rewritten
 docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup python -m tools.registry \
