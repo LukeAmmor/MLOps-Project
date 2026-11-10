@@ -423,7 +423,10 @@ def stop_editing(did: str, top: str) -> None:
 SCROLL_EDITOR = """<script>
 for (const wait of [150, 500, 1000]) setTimeout(() => {
   const editor = document.querySelector('.st-key-editor');
-  if (editor) editor.scrollIntoView({behavior: "smooth", block: "start"});
+  const main = document.querySelector('[data-testid="stMain"]');
+  if (!editor || !main) return;
+  const top = editor.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop - 72;
+  main.scrollTo({top: top, behavior: "smooth"});   // 72 px: below the page's top bar
 }, wait);
 </script>"""
 
