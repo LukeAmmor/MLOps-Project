@@ -3,6 +3,7 @@ from tools import audit_summary as summary
 
 RUN_A = "agentic-20261110T100000Z-aaaaaa"
 RUN_B = "agentic-20261110T110000Z-bbbbbb"
+RUN_C = "agentic-20261110T120000Z-cccccc"
 
 
 def record(run, step, followed, *, source="agent", retry=None, first=None, rejected=(), chat=(), by="Owner",
@@ -56,3 +57,15 @@ def test_the_markdown_table_gives_counts_and_shares():
 
 def test_no_records_says_so():
     assert summary.markdown([]).endswith("No audit records.\n")
+
+
+def test_approver_names_are_compared_ignoring_case_and_spacing():
+    records = RECORDS + [record(RUN_B, "split", "yes", by="someone"),
+                         record(RUN_C, "ingest", "yes", by="OWNER", dataset="x.csv")]
+    text = summary.markdown(records)
+    assert f"- {RUN_B}: bikes.csv, 3 decisions, decided by Someone" in text      # one person, not two
+    assert f"- {RUN_C}: x.csv, 1 decision, decided by Owner" in text             # the spelling used most often
+    assert "- Owner: 6 decisions (also written: OWNER)" in text                  # the recorded spellings stay visible
+    assert "- Someone: 3 decisions (also written: someone)" in text
+    assert summary.person("  Amine   AMMOR ") == summary.person("Amine Ammor")
+    assert "- Owner: 5 decisions\n" in summary.markdown(RECORDS)                # one spelling: nothing to add

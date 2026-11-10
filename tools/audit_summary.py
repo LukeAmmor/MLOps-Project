@@ -22,6 +22,10 @@ One row per step, then all steps together. Counts of decisions, with their share
                       re-rank; the Followed column judges against the latest ranking)
 Records written before a field existed count it as absent (no retry before schema 5; the first
 ranking is the ranking itself before schema 4).
+
+Approver names are compared ignoring case and spacing ("Amine AMMOR" and "Amine Ammor" are one
+person), shown in the spelling used most often; the records keep the name as typed, and the
+summary lists the other spellings it merged.
 """
 import argparse
 import sys
@@ -54,14 +58,32 @@ def summarize(records: list[dict]) -> list[dict]:
     return rows + ([{"step": "All steps", "agent": ""} | count(records)] if records else [])
 
 
+def person(name: str | None) -> str:
+    """What two approver names are compared by: case and spacing ignored."""
+    return " ".join((name or "").split()).casefold()
+
+
+def approvers(records: list[dict]) -> list[dict]:
+    """One entry per person: the spelling used most often (ties: the first seen), the other
+    spellings, and how many decisions."""
+    out = {}
+    for name, n in Counter(r["decision"]["by"] for r in records).most_common():
+        entry = out.setdefault(person(name), {"name": name, "also_written": [], "decisions": 0})
+        entry["decisions"] += n
+        if name != entry["name"]:
+            entry["also_written"].append(name)
+    return list(out.values())
+
+
 def runs(records: list[dict]) -> list[dict]:
-    """The runs read: their dataset, how many decisions, and who decided."""
+    """The runs read: their dataset, how many decisions, and who decided (one spelling per person)."""
+    shown = {person(a["name"]): a["name"] for a in approvers(records)}
     out = {}
     for r in records:
         run = out.setdefault(r["run_id"], {"run_id": r["run_id"], "dataset": None, "decisions": 0, "by": set(),
                                            "is_test": r.get("is_test", False)})
         run["decisions"] += 1
-        run["by"].add(r["decision"]["by"])
+        run["by"].add(shown[person(r["decision"]["by"])])
         if r["step"] == "ingest":
             run["dataset"] = ((r["profile"].get("facts") or {}).get("dataset") or {}).get("name")
     return [run | {"by": sorted(run["by"])} for run in out.values()]
@@ -91,6 +113,10 @@ def markdown(records: list[dict], include_tests: bool = False) -> str:
     lines += [f"- {r['run_id']}: {r['dataset'] or 'dataset not recorded'}, {r['decisions']} "
               f"decision{'s' if r['decisions'] != 1 else ''}, decided by "
               f"{', '.join(r['by'])}" + (" (test run)" if r["is_test"] else "") for r in read]
+    lines += ["", "Approvers (names compared ignoring case and spacing):", ""]
+    lines += [f"- {a['name']}: {a['decisions']} decision{'s' if a['decisions'] != 1 else ''}"
+              + (f" (also written: {', '.join(a['also_written'])})" if a["also_written"] else "")
+              for a in approvers(records)]
     return "\n".join(lines) + "\n"
 
 
