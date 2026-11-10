@@ -250,8 +250,12 @@ def prefill(did: str, option: str, params: dict) -> None:
 
 
 def option_card(s3, state, payload, did, by, rank, option, locked) -> None:
+    flag = view.leakage_flag_for(payload["recommendation"].get("leakage_flags"), rank)
     with st.container(border=True):
         st.markdown(f"**Option {rank} · {option['option'].replace('_', ' ')}**")
+        if flag:
+            st.warning(f"**Check this option:** it {flag['message']} (flagged as suspected leakage in the facts). "
+                       "A warning, not a refusal: you decide.")
         st.markdown(option["reason"])
         st.markdown("\n".join(f"- {line}" for line in view.params_lines(option["option"], option["params"])))
         first, second = st.columns(2)
@@ -381,6 +385,8 @@ def chat_section(s3, state, payload, did, by) -> None:
                 st.caption("Answered in plain text, without the structured format: no options came with it.")
             for rank, option in enumerate(turn.get("options") or [], 1):
                 st.markdown(f"{rank}. **{option['option'].replace('_', ' ')}** — {option['reason']}")
+                if flag := view.leakage_flag_for(turn.get("leakage_flags"), rank):
+                    st.warning(f"**Check this option:** it {flag['message']} (flagged as suspected leakage).")
                 st.button(f"Load chat option {rank} into the editor", key=f"{did}-chat-{i}-{rank}", on_click=prefill,
                           args=(did, option["option"], option["params"]))
             if turn.get("number_flags"):
@@ -484,6 +490,8 @@ def history_page(s3, run_id: str | None) -> None:
                 st.markdown(f"> {rec['analysis']}")
             for rank, option in enumerate(rec["ranked"], 1):
                 st.markdown(f"{rank}. **{option['option'].replace('_', ' ')}** — {option['reason']}")
+                if flag := view.leakage_flag_for(rec.get("leakage_flags"), rank):
+                    st.markdown(f"   :orange[⚠ it {flag['message']}]")
             color = FOLLOWED_COLORS.get(record.get("followed_agent"), "gray")
             st.markdown(f"**Decision.** :{color}[{view.choice_sentence(record)}]")
             st.markdown("\n".join(f"- {line}" for line in view.params_lines(decision["option"], decision["params"])))

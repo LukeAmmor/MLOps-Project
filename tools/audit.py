@@ -21,7 +21,7 @@ The format check is standard library only, so the host can import it as well.
 
 Fields (validate() enforces them):
   schema_version    SCHEMA_VERSION (1: Block K; 2: is_test added; 3: Block L agents; 4: first_ranking;
-                    5: recommendation.retry)
+                    5: recommendation.retry; 6: recommendation.leakage_flags)
   run_id, seq       the run, and 1, 2, ... in the order of the run's decisions
   is_test           true for a test run (from the run's trigger)
   step, identity    the step (ingest ... release) and the identity that ran it
@@ -32,7 +32,9 @@ Fields (validate() enforces them):
                     agent's analysis or explanation, "ranked": [{"option", "params", "reason"}] best
                     first (empty when explaining or on the fail-safe path), "dropped": the agent's
                     invalid options with their errors, "number_flags": [{"number", "where"}] numbers
-                    of the agent's text found in nothing it was given, "fallback_reason": why the
+                    of the agent's text found in nothing it was given, "leakage_flags": [{"rank", "where",
+                    "columns", "message"}] the agent's cleaning plans that keep a column the profiler
+                    flagged as leakage (agents/consistency.py; a warning, not a refusal), "fallback_reason": why the
                     fail-safe path was taken, "note", "retry": None, or when every option of the
                     first answer was refused, the one retry: {"reason", "analysis" and "dropped" of
                     the first answer, "message": the refusal reasons sent back to the agent}}
@@ -63,7 +65,7 @@ import json
 import re
 import sys
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 BUCKET = "reports"
 EXPERIMENT = "pipeline-audit"
 STEPS = ("ingest", "cleaning", "split", "model", "train", "gate", "registry", "release", "promote")
@@ -76,8 +78,8 @@ TEST_MARKER = "test_run.json"
 FIELDS = {"schema_version", "run_id", "is_test", "seq", "step", "identity", "profile", "options", "recommendation",
           "agent", "decision", "followed_agent", "chosen_rank", "ranking_source", "first_ranking", "chat",
           "rejected", "result", "times"}
-RECOMMENDATION = {"source", "mode", "analysis", "ranked", "dropped", "number_flags", "fallback_reason", "note",
-                  "retry"}
+RECOMMENDATION = {"source", "mode", "analysis", "ranked", "dropped", "number_flags", "leakage_flags", "fallback_reason",
+                  "note", "retry"}
 RETRY = {"reason", "analysis", "dropped", "message"}
 MODES = ("rank", "explain")
 
@@ -129,6 +131,9 @@ def validate(record: dict) -> dict:
         isinstance(o, dict) and set(o) == {"option", "params", "reason"} for o in rec["ranked"]), "ranked entries")
     _require({o["option"] for o in rec["ranked"]} <= set(names), "a ranked option was not shown")
     _require(isinstance(rec["dropped"], list) and isinstance(rec["number_flags"], list), "dropped, number_flags")
+    _require(isinstance(rec["leakage_flags"], list) and all(
+        isinstance(f, dict) and set(f) == {"rank", "where", "columns", "message"} for f in rec["leakage_flags"]),
+        "leakage_flags entries")
     retry = rec["retry"]
     _require(retry is None or (isinstance(retry, dict) and set(retry) == RETRY and rec["mode"] == "rank"
                                and isinstance(retry["dropped"], list) and retry["dropped"]

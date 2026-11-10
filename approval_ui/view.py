@@ -161,6 +161,11 @@ def flag_text(flag: dict) -> str:
     return f"{flag['number']} ({flag['where']}): {flag.get('message', 'not found in the facts, please verify')}"
 
 
+def leakage_flag_for(flags: list[dict] | None, rank: int) -> dict | None:
+    """The consistency flag (agents/consistency.py) of the option shown at this rank, if any."""
+    return next((f for f in flags or [] if f.get("rank") == rank), None)
+
+
 # --- facts -----------------------------------------------------------------------------------
 
 def _pct(x) -> str:

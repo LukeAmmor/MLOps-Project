@@ -328,8 +328,12 @@ def _assistant(message) -> dict:
             **{k: message[k] for k in ("content", "tool_calls") if message.get(k)}}
 
 
-def recommend(step: str, context: dict, llm_factory, validate: Validator) -> dict:
-    """{"recommendation", "agent"} for a step's RECOMMEND stage (module docstring)."""
+def recommend(step: str, context: dict, llm_factory, validate: Validator, facts: dict | None = None) -> dict:
+    """{"recommendation", "agent"} for a step's RECOMMEND stage (module docstring). facts: the
+    step's facts, for the consistency flags (agents/consistency.py); the agent may read only the
+    summary of them (context)."""
+    from agents.consistency import leakage_flags
+
     mode = mode_of(step)
     system = prompt(step)
     message = user_message(step, context)
@@ -338,7 +342,7 @@ def recommend(step: str, context: dict, llm_factory, validate: Validator) -> dic
     messages = [{"role": "system", "content": system["text"]}, {"role": "user", "content": message}]
     arguments, agent, error = _call(llm_factory, mode, messages, names, system)
     recommendation = {"source": "agent", "mode": mode, "analysis": None, "ranked": [], "dropped": [],
-                      "number_flags": [], "fallback_reason": None, "note": None, "retry": None}
+                      "number_flags": [], "leakage_flags": [], "fallback_reason": None, "note": None, "retry": None}
     try:
         if error:
             raise BadOutput(error)
@@ -370,16 +374,18 @@ def recommend(step: str, context: dict, llm_factory, validate: Validator) -> dic
                                 else f"no option proposed{after}")
         recommendation["number_flags"] = _flags(given, recommendation["analysis"], recommendation["ranked"],
                                                 "explanation" if mode == "explain" else "analysis")
+        recommendation["leakage_flags"] = leakage_flags(facts, recommendation["ranked"])
         recommendation["note"] = ("The agent explains; the options are unranked." if mode == "explain" else
                                   "The agent's options, best first; the full catalog stays available.")
     except BadOutput as e:
         reason = str(e)
-        recommendation.update(source="fail_safe", analysis=None, ranked=[], number_flags=[],
+        recommendation.update(source="fail_safe", analysis=None, ranked=[], number_flags=[], leakage_flags=[],
                               fallback_reason=reason, note=f"No agent recommendation ({reason}). {FAIL_SAFE_NOTE}")
     return {"recommendation": recommendation, "agent": agent}
 
 
-def chat(step: str, context: dict, question: str, history: list[dict], llm_factory, validate: Validator) -> dict:
+def chat(step: str, context: dict, question: str, history: list[dict], llm_factory, validate: Validator,
+         facts: dict | None = None) -> dict:
     """One chat turn at a pause: the agent answers the person's question and may return a new
     or re-ranked list of options, validated like a recommendation. Nothing is executed.
 
@@ -406,7 +412,7 @@ def chat(step: str, context: dict, question: str, history: list[dict], llm_facto
     if in_text:
         arguments, error = {"answer": text.strip()}, None
     turn = {"question": question.strip(), "answer": None, "options": None, "dropped": [], "number_flags": [],
-            "error": error, "agent": agent, "answered_in_text": in_text}
+            "leakage_flags": [], "error": error, "agent": agent, "answered_in_text": in_text}
     if error:
         return turn
     try:
@@ -420,6 +426,8 @@ def chat(step: str, context: dict, question: str, history: list[dict], llm_facto
         # numbers may come from the facts or from the person's own questions, not from earlier answers
         asked = [question] + [t["question"] for t in history]
         turn["number_flags"] = _flags([message, asked], turn["answer"], turn["options"] or [], "answer")
+        from agents.consistency import leakage_flags
+        turn["leakage_flags"] = leakage_flags(facts, turn["options"], "chat option")
     except BadOutput as e:
         turn.update(answer=None, options=None, error=f"invalid output: {e}")
     return turn

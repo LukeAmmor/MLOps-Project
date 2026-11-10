@@ -333,3 +333,24 @@ def test_the_chat_answers_and_may_rerank():
 def test_number_check(text, expected):
     given = {"auc": 0.979592, "share": "32.6%", "rows": 30000, "mean": 2.6}
     assert numbers.unsupported(text, numbers.allowed_numbers(given)) == expected
+
+
+def test_a_cleaning_plan_that_keeps_a_leakage_flagged_column_is_flagged_beside_the_number_check():
+    facts = {"target": {"column": "cnt", "leakage": [{"column": "casual", "severity": "high", "code": "sum_of_target",
+                                                      "reason": "casual + registered = cnt"}]}}
+    keeps = {"row_operations": [], "transforms": [{"tool": "clip_outliers", "params": {"columns": ["casual"]}}]}
+    drops = {"row_operations": [], "transforms": [{"tool": "drop_columns", "params": {"columns": ["casual"]}}]}
+    answer = {"analysis": "casual leaks the target.", "options": [
+        {"option": "cleaning_plan", "params": keeps, "reason": "Clips casual."},
+        {"option": "cleaning_plan", "params": drops, "reason": "Drops casual."}]}
+    context = CONTEXT | {"options": [{"name": "cleaning_plan", "description": "A plan.", "parameters": {
+        "type": "object", "properties": {}, "required": []}}]}
+    rec = recommend.recommend("cleaning", context, lambda **_: FakeLLM(answer), lambda o, p: (p, []),
+                              facts=facts)["recommendation"]
+    assert len(rec["ranked"]) == 2                                   # kept: a warning, not a refusal
+    assert rec["leakage_flags"] == [{"rank": 1, "where": "option 1 (cleaning_plan)", "columns": ["casual"],
+                                     "message": "keeps leakage-flagged columns: casual"}]
+    turn = recommend.chat("cleaning", context, "Which plan?", [], lambda **_: FakeLLM(
+        {"answer": "The first.", "options": answer["options"]}, tool="submit_answer"), lambda o, p: (p, []), facts=facts)
+    assert [f["where"] for f in turn["leakage_flags"]] == ["chat option 1 (cleaning_plan)"]
+    assert run(FakeLLM(GOOD))["recommendation"]["leakage_flags"] == []     # no facts given: nothing to compare

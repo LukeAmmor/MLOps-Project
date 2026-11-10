@@ -42,5 +42,5 @@ def ask(view: dict, question: str, history: list[dict]) -> dict:
         except catalog.CatalogError as e:
             return None, [str(e)]
 
-    turn = chat(step, context, question, history, LLM, validate)
+    turn = chat(step, context, question, history, LLM, validate, facts=view["pending"]["payload"].get("facts"))
     return turn | {"step": step, "decision_id": view["pending"]["decision_id"], "at": utc_now()}

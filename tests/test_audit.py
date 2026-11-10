@@ -18,12 +18,12 @@ RUN = "agentic-20261106T090000Z-a1a1a1"
 def record(**changes) -> dict:
     facts = {"rows": 10}
     base = {
-        "schema_version": 5, "run_id": RUN, "is_test": True, "seq": 1, "step": "ingest", "identity": "data",
+        "schema_version": 6, "run_id": RUN, "is_test": True, "seq": 1, "step": "ingest", "identity": "data",
         "profile": {"ref": None, "sha256": audit.facts_sha256(facts), "facts": facts},
         "options": [{"option": "choose_target", "kind": "action", "description": "d"},
                     {"option": "stop_run", "kind": "action", "description": "d"}],
         "recommendation": {"source": "fail_safe", "mode": "rank", "analysis": None, "ranked": [], "dropped": [],
-                           "number_flags": [], "fallback_reason": "LLM failed: timed out", "note": "n", "retry": None},
+                           "number_flags": [], "leakage_flags": [], "fallback_reason": "LLM failed: timed out", "note": "n", "retry": None},
         "agent": None,
         "decision": {"decision_id": "i1", "option": "choose_target", "params": {"target": "y"}, "by": "Amine Ammor",
                      "at": "2026-11-06T09:00:00Z", "note": None},
@@ -209,7 +209,7 @@ PAYLOAD = {"step": "split", "summary": "300 rows after cleaning.",
                               "dropped": [{"option": "split", "params": {"test_size": 0.9}, "reason": "r",
                                            "errors": ["test_size: at most 0.5"]}],
                               "number_flags": [{"number": "0.9", "where": "reason 1 (split)", "message": "not found in the facts, please verify"}],
-                              "fallback_reason": None, "note": "The agent's options, best first.", "retry": None},
+                              "leakage_flags": [], "fallback_reason": None, "note": "The agent's options, best first.", "retry": None},
            "agent": {"model": "qwen3.5:9b", "latency_s": 4.2, "error": None},
            "options": [{"option": "split", "description": "Split the rows."},
                        {"option": "stop_run", "description": "Stop."}],

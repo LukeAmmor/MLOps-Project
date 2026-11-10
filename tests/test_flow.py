@@ -6,6 +6,7 @@ identity, the graph is rebuilt and reads the checkpoint from the SQLite file, an
 cross a JSON boundary, as they do between a container and the host. Storage is MemoryS3,
 MLflow a throwaway SQLite store; the host code is the real one."""
 import base64
+import io
 import json
 import warnings
 
@@ -14,7 +15,7 @@ import pandas as pd
 import pytest
 
 from host.decide import decide
-from host.runs import RunDir, start_inputs
+from host.runs import RunDir, show, start_inputs
 from host.watcher import Watcher
 from pipeline import flow, steps, tasks
 from tests.fakes import COMMIT, FakeCluster, MemoryS3, image
@@ -45,6 +46,14 @@ def churn_csv(n: int = 320, seed: int = 0) -> bytes:
     })
     df.loc[[7, 50], "churn"] = None
     df = pd.concat([df, df.iloc[:4]], ignore_index=True)
+    return df.to_csv(index=False).encode()
+
+
+def leaky_churn_csv() -> bytes:
+    """churn_csv with a column that copies the target under another name: the profiler flags it
+    as leakage (agents/consistency.py tests)."""
+    df = pd.read_csv(io.BytesIO(churn_csv()), dtype=str, keep_default_na=False)
+    df.insert(len(df.columns) - 1, "renewal_status", df["churn"].map({"yes": "lost", "no": "kept", "": ""}))
     return df.to_csv(index=False).encode()
 
 
@@ -1049,6 +1058,42 @@ class ScriptedLLM:
         return {"message": {"role": "assistant", "content": "", "tool_calls": [
             {"function": {"name": tool, "arguments": self.script[key]}}]},
             "prompt_tokens": 1000, "output_tokens": 100, "done_reason": "stop", "load_s": 0.0}
+
+
+def leaky_script() -> dict:
+    """AGENT_SCRIPT where the top cleaning plan keeps renewal_status (a copy of the target) and the
+    second drops it."""
+    keeps = {**AGENT_PLAN, "transforms": AGENT_PLAN["transforms"][:3] + [
+        {"tool": "encode", "params": {"columns": ["city", "plan_code", "group", "renewal_status"], "method": "onehot"}}]}
+    drops = {**AGENT_PLAN, "transforms": AGENT_PLAN["transforms"] + [
+        {"tool": "drop_columns", "params": {"columns": ["renewal_status"]}}]}
+    return AGENT_SCRIPT | {"cleaning": {"analysis": "renewal_status repeats the target.", "options": [
+        {"option": "cleaning_plan", "params": keeps, "reason": "Encodes every label."},
+        {"option": "cleaning_plan", "params": drops, "reason": "Drops the column that repeats the target."}]}}
+
+
+def test_a_cleaning_option_that_keeps_a_leakage_flagged_column_is_flagged_not_refused(setup):
+    runner, runs, tmp_path = setup
+    runner.llm = ScriptedLLM(leaky_script())
+    run = request(runs, tmp_path, RUN_A, leaky_churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    drain(watcher)
+    ingest = run.read("view.json")["pending"]["payload"]["recommendation"]["ranked"][0]["params"]
+    assert decide_as(run, runner, "choose_target", ingest)["status"] == "valid"
+    drain(watcher)
+    payload = run.read("view.json")["pending"]["payload"]
+    assert [f["column"] for f in payload["facts"]["target"]["leakage"]] == ["renewal_status"]
+    rec = payload["recommendation"]
+    assert len(rec["ranked"]) == 2 and rec["dropped"] == []                 # a warning, not a refusal
+    assert rec["leakage_flags"] == [{"rank": 1, "where": "option 1 (cleaning_plan)", "columns": ["renewal_status"],
+                                     "message": "keeps leakage-flagged columns: renewal_status"}]
+    assert "option 1 (cleaning_plan): keeps leakage-flagged columns: renewal_status" in show(run)
+    assert decide_as(run, runner, "cleaning_plan", rec["ranked"][0]["params"])["status"] == "valid"   # still allowed
+    drain(watcher)
+    record = run.read("view.json")["audit"][1]
+    assert record["step"] == "cleaning" and record["followed_agent"] == "yes"
+    assert record["recommendation"]["leakage_flags"] == rec["leakage_flags"] and record["schema_version"] == 6
 
 
 def test_agents_recommend_and_the_record_says_whether_the_person_followed(setup):

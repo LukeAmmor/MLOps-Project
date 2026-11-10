@@ -204,3 +204,15 @@ def test_a_run_that_is_not_paused_has_no_decision_page(world):
     at.button[0].click().run()
     check(at)
     assert at.session_state["page"] == "history" and "1 · Ingest" in text(at)
+
+
+def test_a_cleaning_option_that_keeps_a_leakage_flagged_column_carries_a_warning(world):
+    from tests.test_flow import leaky_churn_csv, leaky_script
+
+    world.llm.script = leaky_script()
+    world.upload(leaky_churn_csv())
+    at, did = at_step(world, "cleaning", FOLLOW_TOP_INGEST)
+    warnings = [w.value for w in at.warning]
+    assert sum("keeps leakage-flagged columns: renewal_status" in w for w in warnings) == 1   # option 1 only
+    assert any("A warning, not a refusal" in w for w in warnings)
+    assert not at.button(key=f"{did}-choose-1").disabled                               # it can still be chosen

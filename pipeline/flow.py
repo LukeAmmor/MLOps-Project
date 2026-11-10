@@ -203,7 +203,8 @@ def _recommend(step, ctx):
         names = options_for(step, state)
         current = current | {"options": [_shown(name) for name in names],
                              "tools": [catalog.describe(name) for name in STEPS[step].tools(state)]}
-        result = recommend(step, agent_context(step, state, current), ctx.llm, validator(step, state, ctx, names))
+        result = recommend(step, agent_context(step, state, current), ctx.llm, validator(step, state, ctx, names),
+                           facts=current["facts"])
         return {"current": current | result}
     return node
 
@@ -531,7 +532,8 @@ def chat(ctx: Ctx, inputs: dict) -> dict:
         current = state["current"]
         names = [o["option"] for o in current["options"]]
         turn = chat_turn(step, agent_context(step, state, current), inputs["question"],
-                         list(inputs.get("history") or []), ctx.llm, validator(step, state, ctx, names))
+                         list(inputs.get("history") or []), ctx.llm, validator(step, state, ctx, names),
+                         facts=current["facts"])
     return turn | {"step": step, "decision_id": view["pending"]["decision_id"], "at": ctx.now()}
 
 
