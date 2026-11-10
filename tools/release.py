@@ -640,6 +640,37 @@ def _output_diff(predictions, expected: list[dict]) -> float | None:
     return None if None in differences else max(differences)
 
 
+def mismatch_words(predictions, expected: list[dict]) -> str:
+    """How a pod's answers differ from the recorded outputs, in plain words: how many give another
+    class, how many have another form, and among the others the largest difference (a probability,
+    or for a regression the value itself, with what was recorded and what came back)."""
+    if not isinstance(predictions, list):
+        return "the pod's answer holds no list of predictions"
+    if len(predictions) != len(expected):
+        return f"{len(predictions)} answers for {len(expected)} records"
+    n, other_class, other_form, off, worst = len(expected), 0, 0, 0, None
+    for got, want in zip(predictions, expected):
+        diff = _difference(got, want)
+        if diff is None:
+            if isinstance(got, dict) and "class" in want and "class" in got and got["class"] != want["class"]:
+                other_class += 1
+            else:
+                other_form += 1
+        elif diff > SCORE_TOLERANCE:
+            off += 1
+            size = abs(got["value"] - want["value"]) if "value" in want else diff   # the words name the plain difference
+            worst = (size, got, want) if worst is None or size > worst[0] else worst
+    parts = [f"{other_class} of {n} answers give another class" if other_class else "",
+             f"{other_form} of {n} answers are not in the recorded form" if other_form else ""]
+    if worst and "value" in worst[2]:
+        size, got, want = worst
+        parts.append(f"{off} of {n} values differ, the largest by {size:.6g} "
+                     f"(recorded {want['value']:.6g}, answered {got['value']:.6g})")
+    elif worst:
+        parts.append(f"{off} of {n} answers give the recorded class with probabilities off by up to {worst[0]:.6g}")
+    return "; ".join(p for p in parts if p) or "every answer equals the recorded output"
+
+
 def check_smoke(cluster, pod: str, smoke: dict) -> dict:
     """The pod's answers on the smoke sample equal the outputs recorded with the candidate."""
     try:
@@ -649,7 +680,8 @@ def check_smoke(cluster, pod: str, smoke: dict) -> dict:
     diff, rows = _output_diff(predictions, smoke["expected"]), len(smoke["records"])
     details = {"rows": rows, "max_abs_diff": diff, "predictions": predictions, "expected": smoke["expected"]}
     if diff is None or diff > SCORE_TOLERANCE:
-        return _check("smoke", pod, False, f"answers differ from the recorded outputs (max diff {diff})", details)
+        return _check("smoke", pod, False, "answers differ from the recorded outputs: "
+                      + mismatch_words(predictions, smoke["expected"]), details)
     return _check("smoke", pod, True, f"{rows} answers equal the recorded outputs", details)
 
 

@@ -368,6 +368,33 @@ def test_how_far_an_answer_is_from_the_recorded_output(got, want, difference):
     assert answer == pytest.approx(difference) if difference is not None else answer is None
 
 
+YES, NO = {"class": "yes", "probabilities": {"no": 0.25, "yes": 0.75}}, {"class": "no", "probabilities": {"no": 0.75, "yes": 0.25}}
+
+
+@pytest.mark.parametrize("got, want, words", [
+    ([NO, NO, NO, NO, YES, YES], [YES] * 6, "4 of 6 answers give another class"),
+    ([{"class": "yes", "probabilities": {"no": 0.2, "yes": 0.8}}, YES], [YES, YES],
+     "1 of 2 answers give the recorded class with probabilities off by up to 0.05"),
+    ([NO, {"class": "yes"}], [YES, YES], "1 of 2 answers give another class; 1 of 2 answers are not in the recorded form"),
+    ([{"value": 112.5}, {"value": 0.5}, {"value": 3.0}], [{"value": 100.0}, {"value": 0.0}, {"value": 3.0}],
+     "2 of 3 values differ, the largest by 12.5 (recorded 100, answered 112.5)"),
+    ([{"value": 1.0}], [{"value": 1.0}, {"value": 2.0}], "1 answers for 2 records"),
+    (None, [YES], "the pod's answer holds no list of predictions"),
+])
+def test_a_failed_smoke_check_says_how_the_answers_differ(got, want, words):
+    assert release.mismatch_words(got, want) == words
+
+
+def test_the_wrong_scores_canary_is_reported_in_plain_words(world):
+    # The live failing-canary run (2026-11-10) read "(max diff None)": a reversed probability gives another class.
+    s3, cluster = world
+    deploy(s3, cluster, image("a"))
+    smoke = next(c for c in deploy(s3, cluster, image("d"))["checks"] if c["check"] == "smoke")
+    rows = smoke["details"]["rows"]
+    assert smoke["summary"] == f"answers differ from the recorded outputs: {rows} of {rows} answers give another class"
+    assert "None" not in smoke["summary"]
+
+
 def test_output_diff_needs_one_answer_per_record():
     want = [{"value": 1.0}, {"value": 2.0}]
     assert release._output_diff([{"value": 1.0}], want) is None and release._output_diff("x", want) is None
