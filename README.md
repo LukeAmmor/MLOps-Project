@@ -441,19 +441,36 @@ the old direction were removed in Phase 6 Block 1 (tag `classic-final`).
 ## Interface
 
 The human in the loop at every step (Block M; `approval_ui/`, Streamlit 1.66, http://localhost:8501).
-Screenshots of a live run: [`docs/screenshots/`](docs/screenshots/).
+Screenshots of a live run: [`docs/screenshots/`](docs/screenshots/) (Block M), and the same pages before
+and after the interface rework of 2026-11-10:
+[`docs/screenshots/interface-before-after/`](docs/screenshots/interface-before-after/). Built with
+Streamlit's own components and bundled charts only (no extra package, no custom CSS beyond the theme).
 
+- **Step bar** on every page: one badge per step, done steps checked, the current one marked "now".
 - **Runs**: every run with its status in words (paused at step X, running, finished, stopped, failed) and
-  a progress line of the nine steps; a form uploads a CSV (up to 50 MB) with the approver's name, which is
+  the step bar; a form uploads a CSV (up to 50 MB) with the approver's name, which is
   recorded in every decision of that run.
-- **Decision** (one page per pause): the step's facts as tables (columns with kind, missing share,
-  code-like flag and warnings; target candidates; missing values by kind with the fill strategies allowed;
-  rows per test share; gate rules; metrics), the issues found, the agent's analysis, ranked option cards
-  with reasons, numbers the agent wrote that are not in its facts ("not found in the facts, please
-  verify"), a parameter editor generated from the catalog schema, the full catalog, a chat with the agent,
-  and the decisions: choose an option, edit it, pick another catalog option, a custom request (logged,
+- **Decision** (one page per pause): the step's facts first as visuals (metric cards for rows, columns,
+  missing share and duplicates; a missing-values bar chart; the class balance chart, or a regression
+  target's spread; colored badges for column kinds and flags: identifier, code-like, leakage, outliers),
+  the full tables folded in expanders (all columns, all key facts, the facts exactly as the agent read
+  them); the issues found; the agent's analysis in a chat bubble; ranked option cards titled by what
+  they do ("Target: default payment next month (binary) · drop ID", "Model: histogram gradient boosting ·
+  classes weighted equally"), the top one marked "Recommended by the agent", with its reason; numbers the
+  agent wrote that are not in its facts ("not found in the facts, please verify"); a cleaning option that
+  keeps a leakage-flagged column carries a warning ("keeps leakage-flagged columns: casual, registered",
+  recorded in the audit as `recommendation.leakage_flags`; a warning, not a refusal). Edit on an option
+  scrolls to the editor, which says "Editing option N (agent's rank N)" and lists what changed versus the
+  agent's option ("sensitive: none → SEX"). Results as cards: the test metrics with the Dummy baseline
+  beside each, per-group metrics as a bar chart when a sensitive attribute is set, and the confusion
+  matrix (classification, up to 20 classes; saved in the train result). The full catalog, a custom request
+  and Stop sit in expanders below the options; the chat uses chat bubbles. Decisions: choose an option, edit it, pick another catalog option, a custom request (logged,
   never executed), stop the run. Explaining steps (train, gate, registry, release) offer Confirm or Stop.
-  A refused decision is shown with the step container's reasons; the run stays paused.
+  A refused decision is shown with the step container's reasons; the run stays paused. After a decision:
+  a toast, then a working panel with a spinner saying what happens now and next ("Training histogram
+  gradient boosting on 24,000 rows, and its Dummy baseline...", "Then the agent explains the quality gate's
+  verdict"), and the page moves to the
+  next pause by itself, with a toast when it is ready.
 - **History**: every pause of a run told as a story: the question, what the agent proposed, what the
   person chose (followed_agent in words, chat re-rankings included), refusals, the chat and the result.
 - **Mailbox, not Docker** (`tools/mailbox.py`, bucket `interface`): the interface writes uploads and
