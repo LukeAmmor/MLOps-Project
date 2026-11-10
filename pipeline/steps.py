@@ -31,7 +31,7 @@ import json
 import pandas as pd
 
 from pipeline import catalog
-from pipeline.catalog.metrics import evaluate, group_metrics
+from pipeline.catalog.metrics import confusion, evaluate, group_metrics
 from pipeline.catalog.models import BASELINE, build_pipeline, features_of, prepare_target
 from pipeline.catalog.row_ops import apply as apply_row_operation
 from pipeline.catalog.row_ops import split as split_rows
@@ -557,7 +557,9 @@ class Train(Step):
                                            "artifact": MODEL_ARTIFACT}}}
         summary = {"metrics": metrics, "baseline": base, "model_sha256": model_sha,
                    "prediction_sha256": predictions_sha, "mlflow_run": mlflow_run,
-                   "gap": groups["gap"] if groups else None}
+                   "gap": groups["gap"] if groups else None,
+                   "groups": groups["groups"] if groups else None,                  # for the interface's chart
+                   "confusion": confusion(pipe, X_test, y_test, task)}              # None for a regression
         return summary, [{"kind": "mlflow_run", "experiment": TRAIN_EXPERIMENT, "run_id": mlflow_run,
                           "sha256": model_sha}], updates
 

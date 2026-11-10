@@ -114,6 +114,24 @@ def evaluate(pipe, X: pd.DataFrame, y, task_type: str) -> dict:
     return {**scores, "notes": notes} if notes else scores
 
 
+MAX_CONFUSION_CLASSES = 20   # a larger matrix is not readable in the interface
+
+
+def confusion(pipe, X: pd.DataFrame, y, task_type: str) -> dict | None:
+    """The test rows counted by true class (rows) and predicted class (columns), for the
+    interface: {"labels": classes as text, "matrix": counts}. None for a regression, or past
+    MAX_CONFUSION_CLASSES classes."""
+    from sklearn.metrics import confusion_matrix
+
+    if task_type == "regression":
+        return None
+    classes = list(pipe.classes_)
+    if len(classes) > MAX_CONFUSION_CLASSES:
+        return None
+    matrix = confusion_matrix(np.asarray(y), pipe.predict(X), labels=classes)
+    return {"labels": [str(c) for c in classes], "matrix": matrix.astype(int).tolist()}
+
+
 def group_metrics(pipe, X: pd.DataFrame, y, task_type: str, groups) -> dict:
     """The metrics per value of a sensitive attribute, and per metric the gap (best minus
     worst group). Groups with fewer than MIN_GROUP_ROWS test rows are listed without metrics;

@@ -12,7 +12,7 @@ from sklearn.metrics import balanced_accuracy_score, f1_score, roc_auc_score
 
 from pipeline import catalog
 from pipeline.catalog import CatalogError, describe, for_task, validate
-from pipeline.catalog.metrics import evaluate, group_metrics, higher_is_better
+from pipeline.catalog.metrics import confusion, evaluate, group_metrics, higher_is_better
 from pipeline.catalog.models import BASELINE, build_model, build_pipeline, features_of, prepare_target
 from pipeline.catalog.row_ops import apply, split
 from pipeline.catalog.transforms import build_preprocessor, plan_columns
@@ -603,6 +603,16 @@ def test_regression_metrics_by_hand():
     assert scores["r2"] == round(1 - 5 / 5, 6)
     with pytest.raises(CatalogError, match="unknown task type"):
         evaluate(Fixed(pred), pd.DataFrame(index=range(4)), y, "ranking")
+
+
+def test_the_confusion_matrix_counts_true_classes_by_predicted_class():
+    y = np.array(["no", "no", "yes", "yes", "no", "yes"])
+    pred = np.array(["no", "yes", "yes", "no", "no", "yes"])
+    result = confusion(Fixed(pred, None, ["no", "yes"]), pd.DataFrame(index=range(6)), y, "binary")
+    assert result == {"labels": ["no", "yes"], "matrix": [[2, 1], [1, 2]]}     # rows: true class, columns: predicted
+    assert confusion(Fixed(pred), pd.DataFrame(index=range(6)), y, "regression") is None
+    many = [str(i) for i in range(21)]
+    assert confusion(Fixed(np.array(many), None, many), pd.DataFrame(index=range(21)), np.array(many), "multiclass") is None
 
 
 def test_group_metrics_and_the_gap():

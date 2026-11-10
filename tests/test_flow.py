@@ -263,6 +263,9 @@ def test_a_full_run_driven_by_scripted_decisions(setup):
     metrics = results["train"]["metrics"]
     assert metrics["roc_auc"] > 0.8 and results["train"]["baseline"]["roc_auc"] == 0.5
     assert results["train"]["gap"] is not None
+    assert set(results["train"]["groups"]) == {"A", "B"} and results["train"]["groups"]["A"]["rows"] > 0
+    matrix = results["train"]["confusion"]                      # rows: true class, columns: predicted
+    assert matrix["labels"] == ["no", "yes"] and sum(map(sum, matrix["matrix"])) == results["split"]["test_rows"]
     metadata, _ = json.loads(runner.s3.get_object(Bucket="models", Key=f"candidates/{RUN_A}/metadata.json")["Body"]
                              .read()), None
     model = load_model(runner.s3.get_object(Bucket="models", Key=f"candidates/{RUN_A}/model.skops")["Body"].read())
