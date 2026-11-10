@@ -273,6 +273,63 @@ def test_regression_leakage_is_a_rescaled_copy():
     assert [(f["column"], f["severity"]) for f in leaks if f["severity"] == "high"] == [("price_cents", "high")]
 
 
+
+def bike_like(n=2000, seed=4):
+    """Shaped like UCI Bike Sharing (hour.csv): cnt = casual + registered, casual far less
+    correlated with cnt than the correlation rule needs."""
+    rng = np.random.default_rng(seed)
+    hour = rng.integers(0, 24, n)
+    registered = rng.poisson(5 + 150 * np.exp(-((hour - 17) ** 2) / 8) + 80 * np.exp(-((hour - 8) ** 2) / 4))
+    casual = rng.poisson(5 + 40 * rng.random(n) * (hour > 9) * (hour < 19))
+    temp = rng.random(n).round(2)
+    return {"hr": hour, "temp": temp, "casual": casual, "registered": registered, "cnt": casual + registered}
+
+
+def test_two_columns_that_add_up_to_the_target_are_both_flagged():
+    data = bike_like()
+    assert abs(np.corrcoef(data["casual"], data["cnt"])[0, 1]) < profiling.LEAK_CORRELATION   # not caught by r alone
+    frame = frame_of(**{k: [str(v) for v in values] for k, values in data.items()})
+    leaks = {f["column"]: f for f in build_profile(frame, target="cnt")["target"]["leakage"]}
+    assert set(leaks) == {"casual", "registered"}
+    assert leaks["casual"]["code"] == "sum_of_target" and leaks["casual"]["severity"] == "high"
+    assert leaks["casual"]["reason"] == "with registered it gives the target (casual + registered = cnt) in 100.0% of rows"
+    # registered is also correlated (r >= 0.95): the first reason stays, the pair is added to it
+    assert leaks["registered"]["reason"].endswith("; with casual it gives the target (casual + registered = cnt) "
+                                                  "in 100.0% of rows")
+    issues = [i["code"] for i in build_profile(frame, target="cnt")["issues"]]
+    assert "leakage_sum_of_target" in issues
+
+
+def test_a_difference_near_exact_on_most_rows_is_flagged_and_a_rough_one_is_not():
+    rng = np.random.default_rng(5)
+    n = 1000
+    gross, tax = rng.gamma(2, 100, n).round(2), rng.gamma(2, 5, n).round(2)
+    net = gross - tax
+    net[:5] = net[:5] + 1.0                                     # 0.5% of rows do not fit: still "most rows"
+    rough = gross - tax + rng.normal(0, 0.5, n)                 # close, but not near-exact
+    frame = frame_of(gross=[f"{v:.2f}" for v in gross], tax=[f"{v:.2f}" for v in tax],
+                     net=[f"{v:.6f}" for v in net], rough=[f"{v:.6f}" for v in rough])
+    def pairs(target, left_out):   # columns whose reason names a sum or difference giving the target
+        leaks = build_profile(frame.drop(columns=[left_out]), target=target)["target"]["leakage"]
+        return {f["column"]: f["code"] for f in leaks if f" = {target})" in f["reason"]}
+    # gross is also correlated with net (tax is small): it keeps that code, the pair is added to its reason
+    assert pairs("net", "rough") == {"gross": "correlated_with_target", "tax": "sum_of_target"}
+    assert "(gross - tax = net) in 99.5% of rows" in next(
+        f["reason"] for f in build_profile(frame.drop(columns=["rough"]), target="net")["target"]["leakage"]
+        if f["column"] == "tax")
+    assert pairs("rough", "net") == {}
+
+
+def test_a_copy_of_the_target_beside_a_column_of_zeros_is_not_a_pair():
+    rng = np.random.default_rng(6)
+    n = 500
+    y = rng.integers(0, 100, n)
+    zeros = np.where(rng.random(n) < 0.995, 0, rng.integers(1, 5, n))   # mostly zero, not constant
+    frame = frame_of(y=[str(v) for v in y], copy=[str(v) for v in y], zeros=[str(v) for v in zeros],
+                     other=[str(v) for v in rng.integers(0, 50, n)])
+    leaks = {f["column"]: f["code"] for f in build_profile(frame, target="y")["target"]["leakage"]}
+    assert leaks == {"copy": "copy_of_target"}                          # zeros is not flagged with it
+
 def test_no_leakage_on_an_honest_imbalanced_target():
     rng = np.random.default_rng(3)
     n = 1000

@@ -40,6 +40,12 @@ almost perfectly correlated with a numeric or binary target (|r| >= 0.95), or (c
 classification target, with at most 50 distinct values, gives the right class in at least
 99% of rows and removes at least 90% of the errors of always guessing the most common
 class. A name that contains the target's name is a weaker, low-severity signal.
+A pair of columns is flagged too (sum_of_target): when the target reads as numbers and two
+numeric columns add up to it, or one minus the other gives it, near-exactly (within one
+millionth of the target's size, at least 1e-6) on at least 99% of the rows where all three
+have a value, and neither column alone equals the target on those rows. Both columns are
+flagged, since neither would be known before the outcome (added after the UCI Bike Sharing
+data, where casual + registered = cnt and only registered passes the correlation rule).
 
 The person can retype any column (build_profile(..., kinds={"zip": "categorical"})): each
 column keeps "inferred_kind" (the rules above) and "final_kind" (the person's choice, or
@@ -70,6 +76,10 @@ MAX_LABEL_CLASSES = 20      # text-label target: multiclass up to this many valu
 LEAK_CORRELATION = 0.95
 LEAK_ACCURACY = 0.99
 LEAK_ERROR_REDUCTION = 0.9
+LEAK_SUM_SHARE = 0.99       # rows where two columns add up to the target (sum_of_target)
+LEAK_SUM_TOLERANCE = 1e-6   # "near-exact": relative to the target's size, at least this much
+LEAK_SUM_SAMPLE = 5000      # rows a pair is screened on before it is checked on every row
+LEAK_SUM_SEED = 2026        # which rows (the run seed of the plan)
 HIGH_MISSING = 0.5
 SOME_MISSING = 0.05
 OUTLIER_SHARE = 0.05
@@ -283,6 +293,41 @@ def _purity(groups: pd.Series, target: pd.Series) -> float:
     return float(pairs.groupby(level="g").max().sum() / pairs.sum())
 
 
+def _sum_pairs(frame: pd.DataFrame, target: str, kinds: dict[str, str]) -> list[tuple[str, str, str, float]]:
+    """(a, b, sign, share) for every pair of numeric columns that adds up to the target ("+": a + b)
+    or gives it as a difference ("-": a - b), near-exactly on at least LEAK_SUM_SHARE of the rows
+    where all three have a value; a column that equals the target on its own is not a pair (it is
+    flagged as a copy or by its correlation). Screened on a seeded sample, then checked on every row."""
+    y = as_numbers(frame[target])
+    if y.notna().mean() < NUMERIC_SHARE or y.nunique() < 2:
+        return []
+    columns = [c for c in frame.columns if c != target and kinds[c] == "numeric"]
+    every = {c: as_numbers(frame[c]).to_numpy() for c in columns} | {target: y.to_numpy()}
+    pick = np.random.default_rng(LEAK_SUM_SEED).choice(len(frame), size=min(len(frame), LEAK_SUM_SAMPLE), replace=False)
+    sampled = {c: values[pick] for c, values in every.items()}
+
+    def share(values: dict, x: str, z: str | None = None, sign: str = "+") -> float:
+        """Share of the rows where every value is present on which x (+ or - z) equals the target."""
+        got = values[x] if z is None else values[x] + values[z] if sign == "+" else values[x] - values[z]
+        t = values[target]
+        ok = ~np.isnan(got) & ~np.isnan(t)
+        if ok.sum() < 2:
+            return 0.0
+        return float((np.abs(got[ok] - t[ok]) <= np.maximum(LEAK_SUM_TOLERANCE, LEAK_SUM_TOLERANCE * np.abs(t[ok]))).mean())
+
+    copies = {c for c in columns if share(every, c) >= LEAK_SUM_SHARE}
+    found = []
+    for i, a in enumerate(columns):
+        for b in columns[i + 1:]:
+            if a in copies or b in copies:
+                continue
+            for x, z, sign in ((a, b, "+"), (a, b, "-"), (b, a, "-")):
+                if share(sampled, x, z, sign) >= LEAK_SUM_SHARE and (full := share(every, x, z, sign)) >= LEAK_SUM_SHARE:
+                    found.append((x, z, sign, full))
+                    break
+    return found
+
+
 def leakage(frame: pd.DataFrame, target: str, task_type: str, kinds: dict[str, str]) -> list[dict]:
     """Columns that give the target away (rules in the module docstring)."""
     y = frame[target]
@@ -327,6 +372,17 @@ def leakage(frame: pd.DataFrame, target: str, task_type: str, kinds: dict[str, s
             if len(target_words) >= 3 and target_words in words:
                 flags.append({"column": column, "severity": "low", "code": "name_like_target",
                               "reason": f"its name contains the target's name ({target})"})
+    for a, b, sign, share in _sum_pairs(frame, target, kinds):
+        formula = f"{a} {sign} {b} = {target}"
+        for column, other in ((a, b), (b, a)):
+            reason = (f"with {other} it gives the target ({formula}) in {share:.1%} of rows")
+            flag = next((f for f in flags if f["column"] == column), None)
+            if flag and flag["severity"] == "high":
+                flag["reason"] += f"; {reason}"
+            else:
+                if flag:
+                    flags.remove(flag)
+                flags.append({"column": column, "severity": "high", "code": "sum_of_target", "reason": reason})
     return flags
 
 
