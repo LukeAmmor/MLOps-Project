@@ -315,7 +315,8 @@ def training_result(summary: dict | None, heading: bool = True) -> None:
         with left:
             gap = summary.get("gap") or {}
             st.markdown("**Metrics per group of the sensitive attribute**")
-            st.bar_chart(pd.DataFrame(groups), x="metric", y="value", color="group", stack=False, height=260)
+            st.bar_chart(pd.DataFrame(groups), x="metric", y="value", color="group", stack=False, horizontal=True,
+                         height=60 + 34 * len(groups))
             if gap:
                 st.caption("Gap (best group minus worst): " + ", ".join(
                     f"{view.METRIC_WORDS.get(k, k)} {v}" for k, v in gap.items() if v is not None))
