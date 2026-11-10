@@ -163,6 +163,14 @@ def flag_text(flag: dict) -> str:
     return f"{flag['number']} ({flag['where']}): {flag.get('message', 'not found in the facts, please verify')}"
 
 
+def last_approver(index: dict) -> str:
+    """The approver of the latest run that is not a test run, to pre-fill the start form, so the
+    same person is written the same way from run to run. Test runs are left out: some are signed by
+    scripts ("Claude Code (live test)"). Empty when there is no such run."""
+    real = [r for r in index.get("runs") or [] if not r.get("is_test") and (r.get("by") or "").strip()]
+    return max(real, key=lambda r: r["run_id"])["by"].strip() if real else ""
+
+
 def leakage_flag_for(flags: list[dict] | None, rank: int) -> dict | None:
     """The consistency flag (agents/consistency.py) of the option shown at this rank, if any."""
     return next((f for f in flags or [] if f.get("rank") == rank), None)

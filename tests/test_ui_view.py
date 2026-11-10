@@ -252,3 +252,13 @@ def test_release_promote_and_stopped_results_read_in_words():
     assert view.result_lines(promote) == ["promoted: ok"]
     stopped = {"step": "ingest", "result": {"status": "stopped", "summary": {"reason": "Wrong file"}}}
     assert view.result_lines(stopped) == ["run stopped: Wrong file"]
+
+
+def test_the_start_form_is_filled_with_the_latest_real_runs_approver():
+    index = {"runs": [
+        {"run_id": "agentic-20261110T171239Z-a983c9", "by": "Claude Code (live test)", "is_test": True},
+        {"run_id": "agentic-20261109T144225Z-71962a", "by": "Amine AMMOR", "is_test": False},
+        {"run_id": "agentic-20261110T152918Z-371a19", "by": " Amine Ammor ", "is_test": False}]}
+    assert view.last_approver(index) == "Amine Ammor"            # latest by run id, test runs left out
+    assert view.last_approver({"runs": index["runs"][:1]}) == ""   # only test runs: nothing to fill in
+    assert view.last_approver({"runs": []}) == "" and view.last_approver({}) == ""

@@ -134,12 +134,13 @@ def _watch(run_id: str | None, published_at: str | None) -> None:
 
 # --- page 1: runs ---------------------------------------------------------------------------------
 
-def start_form(s3) -> None:
+def start_form(s3, index: dict) -> None:
     with st.form("start", clear_on_submit=True):
         st.subheader("Start a new run")
         file = st.file_uploader("CSV file (classification or regression, up to 50 MB)", type=["csv"])
-        by = st.text_input("Approver name", value=st.session_state.get("approver", ""),
-                           help="Recorded with every decision of this run")
+        by = st.text_input("Approver name", value=st.session_state.get("approver") or view.last_approver(index),
+                           help="Recorded with every decision of this run. Filled in with the approver of the "
+                                "latest run that is not a test run, so the name is written the same way.")
         test = st.checkbox("Test run (left out of the analysis of the audit log)")
         sent = st.form_submit_button("Upload and start", type="primary")
     if not sent:
@@ -166,7 +167,7 @@ def runs_page(s3, index: dict) -> None:
     st.title("Runs")
     st.caption("The same pipeline for any tabular CSV: nine steps, each with deterministic facts, the agent's "
                "options, and a person's decision. Nothing runs past a step without the approver.")
-    start_form(s3)
+    start_form(s3, index)
     mine = st.session_state.get("uploads", [])
     for upload_id in mine:
         handled = index.get("uploads", {}).get(upload_id)

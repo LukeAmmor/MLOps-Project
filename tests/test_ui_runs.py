@@ -53,6 +53,12 @@ def test_upload_starts_a_run_that_appears_paused_with_its_progress(world):
     assert at.sidebar.radio[0].value == "pause"
 
 
+def test_the_approver_name_is_filled_in_from_the_latest_real_run(world):
+    assert page("runs").text_input[0].value == ""                  # no run yet
+    world.upload(by="Amine Ammor", is_test=False)
+    assert page("runs").text_input[0].value == "Amine Ammor"
+
+
 def test_a_refused_file_reads_in_plain_words_and_marks_the_ingest_step(world):
     at = page("runs")
     at.file_uploader[0].upload("dup.csv", b"a,a \n1,2\n", "text/csv")
