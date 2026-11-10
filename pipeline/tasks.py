@@ -23,6 +23,8 @@ registry step (pipeline/steps.py Registry) and deleted at the Block L review.
                                                                        processed-data/profiles/<run>/profile.json
     profile               data      raw-data/datasets/<sha256>/<name>  processed-data/profiles/<run>/choices-<hash>.json
     approve               registry  registry                           approval.json, production.json
+    family_production     registry  models/production/<family>.json    - (each family's production model and the
+                                                                       fields it accepts empty, for the model step)
     find_dataset          data      raw-data/datasets/                 -
     release_prepare       release   registry (candidate, model file)   (refusal report)
     release_rollback      release   registry, cluster                  cluster, reports/deployments/<id>/
@@ -64,6 +66,7 @@ STEP_OF = {
     "profile": "data",
     "find_dataset": "data",
     "approve": "registry",
+    "family_production": "registry",
     "release_prepare": "release",
     "release_rollback": "release",
     "release_retire": "release",
@@ -71,8 +74,8 @@ STEP_OF = {
     "release_status": "release",
 }
 RELEASE_TASKS = {task for task, step in STEP_OF.items() if step == "release"}
-NO_RUN_ID = RELEASE_TASKS | {"relay_sync", "find_dataset"}   # release tasks check their own ids; the relay
-                                                             # serves every run; find_dataset comes before one
+NO_RUN_ID = RELEASE_TASKS | {"relay_sync", "find_dataset", "family_production"}   # release tasks check their own
+# ids; the relay serves every run; find_dataset comes before one; family_production reads no run
 
 
 def runs_in(task: str, step: str | None) -> bool:
@@ -247,6 +250,17 @@ def task_relay_sync(inp: dict, s3=None) -> dict:
 
 # --- registry -------------------------------------------------------------------------------
 
+def task_family_production(inp: dict, s3=None) -> dict:
+    """{} -> {"families": [{"family", "run_id", "identity"}]}: the production pointer of every
+    family (tools/registry.py), read by the registry identity and handed by the host to the model
+    step, whose identity cannot read the registry. Names, field names and kinds only: no data."""
+    from tools.registry import family_pointers
+
+    pointers = family_pointers(s3 or s3_client())
+    return {"outputs": {"families": [{"family": p["family"], "run_id": p["run_id"], "identity": p["identity"]}
+                                     for p in pointers if p.get("identity")]}}
+
+
 def task_approve(inp: dict) -> dict:
     from tools.registry import record_approval
 
@@ -326,6 +340,7 @@ TASKS = {
     "profile": task_profile,
     "find_dataset": task_find_dataset,
     "approve": task_approve,
+    "family_production": task_family_production,
     "release_prepare": task_release_prepare,
     "release_rollback": task_release_rollback,
     "release_retire": task_release_retire,

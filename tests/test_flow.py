@@ -20,6 +20,7 @@ from pipeline import flow, steps, tasks
 from tests.fakes import COMMIT, FakeCluster, MemoryS3, image
 from tools import audit, registry, release
 from tools.model_file import load_model, prediction_fingerprint
+from tools.storage import put_json
 
 RUN_A = "agentic-20261106T090000Z-a1a1a1"
 RUN_B = "agentic-20261106T090500Z-b2b2b2"
@@ -82,6 +83,11 @@ class InProcess:
         return flow.Ctx(identity=identity, s3=lambda: self.s3, mlflow=lambda: self.mlflow, db_path=self.db,
                         llm=(lambda **_: self.llm) if self.llm else None,
                         cluster=lambda: self.cluster, sleep=lambda _: None)
+
+    def family_production(self):
+        """What host/runs.py does: the registry identity reads the production pointers."""
+        self.calls.append(("family_production", "registry"))
+        return json.loads(json.dumps(tasks.task_family_production({}, s3=self.s3)["outputs"]["families"]))
 
     def build_release(self, run_id, by, fault):
         """What host/release.py prepare_image does: the checked files become a serving image."""
@@ -785,6 +791,77 @@ def test_the_prediction_fingerprint_is_recorded_with_the_candidate_and_shown_by_
     assert payload["facts"]["prediction_sha256"] == fingerprint
     assert f"(model {metadata['model']['sha256'][:12]}, predictions {fingerprint[:12]})" in payload["summary"]
 
+
+
+# --- the model step: what the family's production model accepts empty ------------------------------
+
+def paused_at_model(runner, runs, tmp_path, run_id):
+    run = request(runs, tmp_path, run_id, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, SCRIPT[:3])
+    drain(watcher)
+    return run.read("view.json")["pending"]["payload"]
+
+
+def test_the_model_step_says_when_no_family_in_production_has_these_fields(setup):
+    runner, runs, tmp_path = setup
+    payload = paused_at_model(runner, runs, tmp_path, RUN_A)
+    assert payload["step"] == "model" and payload["facts"]["production_family"] is None
+    assert "No family in production has this target and these fields" in payload["summary"]
+    # the registry identity looked the pointers up, just before the training container computed the facts
+    assert runner.calls.index(("family_production", "registry")) == runner.calls.index(("advance", "training")) - 1
+
+
+def production_pointer(runner, run_id, family="churn", accepts_empty=None):
+    """A family's production pointer as record_approval writes it, for a candidate already registered."""
+    metadata = json.loads(runner.s3.get_object(Bucket="models", Key=f"candidates/{run_id}/metadata.json")["Body"].read())
+    identity = metadata["family"] | ({"accepts_empty": accepts_empty} if accepts_empty is not None else {})
+    pointer = {"run_id": run_id, "model": metadata["model"], "dataset": metadata["dataset"], "git_commit": COMMIT,
+               "approved_by": "Owner", "approved_at": "2026-11-10T12:00:00Z", "reason": "test",
+               "previous_run_id": None, "family": family, "identity": identity}
+    put_json(runner.s3, "models", registry.family_key(family), pointer)
+    return identity
+
+
+@pytest.mark.parametrize("accepts, refused_by_logistic", [(None, []), (["age", "city", "group", "income", "plan_code"], ["income"])])
+def test_the_model_step_says_which_fields_the_production_model_accepts_empty(setup, accepts, refused_by_logistic):
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, UNTIL_RELEASE)                      # RUN_A registered: a candidate with a family
+    identity = production_pointer(runner, RUN_A, accepts_empty=accepts)  # ...in production (a random forest, when income is in)
+    payload = paused_at_model(runner, runs, tmp_path, RUN_B)             # same file, same plan: the same family
+    facts, summary = payload["facts"], payload["summary"]
+    kept = sorted(identity["accepts_empty"])
+    assert facts["production_family"] == "churn" and facts["production_model"] == RUN_A
+    assert facts["production_accepts_empty"] == kept
+    assert f"Family churn is in production with {RUN_A}" in summary
+    assert f"it accepts empty values in {len(kept)} of the 5 fields: {', '.join(kept)}." in summary
+    assert "cannot replace it: it starts a new family on its own endpoint." in summary
+    if refused_by_logistic:   # logistic regression fills only what the plan imputes or encodes
+        assert facts["new_family_if_chosen"] == {"logistic_regression": 1}
+        assert "Here logistic_regression would refuse 1 of them (income): a new family." in summary
+        assert "Here random_forest, hist_gradient_boosting accept all of them." in summary
+    else:
+        assert facts["new_family_if_chosen"] == {}
+        assert "Here logistic_regression, random_forest, hist_gradient_boosting accept all of them." in summary
+
+
+def test_the_model_step_works_without_the_lookup(setup):
+    # A container started without the host's lookup (an older watcher) still computes the step's facts.
+    runner, runs, tmp_path = setup
+    runner.family_production = None
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.needs_families = lambda run: False
+    watcher.resync()
+    run_script(watcher, run, runner, SCRIPT[:3])
+    drain(watcher)
+    payload = run.read("view.json")["pending"]["payload"]
+    assert payload["step"] == "model" and "production_family" not in payload["facts"]
+    assert "family" not in payload["summary"].lower()
 
 def stored_start(runner, runs, name="churn.csv", **kwargs):
     """What the Pipeline workflow does: the file is already stored; only the request is filed."""

@@ -33,10 +33,11 @@ def test_every_task_has_a_step():
     assert tasks.STEP_OF["relay_sync"] == "relay" and "relay" not in tasks.GRAPH_STEPS   # never runs the graph
     assert tasks.GRAPH_STEPS == {"data", "training", "qa", "registry", "release"}   # never setup or recorder
     assert tasks.STEP_OF["advance"] == tasks.STEP_OF["check_decision"] == tasks.GRAPH_STEPS
+    assert tasks.STEP_OF["family_production"] == "registry"   # the model step's identity cannot read the registry
 
 
 @pytest.mark.parametrize("step, task", [("data", "approve"), ("qa", "release_rollback"), (None, "approve"),
-                                        ("relay", "advance"), ("data", "relay_sync"),
+                                        ("relay", "advance"), ("data", "relay_sync"), ("training", "family_production"),
                                         ("recorder", "advance"), ("setup", "check_decision"), (None, "advance")])
 def test_task_refuses_the_wrong_step_identity(monkeypatch, step, task):
     if step:

@@ -191,6 +191,9 @@ LABELS = {
     "mlflow_run": "MLflow run", "model_sha256": "model file SHA-256",
     "prediction_sha256": "prediction fingerprint (SHA-256 of the outputs on the smoke sample)", "gate_passed": "gate passed",
     "candidate": "candidate in the registry", "production": "production model",
+    "production_family": "family in production with these fields", "production_model": "its production model",
+    "production_accepts_empty": "fields it accepts empty",
+    "new_family_if_chosen": "models that would start a new family (fields they refuse empty)",
 }
 PERCENT_KEYS = {"missing_rate", "missing_share", "duplicate_share", "minority_share"}
 

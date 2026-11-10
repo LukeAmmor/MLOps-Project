@@ -159,6 +159,12 @@ class Watcher:
         view = run.read("view.json") or {}
         return view.get("status") == "ready" and view.get("node") == "release_profile"
 
+    def needs_families(self, run: RunDir) -> bool:
+        """The model step starts: its facts say what the family's production model accepts empty,
+        which only the registry identity can read."""
+        view = run.read("view.json") or {}
+        return view.get("status") == "ready" and view.get("node") == "model_profile"
+
     def tick(self) -> bool:
         """Do one action; False when there was nothing to do."""
         action = self.next_action()
@@ -174,6 +180,8 @@ class Watcher:
                 trigger = (run.read("start.json") or {}).get("trigger") or {}
                 self.say(run, "building the serving image")
                 inputs = inputs | {"host": self.runner.build_release(run.run_id, trigger.get("by"), trigger.get("fault"))}
+            elif self.needs_families(run):
+                inputs = inputs | {"host": {"families": self.runner.family_production()}}
             result = self.runner.advance(identity, inputs)
         except containers.PipelineError as e:
             self.fail(run, step, str(e))

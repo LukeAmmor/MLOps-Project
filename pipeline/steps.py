@@ -411,6 +411,61 @@ class Split(Step):
 
 # --- 4. model choice ---------------------------------------------------------------------------
 
+FIELDS_SHOWN = 8   # field names listed in a fact line before "and N more"
+
+
+def _some_fields(names: list[str]) -> str:
+    return ", ".join(names[:FIELDS_SHOWN]) + (f" and {len(names) - FIELDS_SHOWN} more" if len(names) > FIELDS_SHOWN else "")
+
+
+def family_facts(profile: dict, state: dict, ctx, chains: dict) -> tuple[dict, list[str]]:
+    """What the production model of this run's family accepts empty, and which models of the
+    catalog would refuse one of those fields (then the candidate starts a new family instead of
+    replacing it, tools/family.py). The family is the contract the model will have: target, task
+    type, classes, and the fields with their kinds after the cleaning plan. The production pointers
+    come from the host (ctx.host["families"], read by the registry identity: this identity cannot
+    read the registry). Facts only; nothing is decided here. Empty when they were not looked up."""
+    from pipeline.catalog.transforms import build_preprocessor
+    from tools import family as families
+
+    pointers = (ctx.host or {}).get("families")
+    if pointers is None:
+        return {}, []
+    caster, _, _ = build_preprocessor(profile, state["plan"])
+    features, task, classes = [*caster.numeric, *caster.categorical], state["task_type"], None
+    if task != "regression":   # the classes the fitted model will have: labels as text (prepare_target), sorted
+        train = load_frame(ctx.s3(), state["train"])
+        classes = sorted(set(train[state["target"]].dropna().astype(str)))
+    signature = families.identity({"target": state["target"], "task_type": task, "classes": classes,
+                                   "features": features, "numeric": list(caster.numeric),
+                                   "categorical": list(caster.categorical), "nullable": []})["signature"]
+    match = next((p for p in pointers if p["identity"]["signature"] == signature), None)
+    if match is None:
+        return {"production_family": None}, [
+            "No family in production has this target and these fields: no field has to accept empty values to "
+            "stay in a family (the release step checks again against what each endpoint serves)."]
+    kept = sorted(match["identity"]["accepts_empty"])
+    filled = {name for name in features if any(t in ("impute", "encode") for t, _ in chains[name])}
+    refused = {}
+    for name in catalog.for_task(task, kind="model"):
+        tool = catalog.get(name)
+        if not tool.extra["baseline"]:
+            refused[name] = sorted(set(kept) - (set(features) if tool.extra["handles_missing"] else filled))
+    lines = [f"Family {match['family']} is in production with {match['run_id']} (same target, task, classes and "
+             f"fields): it accepts empty values in {len(kept)} of the {len(features)} fields"
+             + (f": {_some_fields(kept)}." if kept else ".")]
+    if kept:
+        lines.append("A model that refuses an empty value in any of these fields cannot replace it: it starts a new "
+                     "family on its own endpoint.")
+        keep = [name for name, lost in refused.items() if not lost]
+        lines += ([f"Here {', '.join(keep)} accept all of them."] if keep else []) + [
+            f"Here {name} would refuse {len(lost)} of them ({_some_fields(lost)}): a new family."
+            for name, lost in refused.items() if lost]
+    return {"production_family": match["family"], "production_model": match["run_id"],
+            "production_accepts_empty": kept,
+            "new_family_if_chosen": {name: len(lost) for name, lost in refused.items() if lost}}, lines
+
+
 class Model(Step):
     name, identity = "model", "training"
 
@@ -421,17 +476,19 @@ class Model(Step):
         gaps = [c for c, chain in chains.items() if (columns[c]["missing"] or "mixed_types" in columns[c]["flags"])
                 and not any(t in ("impute", "encode") for t, _ in chain)]
         target = profile["target"]
+        family, family_lines = family_facts(profile, state, ctx, chains)
         facts = {"task_type": state["task_type"], "train_rows": state["train"]["rows"],
                  "test_rows": state["test"]["rows"], "features": len(chains),
                  "features_with_missing_values_left": gaps,
-                 "minority_share": target.get("minority_share"), "imbalance_ratio": target.get("imbalance_ratio")}
+                 "minority_share": target.get("minority_share"), "imbalance_ratio": target.get("imbalance_ratio")} | family
         summary = _lines(
             f"Task {state['task_type']}: {state['train']['rows']} training rows, {state['test']['rows']} test rows, "
             f"{len(chains)} features after the cleaning plan.",
             f"Columns that still have missing values (only the tree models handle them): {gaps}" if gaps else
             "No missing values reach the model.",
             f"Smallest class {target['minority_share']:.1%} of rows (imbalance {target['imbalance_ratio']}:1): "
-            "class_weight=balanced is available." if target.get("minority_share") is not None else "")
+            "class_weight=balanced is available." if target.get("minority_share") is not None else "",
+            *family_lines)
         return facts, summary, state["profile_ref"]
 
     def options(self, state):

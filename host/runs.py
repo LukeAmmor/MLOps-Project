@@ -106,6 +106,14 @@ class DockerRunner:
             raise containers.PipelineError(f"looking for the dataset failed: {res['error']}")
         return res["result"]["outputs"]
 
+    def family_production(self) -> list[dict]:
+        """Each family's production model and the fields it accepts empty, read by the registry
+        identity (the host holds no storage credentials), for the model step's facts."""
+        res = containers.run_task("family_production", "registry", {}, timeout=300)
+        if res["status"] != "completed":
+            raise containers.PipelineError(f"looking up the production families failed: {res['error']}")
+        return res["result"]["outputs"]["families"]
+
     def build_release(self, run_id: str, by: str, fault: str | None) -> dict:
         """The serving image of a run's candidate, built and pushed (host/release.py)."""
         from host.release import prepare_image
