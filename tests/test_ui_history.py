@@ -32,12 +32,14 @@ def test_a_finished_run_reads_as_a_story(world):
     assert f":blue[{APPROVER} chose “split”: chose differently from the agent (its option 2).]" in words
     assert ":red[Refused before]: split" in words
     assert ":violet[Asked, not executed]: “Split by signup date” — no catalog option does this" in words
-    assert "**Test Approver:** Why a quarter for testing?" in words
-    assert "**Agent:** More test rows make the estimate steadier." in words
+    assert "Why a quarter for testing?" in words and "More test rows make the estimate steadier." in words
+    assert APPROVER in [c.value for c in at.caption]                            # the asker, above the bubble
     results = html_blocks(at)
     assert "238 training rows, 80 test rows (stratified)" in results
     assert "drop_duplicates removed 4, drop_missing_target removed 2" in results
     assert "roc_auc:" in results and "(baseline 0.5)" in results
+    assert {"ROC AUC", "F1 (macro)", "Balanced accuracy"} <= {m.label for m in at.metric}   # train result as cards
+    assert "Confusion matrix (test rows)" in words
     assert "> The gate passed; the model scores 0.999 on the main metric." in words
     assert "finished at step promote" in at.success[0].value
     assert [e.label for e in at.expander] == ["Chat with the agent (1 turn)"]

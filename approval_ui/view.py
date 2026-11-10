@@ -1,6 +1,7 @@
 """Plain-language views of what the pipeline records, for the interface (no Streamlit here, so
 every sentence is unit-tested): step names, progress, readable parameters, fact tables and
-each recorded decision told as a short story. Also the colored step bar and result cards, as
+each recorded decision told as a short story. Also the step bar (Streamlit badges: a mark
+and a color per state, never color alone), the data behind the charts, and the result cards, as
 HTML built from inline styles that read on a light and on a dark page; every value is escaped."""
 import html
 import json
@@ -72,20 +73,21 @@ def progress(status: dict) -> list[tuple[str, str]]:
     return out
 
 
-STEP_MARKS = {"done": "●", "current": "◉", "failed": "✖", "todo": "○"}   # the state is not told by color alone
-STEP_STYLES = {"done": "background:#0F766E;color:#FFFFFF;",
-               "current": "background:#F59E0B;color:#1F2937;font-weight:700;",
-               "failed": "background:#DC2626;color:#FFFFFF;font-weight:700;",
-               "todo": "border:1px solid currentColor;opacity:.6;"}
+STEP_BADGES = {"done": ("green", ":material/check_circle:"), "current": ("orange", ":material/play_circle:"),
+               "failed": ("red", ":material/cancel:"), "todo": ("gray", ":material/radio_button_unchecked:")}
+
+
+def step_badges(status: dict) -> list[dict]:
+    """The step bar as Streamlit badges: {"label", "color", "icon", "state"}, numbered, the done
+    steps checked and the current one highlighted (a mark and a color, never color alone)."""
+    out = []
+    for i, (state, name) in enumerate(progress(status), 1):
+        color, icon = STEP_BADGES[state]
+        label = f"{i} {name}" + (" · now" if state == "current" else "")
+        out.append({"label": label, "color": color, "icon": icon, "state": state})
+    return out
 TONES = {"good": ("#059669", "rgba(5,150,105,.14)"), "bad": ("#DC2626", "rgba(220,38,38,.14)"),
          "warn": ("#D97706", "rgba(217,119,6,.16)"), "info": ("#0D9488", "rgba(13,148,136,.14)")}
-
-
-def progress_html(status: dict) -> str:
-    """The step bar: one colored pill per step, wrapping on a narrow page."""
-    pills = "".join(f'<span title="{state}" style="padding:2px 10px;border-radius:999px;font-size:.85rem;white-space:nowrap;'
-                    f'{STEP_STYLES[state]}">{STEP_MARKS[state]} {html.escape(name)}</span>' for state, name in progress(status))
-    return f'<div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px">{pills}</div>'
 
 
 def cards_html(cards: list[dict]) -> str:
@@ -238,8 +240,8 @@ def key_facts(facts: dict) -> list[dict]:
     """The step's facts that are single values, in words: one row each, in a reading order."""
     rows = []
     for key, value in facts.items():
-        if key in TABLES or (key == "columns_not_listed" and not value):
-            continue
+        if key in TABLES or (key == "columns_not_listed" and not value) or (key == "metrics" and isinstance(value, dict)):
+            continue   # metrics as a mapping: shown as metric cards
         if key in NESTED and isinstance(value, dict):
             rows += [(_rank(f"{key}.{k}"), {"fact": _label(k, key), "value": _fmt(k, v)}) for k, v in value.items()
                      if v is not None and not (k in TABLES and isinstance(v, (list, dict)))]
@@ -378,6 +380,8 @@ def retyped_words(retyped) -> str:
 def result_lines(record: dict) -> list[str]:
     summary = (record.get("result") or {}).get("summary") or {}
     step = record["step"]
+    if (record.get("result") or {}).get("status") == "stopped" and summary.get("reason"):
+        return [f"run stopped: {summary['reason']}"]
     if step == "ingest":
         return [f"target {summary.get('target')} ({summary.get('task_type')})",
                 f"retyped: {retyped_words(summary.get('retyped'))}", f"left out: {_value(summary.get('dropped'))}"]
@@ -397,5 +401,292 @@ def result_lines(record: dict) -> list[str]:
         return ["registration approved" if summary.get("approved") else "not approved"]
     if step == "registry":
         return [f"candidate stored: {summary.get('candidate')}"]
+    if step == "release" and isinstance(summary.get("checks"), list):
+        passed = sum(1 for c in summary["checks"] if c.get("passed"))
+        return [f"{passed} of {len(summary['checks'])} checks passed" + (f": {summary['canary']}" if summary.get("canary")
+                                                                        else "")]
+    if step == "promote" and summary.get("result"):
+        return [f"{summary['result']}: {summary.get('reason') or ''}".rstrip(": ")]
     outcome = summary.get("outcome")
     return [f"run {outcome}"] if outcome else [json.dumps(summary)[:200]]
+
+
+# --- option cards and the editor --------------------------------------------------------------
+
+MODEL_WORDS = {"logistic_regression": "logistic regression", "random_forest": "random forest",
+               "hist_gradient_boosting": "histogram gradient boosting", "ridge": "ridge regression",
+               "random_forest_regressor": "random forest", "hist_gradient_boosting_regressor":
+               "histogram gradient boosting"}
+PLAN_WORDS = {"drop_duplicates": lambda p: "drop duplicates", "drop_missing_target": lambda p: "drop rows without target",
+              "impute": lambda p: f"fill {_count(p)}", "clip_outliers": lambda p: f"clip {_count(p)}",
+              "encode": lambda p: f"{'one-hot' if p.get('method', 'onehot') == 'onehot' else p.get('method')} "
+                                  f"encode {_count(p)}",
+              "scale": lambda p: None if p.get("method") == "none" else f"{p.get('method', 'standard')} scale {_count(p)}",
+              "drop_columns": lambda p: f"drop {_names(p)}"}
+
+
+def _n(items) -> str:
+    return f"{len(items)} column{'s' if len(items) != 1 else ''}"
+
+
+def _count(params: dict) -> str:
+    n = len(params.get("columns") or [])
+    return f"{n} column{'s' if n != 1 else ''}"
+
+
+def _names(params: dict) -> str:
+    columns = params.get("columns") or []
+    return ", ".join(columns) if len(columns) <= 3 else f"{len(columns)} columns"
+
+
+def _candidate_task(facts: dict, column: str | None) -> str | None:
+    return next((c.get("task_type") for c in (facts or {}).get("target_candidates") or [] if c.get("column") == column),
+                None)
+
+
+def option_title(option: str, params: dict | None, facts: dict | None = None) -> str:
+    """A card's title that says what the option does, so two options of one tool read apart:
+    "Target: default payment next month (binary)" against "Target: PAY_6 (multiclass)"."""
+    params, facts = params or {}, facts or {}
+    if option == "choose_target":
+        task = params.get("task_type") or _candidate_task(facts, params.get("target")) or "task detected"
+        extra = ([f"retype {_n(params.get('kinds'))}"] if params.get("kinds") else []) + (
+            [f"drop {_names({'columns': params['drop']})}"] if params.get("drop") else []) + (
+            [f"sensitive {params['sensitive']}"] if params.get("sensitive") else [])
+        return f"Target: {params.get('target')} ({task})" + "".join(f" · {e}" for e in extra)
+    if option == "cleaning_plan":
+        parts = [PLAN_WORDS.get(i.get("tool"), lambda p, t=i.get("tool"): t)(i.get("params") or {})
+                 for section in ("row_operations", "transforms") for i in params.get(section) or []]
+        parts = [p for p in parts if p]
+        return "Plan: " + (" · ".join(parts) if parts else "no row operations and no transforms")
+    if option == "split":
+        size = params.get("test_size", 0.2)
+        rows = next((r for r in facts.get("rows_by_test_size") or [] if abs(r["test_size"] - size) < 1e-9), None)
+        return f"Test share {size:.0%}" + (f" · {rows['test_rows']:,} test rows, {rows['train_rows']:,} for training"
+                                           if rows else "")
+    if option in MODEL_WORDS:
+        balanced = " · classes weighted equally" if params.get("class_weight") == "balanced" else ""
+        return f"Model: {MODEL_WORDS[option]}{balanced}"
+    if option == "stop_run":
+        return "Stop the run"
+    return option.replace("_", " ").capitalize()
+
+
+def _same(a, b) -> bool:
+    empty = (None, [], {}, "")
+    return (a in empty and b in empty) or a == b
+
+
+def param_changes(base_option: str, base: dict | None, option: str, params: dict | None) -> list[str]:
+    """What the person changed against the option they started from, one line each:
+    "sensitive: none → SEX", "kinds: SEX → categorical (removed)", "added: clip outliers of ...".
+    Empty when nothing changed."""
+    base, params = dict(base or {}), dict(params or {})
+    if option != base_option:
+        return [f"option: {base_option.replace('_', ' ')} → {option.replace('_', ' ')}"]
+    if option == "cleaning_plan":
+        before, after = plan_lines(base), plan_lines(params)
+        return [f"removed: {line}" for line in before if line not in after] + \
+               [f"added: {line}" for line in after if line not in before]
+    lines = []
+    for key in list(base) + [k for k in params if k not in base]:
+        a, b = base.get(key), params.get(key)
+        if _same(a, b):
+            continue
+        if isinstance(a, dict) or isinstance(b, dict):
+            a, b = a or {}, b or {}
+            for sub in list(a) + [k for k in b if k not in a]:
+                if a.get(sub) != b.get(sub):
+                    lines.append(f"{key}: {sub} → {b[sub]}" + (f" (was {a[sub]})" if sub in a else "")
+                                 if sub in b else f"{key}: {sub} → {a[sub]} (removed)")
+        elif isinstance(a, list) or isinstance(b, list):
+            added, removed = [v for v in b or [] if v not in (a or [])], [v for v in a or [] if v not in (b or [])]
+            lines.append(f"{key}: " + ", ".join([f"+ {v}" for v in added] + [f"− {v}" for v in removed]))
+        else:
+            lines.append(f"{key}: {_value(a)} → {_value(b)}")
+    return lines
+
+
+# --- facts as visuals ---------------------------------------------------------------------------
+
+def overview_cards(facts: dict) -> list[dict]:
+    """The headline numbers of a step's facts, as metric cards: {"label", "value", "help"}."""
+    facts, cards = facts or {}, []
+    dataset, target = facts.get("dataset") or {}, facts.get("target") or {}
+    if dataset:
+        cards += [{"label": "Rows", "value": f"{dataset.get('rows'):,}"},
+                  {"label": "Columns", "value": dataset.get("columns")},
+                  {"label": "Missing cells", "value": _pct(dataset.get("missing_share")) or "0.0%"},
+                  {"label": "Duplicate rows", "value": dataset.get("duplicate_rows")}]
+    if target.get("column"):
+        cards += [{"label": "Target", "value": target["column"], "help": f"task {target.get('task_type')}"},
+                  {"label": "Rows without a target", "value": target.get("missing", 0)}]
+        if "duplicate_rows" in facts:
+            cards.append({"label": "Duplicate rows", "value": facts["duplicate_rows"]})
+        leaks = {f["column"] for f in target.get("leakage") or []}
+        cards.append({"label": "Suspected leakage", "value": len(leaks), "help": ", ".join(sorted(leaks)) or None})
+    if "rows" in facts and "rows_by_test_size" in facts:
+        cards += [{"label": "Rows after cleaning", "value": f"{facts['rows']:,}"},
+                  {"label": "Task", "value": facts.get("task_type")},
+                  {"label": "Split", "value": "stratified" if facts.get("stratified") else "random",
+                   "help": f"seed {facts.get('seed')}"}]
+    if "train_rows" in facts and "features" in facts and "model" not in facts:
+        cards += [{"label": "Training rows", "value": f"{facts['train_rows']:,}"},
+                  {"label": "Test rows", "value": f"{facts['test_rows']:,}"},
+                  {"label": "Features", "value": facts["features"]}]
+        if facts.get("minority_share") is not None:
+            cards.append({"label": "Smallest class", "value": _pct(facts["minority_share"]),
+                          "help": f"imbalance {facts.get('imbalance_ratio')} : 1"})
+    return cards
+
+
+def missing_chart_rows(facts: dict) -> list[dict]:
+    """{"column", "missing %"} for each column with missing values, most missing first."""
+    rows = []
+    for c in (facts or {}).get("columns") or []:
+        rate = c.get("missing_rate")
+        if rate is None and "missing" in c and (facts.get("dataset") or {}).get("rows"):
+            rate = c["missing"] / facts["dataset"]["rows"]
+        if rate is None:   # cleaning facts: the rates are in missing_by_kind
+            rate = next((m.get("missing_rate") for cols in (facts.get("missing_by_kind") or {}).values() for m in cols
+                         if m.get("name") == c["name"]), None)
+        if rate:
+            rows.append({"column": c["name"], "missing %": round(100 * rate, 2)})
+    return sorted(rows, key=lambda r: -r["missing %"])
+
+
+def class_chart_rows(facts: dict) -> list[dict]:
+    """{"class", "rows"} of the target's classes (cleaning, split), or [] for a regression."""
+    counts = ((facts or {}).get("target") or {}).get("class_counts") or (facts or {}).get("class_counts") or []
+    return [{"class": str(c["value"]), "rows": c["count"]} for c in counts]
+
+
+def target_distribution_cards(facts: dict) -> list[dict]:
+    """A regression target's spread as metric cards: minimum, median, mean, maximum."""
+    d = ((facts or {}).get("target") or {}).get("distribution") or {}
+    return [{"label": label, "value": f"{d[key]:,.6g}"} for label, key in
+            (("Minimum", "min"), ("Median", "median"), ("Mean", "mean"), ("Maximum", "max"))
+            if isinstance(d.get(key), (int, float))]
+
+
+KIND_COLORS = {"numeric": "blue", "categorical": "violet", "boolean": "green", "datetime": "orange", "text": "orange",
+               "id": "gray", "constant": "gray"}
+FLAG_BADGES = [  # (label, color, how to find the columns)
+    ("suspected leakage", "red", lambda f: [x["column"] for x in (f.get("target") or {}).get("leakage") or []]),
+    ("identifier", "gray", lambda f: [c["name"] for c in f.get("columns") or [] if c.get("kind") == "id"]),
+    ("constant", "gray", lambda f: [c["name"] for c in f.get("columns") or [] if c.get("kind") == "constant"]),
+    ("code-like", "violet", lambda f: [c["name"] for c in f.get("columns") or [] if "code_like" in (c.get("flags") or [])]),
+    ("dates", "orange", lambda f: [c["name"] for c in f.get("columns") or [] if c.get("kind") == "datetime"]),
+    ("mixed types", "orange", lambda f: [c["name"] for c in f.get("columns") or [] if "mixed_types" in (c.get("flags") or [])]),
+    ("outliers", "orange", lambda f: [c["name"] for c in f.get("columns") or [] if "outliers" in (c.get("flags") or [])]),
+    ("missing values", "blue", lambda f: [c["name"] for c in f.get("columns") or []
+                                          if c.get("missing_rate") or c.get("missing")]),
+]
+
+
+def kind_counts(facts: dict) -> list[dict]:
+    """{"kind", "count", "color"} of the columns listed, most common first."""
+    counts = {}
+    for c in (facts or {}).get("columns") or []:
+        counts[c.get("kind")] = counts.get(c.get("kind"), 0) + 1
+    return [{"kind": k, "count": n, "color": KIND_COLORS.get(k, "gray")} for k, n in sorted(counts.items(),
+                                                                                         key=lambda kv: -kv[1])]
+
+
+def flag_groups(facts: dict) -> list[dict]:
+    """{"label", "color", "columns"} for each kind of flag that some column carries."""
+    out = []
+    for label, color, find in FLAG_BADGES:
+        columns = list(dict.fromkeys(find(facts or {})))
+        if columns:
+            out.append({"label": label, "color": color, "columns": columns})
+    return out
+
+
+# --- results as visuals --------------------------------------------------------------------------
+
+METRIC_WORDS = {"roc_auc": "ROC AUC", "roc_auc_macro": "ROC AUC (macro)", "f1_macro": "F1 (macro)",
+                "balanced_accuracy": "Balanced accuracy", "rmse": "RMSE", "mae": "MAE", "r2": "R²"}
+LOWER_IS_BETTER = {"rmse", "mae"}
+
+
+def metric_comparison(metrics: dict | None, baseline: dict | None) -> list[dict]:
+    """One card per test metric, the Dummy baseline beside the model: {"metric", "label", "model",
+    "baseline", "delta" (model minus baseline, None without a baseline), "lower_is_better"}."""
+    out, order = [], list(METRIC_WORDS)
+    for name, value in sorted((metrics or {}).items(), key=lambda kv: order.index(kv[0]) if kv[0] in order else 99):
+        if name == "notes" or not isinstance(value, (int, float)):
+            continue
+        base = (baseline or {}).get(name)
+        out.append({"metric": name, "label": METRIC_WORDS.get(name, name), "model": value, "baseline": base,
+                    "delta": round(value - base, 6) if isinstance(base, (int, float)) else None,
+                    "lower_is_better": name in LOWER_IS_BETTER})
+    return out
+
+
+def group_chart_rows(groups: dict | None) -> list[dict]:
+    """{"group", "metric", "value", "rows"} per group with metrics (groups too small have none)."""
+    rows = []
+    for group, entry in (groups or {}).items():
+        for name, value in entry.items():
+            if name in ("rows", "notes") or not isinstance(value, (int, float)):
+                continue
+            rows.append({"group": f"{group} ({entry.get('rows')} rows)", "metric": METRIC_WORDS.get(name, name),
+                         "value": value})
+    return rows
+
+
+def confusion_rows(confusion: dict | None) -> list[dict]:
+    """The confusion matrix as a table: one row per true class, one column per predicted class,
+    with the share of the true class predicted right."""
+    if not confusion:
+        return []
+    labels, rows = confusion["labels"], []
+    for label, counts in zip(labels, confusion["matrix"]):
+        total = sum(counts)
+        row = {"true class": label} | {f"predicted {p}": n for p, n in zip(labels, counts)}
+        row["predicted right"] = _pct(counts[labels.index(label)] / total) if total else ""
+        rows.append(row)
+    return rows
+
+
+def train_result(audit: list[dict]) -> dict | None:
+    """The train step's recorded result (metrics, baseline, groups, confusion), or None."""
+    return next(((r.get("result") or {}).get("summary") for r in audit or [] if r.get("step") == "train"), None)
+
+
+# --- what the run is doing -----------------------------------------------------------------------
+
+def working_lines(step: str | None, option: str | None, facts: dict | None) -> list[str]:
+    """What the page says while the step's container applies a decision: what happens now, then
+    what comes next (the containers do both in one go; nothing finer is known from outside)."""
+    facts = facts or {}
+    if option == "stop_run":
+        return ["Stopping the run and recording why."]
+    now = {
+        "ingest": "Applying your choice of target and column kinds, then profiling the data again with the target.",
+        "cleaning": "Applying the row operations to every row.",
+        "split": "Splitting the rows into training and test rows (seed 2026).",
+        "model": f"Saving the model choice ({MODEL_WORDS.get(option, option or 'model')}).",
+        "train": f"Training {MODEL_WORDS.get((facts.get('model') or {}).get('tool'), 'the model')} on "
+                 f"{facts.get('train_rows', '…'):,} rows, and its Dummy baseline; scoring both on "
+                 f"{facts.get('test_rows', '…'):,} test rows. Usually the longest step." if isinstance(
+                     facts.get("train_rows"), int) else WORKING["train"],
+        "gate": "Recording the gate decision.",
+        "registry": "Storing the model and its metadata in the registry; the serving image is built next.",
+        "release": WORKING["release"],
+        "promote": WORKING["promote"],
+    }.get(step, "Working on the next step.")
+    columns = (facts.get("dataset") or {}).get("columns") or len(facts.get("columns") or []) or None
+    following = {
+        "ingest": f"Then the agent analyses the {columns} columns and proposes cleaning plans." if columns else
+                  "Then the agent proposes cleaning plans.",
+        "cleaning": "Then the agent compares test shares for the split.",
+        "split": "Then the agent compares the models.",
+        "model": "Then the agent prepares the training step.",
+        "train": "Then the agent explains the quality gate's verdict.",
+        "gate": "Then the agent prepares the registry step.",
+        "registry": "Then the agent explains the release.",
+        "release": "Then the agent explains the checks' results.",
+    }.get(step)
+    return [now] + ([following] if following else [])

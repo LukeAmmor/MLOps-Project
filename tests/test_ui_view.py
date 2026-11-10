@@ -13,10 +13,12 @@ def test_progress_marks_done_current_and_failed_steps():
     assert [s for s, _ in view.progress(paused)] == ["done", "done", "current"] + ["todo"] * 6
     failed = {"code": "failed", "step": "train", "done": 4}
     assert view.progress(failed)[4] == ("failed", "Train and evaluate")
-    bar = view.progress_html(paused)
-    assert bar.count("<span") == len(view.TITLES) and "● Ingest" in bar and "◉ Split" in bar and "○ Promotion" in bar
-    assert view.STEP_STYLES["current"] in bar and view.STEP_STYLES["failed"] not in bar
-    assert view.STEP_STYLES["failed"] in view.progress_html(failed) and "✖ Train and evaluate" in view.progress_html(failed)
+    bar = view.step_badges(paused)
+    assert len(bar) == len(view.TITLES)
+    assert bar[0] == {"label": "1 Ingest", "color": "green", "icon": ":material/check_circle:", "state": "done"}
+    assert bar[2]["label"] == "3 Split · now" and bar[2]["color"] == "orange" and bar[8]["color"] == "gray"
+    assert view.step_badges(failed)[4] == {"label": "5 Train and evaluate", "color": "red", "icon": ":material/cancel:",
+                                           "state": "failed"}
     assert view.status_line({"code": "stopped", "text": "stopped at step split"}) == "⏹️ stopped at step split"
 
 
@@ -144,3 +146,109 @@ def test_the_theme_has_a_light_and_a_dark_side_and_is_in_the_image():
     theme = tomllib.loads((root / "infra" / "ui" / "streamlit-config.toml").read_text())["theme"]
     assert set(theme) == {"light", "dark"} and all(side["primaryColor"].startswith("#") for side in theme.values())
     assert "COPY infra/ui/streamlit-config.toml .streamlit/config.toml" in (root / "infra" / "pipeline" / "Dockerfile").read_text()
+
+
+# --- the interface's visual pieces (Block O interface feedback) ------------------------------------
+
+def test_option_titles_say_what_each_option_does():
+    facts = {"target_candidates": [{"column": "default payment next month", "task_type": "binary"},
+                                   {"column": "PAY_6", "task_type": "multiclass"}],
+             "rows_by_test_size": [{"test_size": 0.2, "train_rows": 24000, "test_rows": 6000}]}
+    assert view.option_title("choose_target", {"target": "default payment next month"}, facts) == \
+        "Target: default payment next month (binary)"
+    assert view.option_title("choose_target", {"target": "PAY_6", "drop": ["ID"], "sensitive": "SEX",
+                                               "kinds": {"SEX": "categorical"}}, facts) == \
+        "Target: PAY_6 (multiclass) · retype 1 column · drop ID · sensitive SEX"
+    plan = {"row_operations": [{"tool": "drop_duplicates"}],
+            "transforms": [{"tool": "clip_outliers", "params": {"columns": ["a", "b"]}},
+                           {"tool": "encode", "params": {"columns": ["c"], "method": "onehot"}},
+                           {"tool": "scale", "params": {"columns": ["a"], "method": "none"}},
+                           {"tool": "drop_columns", "params": {"columns": ["casual", "registered"]}}]}
+    assert view.option_title("cleaning_plan", plan) == \
+        "Plan: drop duplicates · clip 2 columns · one-hot encode 1 column · drop casual, registered"
+    assert view.option_title("split", {"test_size": 0.2}, facts) == \
+        "Test share 20% · 6,000 test rows, 24,000 for training"
+    assert view.option_title("hist_gradient_boosting", {"class_weight": "balanced"}) == \
+        "Model: histogram gradient boosting · classes weighted equally"
+    assert view.option_title("approve_registration", {}) == "Approve registration"
+
+
+def test_the_changes_against_the_agents_option_in_words():
+    base = {"target": "default payment next month", "sensitive": None, "drop": ["ID"],
+            "kinds": {"SEX": "categorical", "PAY_0": "categorical"}}
+    edited = {"target": "default payment next month", "sensitive": "SEX", "drop": ["ID", "AGE"],
+              "kinds": {"SEX": "categorical", "PAY_0": "numeric"}}
+    assert view.param_changes("choose_target", base, "choose_target", edited) == [
+        "sensitive: none → SEX", "drop: + AGE", "kinds: PAY_0 → numeric (was categorical)"]
+    assert view.param_changes("choose_target", base, "choose_target", dict(base)) == []
+    assert view.param_changes("choose_target", {"drop": []}, "choose_target", {"drop": None}) == []   # both empty
+    assert view.param_changes("random_forest", {}, "logistic_regression", {}) == [
+        "option: random forest → logistic regression"]
+    plan = {"transforms": [{"tool": "clip_outliers", "params": {"columns": ["casual"]}}]}
+    dropped = {"transforms": [{"tool": "drop_columns", "params": {"columns": ["casual"]}}]}
+    assert view.param_changes("cleaning_plan", plan, "cleaning_plan", dropped) == [
+        "removed: clip outliers of casual (iqr) — learned from the training rows",
+        "added: drop columns casual — learned from the training rows"]
+
+
+INGEST = {"dataset": {"rows": 30000, "columns": 4, "missing_share": 0.012, "duplicate_rows": 3},
+          "columns": [{"name": "ID", "kind": "id", "missing_rate": 0.0, "flags": []},
+                      {"name": "SEX", "kind": "numeric", "missing_rate": 0.0, "flags": ["code_like"]},
+                      {"name": "AGE", "kind": "numeric", "missing_rate": 0.05, "flags": ["outliers", "some_missing"]},
+                      {"name": "city", "kind": "categorical", "missing_rate": 0.2, "flags": ["some_missing"]}]}
+
+
+def test_facts_become_cards_chart_rows_and_badges():
+    assert [(c["label"], c["value"]) for c in view.overview_cards(INGEST)] == [
+        ("Rows", "30,000"), ("Columns", 4), ("Missing cells", "1.2%"), ("Duplicate rows", 3)]
+    assert view.missing_chart_rows(INGEST) == [{"column": "city", "missing %": 20.0}, {"column": "AGE", "missing %": 5.0}]
+    assert view.kind_counts(INGEST) == [{"kind": "numeric", "count": 2, "color": "blue"},
+                                        {"kind": "id", "count": 1, "color": "gray"},
+                                        {"kind": "categorical", "count": 1, "color": "violet"}]
+    assert [(g["label"], g["columns"]) for g in view.flag_groups(INGEST)] == [
+        ("identifier", ["ID"]), ("code-like", ["SEX"]), ("outliers", ["AGE"]), ("missing values", ["AGE", "city"])]
+    cleaning = {"target": {"column": "y", "task_type": "binary", "missing": 2, "leakage": [{"column": "paid"}],
+                           "class_counts": [{"value": "0", "count": 70}, {"value": "1", "count": 30}]},
+                "duplicate_rows": 0, "columns": [{"name": "paid", "kind": "numeric", "missing": 0, "flags": []}]}
+    assert view.class_chart_rows(cleaning) == [{"class": "0", "rows": 70}, {"class": "1", "rows": 30}]
+    assert view.flag_groups(cleaning)[0] == {"label": "suspected leakage", "color": "red", "columns": ["paid"]}
+    cards = {c["label"]: c["value"] for c in view.overview_cards(cleaning)}
+    assert cards["Suspected leakage"] == 1 and cards["Rows without a target"] == 2
+    spread = {"target": {"column": "cnt", "distribution": {"min": 1.0, "median": 142.0, "mean": 189.4631, "max": 977.0}}}
+    assert view.target_distribution_cards(spread) == [{"label": "Minimum", "value": "1"}, {"label": "Median", "value": "142"},
+                                                      {"label": "Mean", "value": "189.463"}, {"label": "Maximum", "value": "977"}]
+
+
+def test_results_become_comparisons_group_bars_and_a_confusion_table():
+    rows = view.metric_comparison({"rmse": 41.2, "notes": ["x"], "roc_auc": 0.78}, {"roc_auc": 0.5, "rmse": 186.1})
+    assert [(r["label"], r["delta"], r["lower_is_better"]) for r in rows] == [("ROC AUC", 0.28, False),
+                                                                             ("RMSE", -144.9, True)]   # catalog order
+    assert "metrics computed" not in [r["fact"] for r in view.key_facts({"metrics": {"r2": 0.95}, "rows": 3})]
+    groups = {"1": {"rows": 2400, "roc_auc": 0.77}, "2": {"rows": 3600, "roc_auc": 0.79},
+              "9": {"rows": 4, "notes": ["fewer than 10 test rows: no metrics"]}}
+    assert view.group_chart_rows(groups) == [{"group": "1 (2400 rows)", "metric": "ROC AUC", "value": 0.77},
+                                             {"group": "2 (3600 rows)", "metric": "ROC AUC", "value": 0.79}]
+    assert view.confusion_rows({"labels": ["0", "1"], "matrix": [[4000, 673], [800, 527]]}) == [
+        {"true class": "0", "predicted 0": 4000, "predicted 1": 673, "predicted right": "85.6%"},
+        {"true class": "1", "predicted 0": 800, "predicted 1": 527, "predicted right": "39.7%"}]
+    assert view.confusion_rows(None) == [] and view.group_chart_rows(None) == []
+
+
+def test_the_working_screen_says_what_happens_now_and_next():
+    train = {"model": {"tool": "random_forest", "params": {}}, "train_rows": 24000, "test_rows": 6000}
+    assert view.working_lines("train", "train_and_evaluate", train) == [
+        "Training random forest on 24,000 rows, and its Dummy baseline; scoring both on 6,000 test rows. "
+        "Usually the longest step.", "Then the agent explains the quality gate's verdict."]
+    assert view.working_lines("ingest", "choose_target", INGEST)[1] == \
+        "Then the agent analyses the 4 columns and proposes cleaning plans."
+    assert view.working_lines("cleaning", "stop_run", {}) == ["Stopping the run and recording why."]
+
+
+def test_release_promote_and_stopped_results_read_in_words():
+    release = {"step": "release", "result": {"status": "completed", "summary": {
+        "checks": [{"check": "ready", "passed": True}, {"check": "smoke", "passed": True}], "canary": "every check passed"}}}
+    assert view.result_lines(release) == ["2 of 2 checks passed: every check passed"]
+    promote = {"step": "promote", "result": {"status": "completed", "summary": {"result": "promoted", "reason": "ok"}}}
+    assert view.result_lines(promote) == ["promoted: ok"]
+    stopped = {"step": "ingest", "result": {"status": "stopped", "summary": {"reason": "Wrong file"}}}
+    assert view.result_lines(stopped) == ["run stopped: Wrong file"]

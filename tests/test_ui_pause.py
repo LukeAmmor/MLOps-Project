@@ -26,14 +26,22 @@ def test_ingest_pause_shows_the_facts_the_options_and_who_decides(world):
     assert columns.set_index("column").loc["age", "missing"] == "7.1%"
     candidates = next(f for f in frames(at) if "signals" in f.columns)
     assert candidates.iloc[0]["column"] == "churn"
-    assert "churn is the outcome" in at.info[0].value                     # the agent's analysis
-    assert "Option 1 · choose target" in words and "Option 2 · choose target" in words
-    assert "Option 3" not in words
+    assert "churn is the outcome" in words                                # the agent's analysis, as a chat bubble
+    titles = [m.value for m in at.markdown if m.value.startswith("**Target: churn")]
+    assert titles == ["**Target: churn (binary) · retype 1 column · drop signup, source · sensitive group**",
+                      "**Target: churn (binary) · drop signup, source**"]                  # two options read apart
+    assert ":green-badge[:material/thumb_up: Recommended by the agent]" in words
+    assert ":gray-badge[Agent's rank 2]" in words and "Option 3" not in words
+    assert ":blue-badge[missing values] age, city" in words and ":violet-badge[code-like] plan_code" in words
+    assert "Missing values per column" in words and len(at.get("vega_lite_chart")) == 1   # the bar chart
     assert "kinds: plan_code → categorical" in words and "task_type: none" not in words   # defaults left out
     assert "**choose_target**: no column named 'nope'" in words          # refused by the catalog, shown apart
     assert "plan_code: code-like, whole numbers with 4 distinct values" in words
-    assert [t.label for t in at.tabs] == ["Edit or pick another option", "Full catalog", "Custom request",
-                                         "Stop the run"]
+    assert [e.label for e in at.expander] == [
+        "All key facts as a table (7)", "All columns (9): kind, missing values, distinct values, flags",
+        "The facts exactly as the agent read them", "Options the agent proposed that the catalog refused (1)",
+        "Edit an option yourself, or pick any other catalog option", "Full catalog: every option of this step",
+        "Custom request (logged, never executed)", "Stop the run here"]                    # detail stays folded
     assert any(c.value.startswith("- choose_target:") for c in at.code)   # the full catalog
 
 
@@ -42,6 +50,9 @@ def test_choosing_an_option_sends_it_and_the_step_container_files_it(world):
     ranked = world.view()["pending"]["payload"]["recommendation"]["ranked"]
     click(at, f"{did}-choose-1")
     assert "Sent: choose target. The step's container is checking it" in text(at)   # the working screen, at once
+    assert "Applying your choice of target and column kinds" in text(at)            # what happens now, then next
+    assert "Then the agent analyses the 9 columns and proposes cleaning plans." in text(at)
+    assert at.toast[0].value.startswith("Decision sent:")
     (item,) = items(world)
     assert item["kind"] == "decision" and item["decision_id"] == did and item["by"] == APPROVER
     assert item["option"] == "choose_target" and item["params"] == ranked[0]["params"]
@@ -58,14 +69,23 @@ def test_choosing_an_option_sends_it_and_the_step_container_files_it(world):
 
 def test_edit_loads_an_option_into_the_editor_and_sends_the_edited_version(world):
     at, did = at_step(world, "ingest")
+    assert not [i for i in at.info if i.value.startswith("**Editing")]       # closed until an Edit button
     click(at, f"{did}-edit-2")
+    banner = next(i.value for i in at.info if i.value.startswith("**Editing"))
+    assert banner.startswith("**Editing option 2 (agent's rank 2).**")
+    assert ":blue-badge[:material/edit: In the editor]" in text(at)
+    assert "No change yet: sent as it is, this is the agent's option exactly." in text(at)
+    assert "Edit an option yourself, or pick any other catalog option" not in [e.label for e in at.expander]
     assert at.selectbox(key=f"{did}-option").value == "choose_target"
     assert at.selectbox(key=f"{did}-choose_target-v1-target").value == "churn"
     assert at.multiselect(key=f"{did}-choose_target-v1-drop").value == ["signup", "source"]
     at.selectbox(key=f"{did}-choose_target-v1-sensitive").select("group")
     at.text_input(key=f"{did}-note").input("group is the fairness attribute")
     at.run()
+    assert "**What you changed versus the agent's option**" in text(at)
+    assert "- sensitive: none → group" in text(at)
     click(at, f"{did}-send")
+    assert at.toast[0].value.startswith("Decision sent: Target: churn (binary)")
     item = items(world)[-1]
     assert item["params"]["sensitive"] == "group" and item["params"]["drop"] == ["signup", "source"]
     assert item["note"] == "group is the fairness attribute"
@@ -133,25 +153,30 @@ def test_explaining_steps_offer_confirm_or_stop_and_show_unsupported_numbers(wor
     at, did = at_step(world, "gate", FOLLOW_TOP_INGEST)
     words = text(at)
     assert "The quality gate PASSED." in at.success[0].value
-    rules = next(f for f in frames(at) if "rule" in f.columns)
-    assert set(rules["verdict"]) <= {"passed", "off", "not applicable"} and "beats baseline" in set(rules["rule"])
+    assert ":green-badge[passed] **beats baseline**:" in words and ":red-badge[FAILED]" not in words
+    assert any(m.label == "ROC AUC" for m in at.metric)                     # the main metric against its baseline
     flags = next(w.value for w in at.warning if "Numbers to check" in w.value)
     assert "0.999 (explanation): not found in the facts, please verify" in flags
     assert "Step 6 of 9 · Quality gate" in words
-    assert [t.label for t in at.tabs] == ["Full catalog", "Custom request", "Stop the run"]   # nothing to edit
+    labels = [e.label for e in at.expander]
+    assert "Full catalog: every option of this step" in labels and "Stop the run here" in labels
+    assert not any(label.startswith("Edit an option") for label in labels)              # nothing to edit
     click(at, f"{did}-confirm-approve_registration")
     assert items(world)[-1]["option"] == "approve_registration"
     world.settle()
     at.run()
     assert "Step 7 of 9 · Registry" in text(at)
-    assert all(metric in html_blocks(at) for metric in ("roc_auc", "f1_macro", "balanced_accuracy"))
+    cards = {m.label: m for m in at.metric}
+    assert {"ROC AUC", "F1 (macro)", "Balanced accuracy"} <= set(cards)            # the training result, as cards
+    assert "vs baseline 0.5" in cards["ROC AUC"].delta
+    assert "Metrics per group of the sensitive attribute" in text(at) and "Confusion matrix (test rows)" in text(at)
 
 
 def test_the_promotion_page_shows_both_choices_and_refusing_needs_a_reason(world):
     at, did = at_step(world, "promote", FOLLOW_TOP_INGEST)
     words = text(at)
     assert "Step 9 of 9 · Promotion" in words and "passed every check" in words
-    assert [t.label for t in at.tabs] == ["Full catalog", "Custom request"]             # no plain stop with a canary up
+    assert "Stop the run here" not in [e.label for e in at.expander]                   # no plain stop with a canary up
     assert at.button(key=f"{did}-confirm-reject_promotion").disabled                    # no reason yet
     assert not at.button(key=f"{did}-confirm-promote_model").disabled
     at.text_input(key=f"{did}-reject_promotion-reason").input("Not before the demo").run()
@@ -169,7 +194,7 @@ def test_the_chat_answers_and_its_option_can_be_chosen(world):
     check(at)
     words = text(at)
     assert "A random forest also handles non-linear effects." in words
-    assert "**random forest** — Non-linear, robust." in words
+    assert "**Model: random forest · classes weighted equally** — Non-linear, robust." in words
     chat = items(world)[-1]
     assert chat["kind"] == "chat" and chat["turn"]["question"] == "Is there a non-linear option?"
     world.settle()
@@ -213,6 +238,21 @@ def test_a_cleaning_option_that_keeps_a_leakage_flagged_column_carries_a_warning
     world.upload(leaky_churn_csv())
     at, did = at_step(world, "cleaning", FOLLOW_TOP_INGEST)
     warnings = [w.value for w in at.warning]
-    assert sum("keeps leakage-flagged columns: renewal_status" in w for w in warnings) == 1   # option 1 only
+    assert sum(w.startswith("**Check this option:**") for w in warnings) == 1               # option 1 only
+    assert ":orange-badge[:material/warning: Check: leakage]" in text(at)
     assert any("A warning, not a refusal" in w for w in warnings)
     assert not at.button(key=f"{did}-choose-1").disabled                               # it can still be chosen
+
+
+def test_the_editor_closes_and_the_page_announces_the_next_pause(world):
+    at, did = at_step(world, "split")
+    click(at, f"{did}-edit-1")
+    at.number_input(key=f"{did}-split-v1-test_size").set_value(0.3).run()
+    assert "- test_size: 0.2 → 0.3" in text(at)
+    click(at, f"{did}-close-editor")
+    assert not [i for i in at.info if i.value.startswith("**Editing")]
+    assert "Edit an option yourself, or pick any other catalog option" in [e.label for e in at.expander]
+    world.send("decision", option="split", params={"test_size": 0.25})          # decided elsewhere (the CLI)
+    at.run()
+    check(at)
+    assert at.toast[0].value == "Step 4 · Model choice is ready for your decision"

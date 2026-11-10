@@ -6,6 +6,7 @@ request, a chat turn. The watcher has each decision checked by the container of 
 run waits at, as the command line does, so the interface cannot get a decision past the
 catalog and data checks. The approver's name comes from the start form and goes into every
 decision."""
+import pandas as pd
 import streamlit as st
 
 from approval_ui import agent_chat, editor, store, view
@@ -43,13 +44,40 @@ def run_label(run: dict) -> str:
     return f"{run.get('name') or 'run'} · {run['run_id'][8:23]}" + (" · test" if run.get("is_test") else "")
 
 
+def step_bar(status: dict) -> None:
+    """The nine steps as badges: numbered, done steps checked, the current one highlighted."""
+    with st.container(horizontal=True, gap="small"):
+        for badge in view.step_badges(status):
+            st.badge(badge["label"], icon=badge["icon"], color=badge["color"])
+
+
 def header(state: dict) -> None:
     start, status = state["start"], state["status"]
     st.title(f"{start.get('name') or state['run_id']}")
     st.caption(f"Run {state['run_id']} · started by {start.get('by') or 'unknown'} via {start.get('via') or '?'}"
                + (" · test run" if start.get("is_test") else ""))
-    st.html(view.progress_html(status))
+    step_bar(status)
     st.markdown(f"**{view.status_line(status)}**")
+
+
+def toast_pending() -> None:
+    """A toast queued before a rerun (a decision sent, a question asked) shows on the next run."""
+    message = st.session_state.pop("toast", None)
+    if message:
+        st.toast(message[0], icon=message[1])
+
+
+def queue_toast(message: str, icon: str = ":material/send:") -> None:
+    st.session_state["toast"] = (message, icon)
+
+
+def announce_new_pause(run_id: str, did: str, step: str) -> None:
+    """A toast when the page moves on to a new pause by itself (after the working screen)."""
+    seen = st.session_state.setdefault("pauses_seen", {})
+    if seen.get(run_id) not in (None, did):
+        st.toast(f"Step {view.step_number(step)} · {view.title(step)} is ready for your decision",
+                 icon=":material/notifications_active:")
+    seen[run_id] = did
 
 
 SCROLL_TOP = """<script>
@@ -69,14 +97,19 @@ def scroll_to_top(*where) -> None:
         st.sidebar.html(SCROLL_TOP, unsafe_allow_javascript=True)
 
 
-def working_panel(step: str | None, message: str, since: str | None = None) -> None:
+def working_panel(step: str | None, message: str, since: str | None = None, option: str | None = None,
+                  facts: dict | None = None) -> None:
     """What the page shows while the run works, in place of the decision forms: what was
-    sent, what is happening now, a spinner, and how long it has been."""
-    with st.status(f"Working: {view.title(step)}" if step else "Working…", state="running", expanded=True):
+    sent, what is happening now and what comes next, a spinner, and how long it has been. It
+    turns into the next pause by itself."""
+    label = f"Step {view.step_number(step)} · {view.title(step)}: working" if step else "Starting the run"
+    with st.status(label, state="running", expanded=True):
         st.markdown(f"**{message}**")
-        if view.WORKING.get(step):
-            st.markdown(view.WORKING[step])
-        st.caption("Nothing to do here for now: this page changes by itself when the run needs you."
+        lines = view.working_lines(step, option, facts) if step else [
+            "Reading the file, inferring each column's type and profiling it.",
+            "Then the agent analyses the columns and proposes a target."]
+        st.markdown("\n".join(f"- {line}" for line in lines))
+        st.caption("Nothing to do here for now: this page moves to the next decision by itself."
                    + (f" Started {since[11:19]} UTC." if since else ""))
 
 
@@ -127,7 +160,7 @@ def start_form(s3) -> None:
 
 def runs_page(s3, index: dict) -> None:
     st.title("Runs")
-    st.caption("The same pipeline for any tabular CSV: eight steps, each with deterministic facts, the agent's "
+    st.caption("The same pipeline for any tabular CSV: nine steps, each with deterministic facts, the agent's "
                "options, and a person's decision. Nothing runs past a step without the approver.")
     start_form(s3)
     mine = st.session_state.get("uploads", [])
@@ -148,7 +181,8 @@ def runs_page(s3, index: dict) -> None:
             left.caption(f"{run['run_id']}\n\nstarted by {run.get('by') or '?'}" + (" · test run" if run.get("is_test")
                                                                                      else ""))
             middle.markdown(f"**{view.status_line(status)}**")
-            middle.html(view.progress_html(status))
+            with middle:
+                step_bar(status)
             if status["code"] == "paused":
                 right.button("Decide", key=f"decide-{run['run_id']}", type="primary", on_click=go,
                              args=("pause", run["run_id"]), width="stretch")
@@ -178,14 +212,132 @@ def table(title: str, rows: list[dict], caption: str | None = None) -> None:
             st.caption(caption)
 
 
-def facts_section(payload: dict) -> None:
-    facts = payload.get("facts") or {}
+def metric_row(cards: list[dict]) -> None:
+    """Headline numbers as Streamlit metric cards, up to four in a row."""
+    for i in range(0, len(cards), 4):
+        row = cards[i:i + 4]
+        for column, card in zip(st.columns(4), row):
+            column.metric(card["label"], card["value"], help=card.get("help"), border=True)
+
+
+def comparison_row(rows: list[dict], title: str | None = None) -> None:
+    """Test metrics, each with the Dummy baseline beside it (the delta is model minus baseline;
+    green when the model is better, also for the metrics where lower is better)."""
+    if not rows:
+        return
+    if title:
+        st.markdown(f"**{title}**")
+    for column, row in zip(st.columns(max(len(rows), 3)), rows):
+        delta = None if row["delta"] is None else f"{row['delta']:+.4g} vs baseline {row['baseline']:.4g}"
+        column.metric(row["label"], f"{row['model']:.4g}", delta=delta, border=True,
+                      delta_color="inverse" if row["lower_is_better"] else "normal",
+                      help="Lower is better." if row["lower_is_better"] else "Higher is better.")
+
+
+def badges_line(label: str, color: str, columns: list[str], limit: int = 12) -> None:
+    shown = ", ".join(columns[:limit]) + (f" and {len(columns) - limit} more" if len(columns) > limit else "")
+    st.markdown(f":{color}-badge[{label}] {shown}")
+
+
+def charts(facts: dict) -> None:
+    """Missing values per column, and the target's classes (or a regression target's spread)."""
+    missing, classes = view.missing_chart_rows(facts), view.class_chart_rows(facts)
+    spread = view.target_distribution_cards(facts)
+    if not (facts.get("columns") or classes or spread):
+        return
+    left, right = st.columns(2)
+    if facts.get("columns"):
+        with left:
+            st.markdown("**Missing values per column**")
+            if missing:
+                st.bar_chart(pd.DataFrame(missing[:20]), x="column", y="missing %", horizontal=True,
+                             height=max(140, 28 * min(len(missing), 20)), color="#0F766E")
+                if len(missing) > 20:
+                    st.caption(f"{len(missing) - 20} more columns with missing values, in the table of all columns.")
+            else:
+                st.success("No missing values in any column.", icon=":material/check_circle:")
+    target = (facts.get("target") or {}).get("column")
+    with right:
+        if classes:
+            st.markdown(f"**Class balance{f' of {target}' if target else ''}**")
+            st.bar_chart(pd.DataFrame(classes), x="class", y="rows", height=220, color="#D97706")
+        elif spread:
+            st.markdown(f"**Values of {target}**")
+            for column, card in zip(st.columns(len(spread)), spread):
+                column.metric(card["label"], card["value"], border=True)
+
+
+def column_badges(facts: dict) -> None:
+    kinds = view.kind_counts(facts)
+    if kinds:
+        st.markdown("**Column kinds** " + " ".join(f":{k['color']}-badge[{k['kind']} {k['count']}]" for k in kinds))
+    groups = view.flag_groups(facts)
+    if groups:
+        st.markdown("**Columns to look at**")
+        for group in groups:
+            badges_line(group["label"], group["color"], group["columns"])
+
+
+def gate_rules(facts: dict) -> None:
+    (st.success if facts["passed"] else st.error)(
+        "The quality gate PASSED." if facts["passed"] else
+        "The quality gate FAILED: it is a hard floor, registration is not offered.",
+        icon=":material/verified:" if facts["passed"] else ":material/block:")
+    inner = facts.get("facts") or {}
+    if isinstance(inner.get("model_score"), (int, float)) and isinstance(inner.get("baseline_score"), (int, float)):
+        comparison_row(view.metric_comparison({inner["metric"]: inner["model_score"]},
+                                              {inner["metric"]: inner["baseline_score"]}),
+                       f"Main metric against the {inner.get('baseline_model') or 'Dummy'} baseline")
+    st.markdown("**Gate rules**")
+    colors = {"passed": "green", "FAILED": "red", "off": "gray", "not applicable": "gray"}
+    for rule in view.rule_rows(facts):
+        st.markdown(f":{colors.get(rule['verdict'], 'gray')}-badge[{rule['verdict']}] **{rule['rule']}**: "
+                    f"{rule['detail'] or ''}")
+
+
+def training_result(summary: dict | None, heading: bool = True) -> None:
+    """The train step's result: metrics beside the baseline, per-group metrics as a bar chart when a
+    sensitive attribute was chosen, and the confusion matrix of the test rows."""
+    if not summary:
+        return
+    if heading:
+        st.markdown("#### Training result")
+    comparison_row(view.metric_comparison(summary.get("metrics"), summary.get("baseline")),
+                   "Test metrics, the model against its Dummy baseline")
+    groups, matrix = view.group_chart_rows(summary.get("groups")), view.confusion_rows(summary.get("confusion"))
+    if not (groups or matrix):
+        return
+    left, right = st.columns(2)
+    if groups:
+        with left:
+            gap = summary.get("gap") or {}
+            st.markdown("**Metrics per group of the sensitive attribute**")
+            st.bar_chart(pd.DataFrame(groups), x="metric", y="value", color="group", stack=False, height=260)
+            if gap:
+                st.caption("Gap (best group minus worst): " + ", ".join(
+                    f"{view.METRIC_WORDS.get(k, k)} {v}" for k, v in gap.items() if v is not None))
+    if matrix:
+        with right:
+            st.markdown("**Confusion matrix (test rows)**")
+            st.dataframe(pd.DataFrame(matrix), hide_index=True, width="stretch")
+            st.caption("Rows: the true class; columns: the class the model predicted.")
+
+
+SUMMARY_STEPS = ("ingest", "cleaning", "split")   # their key facts are in the cards and charts
+
+
+def facts_section(payload: dict, audit: list[dict] | None = None) -> None:
+    facts, step = payload.get("facts") or {}, payload["step"]
     if "passed" in facts:
-        (st.success if facts["passed"] else st.error)(
-            "The quality gate PASSED." if facts["passed"] else
-            "The quality gate FAILED: it is a hard floor, registration is not offered.")
-        table("Gate rules", view.rule_rows(facts))
-    table("Key facts", view.key_facts(facts))
+        gate_rules(facts)
+    metric_row(view.overview_cards(facts))
+    if step in ("gate", "registry", "release", "promote"):
+        training_result(view.train_result(audit))
+    elif isinstance(facts.get("metrics"), dict):
+        comparison_row(view.metric_comparison(facts["metrics"], None), "Test metrics")
+    cards("Checks", view.check_cards(facts))
+    charts(facts)
+    column_badges(facts)
     issues = facts.get("issues") or []
     if issues:
         icons = {"high": "🔴", "medium": "🟠", "low": "🟡", "info": "🔵"}
@@ -193,13 +345,19 @@ def facts_section(payload: dict) -> None:
         st.markdown("\n".join(f"- {icons.get(i.get('severity'), '')} {i['message']}" for i in issues[:12])
                     + (f"\n- … and {len(issues) - 12} more" if len(issues) > 12 else ""))
     table("Target candidates (the profiler's guess, best first)", view.candidate_rows(facts))
-    columns = view.column_rows(facts)
-    table(f"Columns ({len(columns)})", columns,
-          f"{facts['columns_not_listed']} more columns not listed" if facts.get("columns_not_listed") else None)
     table("Missing values by kind, and the fill strategies allowed", view.missing_rows(facts))
     table("Rows for each test share (exact, computed with the run's seed)", view.split_rows(facts))
-    cards("Test metrics", view.metric_cards(facts))
-    cards("Checks", view.check_cards(facts))
+    facts_table = view.key_facts(facts)
+    if step in SUMMARY_STEPS:
+        with st.expander(f"All key facts as a table ({len(facts_table)})"):
+            table("Key facts", facts_table)
+    else:
+        table("Key facts", facts_table)
+    columns = view.column_rows(facts)
+    if columns:
+        with st.expander(f"All columns ({len(columns)}): kind, missing values, distinct values, flags"):
+            table(f"Columns ({len(columns)})", columns,
+                  f"{facts['columns_not_listed']} more columns not listed" if facts.get("columns_not_listed") else None)
     with st.expander("The facts exactly as the agent read them"):
         st.code(payload.get("summary") or "", language=None, wrap_lines=True)
 
@@ -238,44 +396,78 @@ def decide(s3, state, payload, did, by, option, params, note=None) -> None:
         st.error("Not sent, the catalog refuses these parameters: " + "; ".join(problems))
         return
     if send(s3, state, payload, did, by, "decision", option=option, params=params, note=note or None):
+        queue_toast(f"Decision sent: {view.option_title(option, params, payload.get('facts'))}. "
+                    "The step's container checks it.")
         st.rerun()   # the page turns into the working screen at once
 
 
-def prefill(did: str, option: str, params: dict) -> None:
-    """Button callback: load an option into the editor."""
+def prefill(did: str, option: str, params: dict, rank: int | None = None, source: str = "agent") -> None:
+    """Button callback: load an option into the editor, say which one is being edited, and have
+    the page scroll to the editor."""
     version = st.session_state.get(f"{did}-version", 0) + 1
     st.session_state[f"{did}-version"] = version
     st.session_state[f"{did}-prefill"] = {"option": option, "params": params}
     st.session_state[f"{did}-option"] = option
+    st.session_state[f"{did}-editing"] = {"rank": rank, "source": source, "option": option, "params": params}
+    st.session_state[f"{did}-scroll-editor"] = True
+
+
+def stop_editing(did: str, top: str) -> None:
+    """Button callback: close the editor; it opens again on the agent's top option."""
+    for key in (f"{did}-editing", f"{did}-prefill"):
+        st.session_state.pop(key, None)
+    st.session_state[f"{did}-version"] = st.session_state.get(f"{did}-version", 0) + 1
+    st.session_state[f"{did}-option"] = top
+
+
+SCROLL_EDITOR = """<script>
+for (const wait of [150, 500, 1000]) setTimeout(() => {
+  const editor = document.querySelector('.st-key-editor');
+  if (editor) editor.scrollIntoView({behavior: "smooth", block: "start"});
+}, wait);
+</script>"""
 
 
 def option_card(s3, state, payload, did, by, rank, option, locked) -> None:
-    flag = view.leakage_flag_for(payload["recommendation"].get("leakage_flags"), rank)
+    rec = payload["recommendation"]
+    flag = view.leakage_flag_for(rec.get("leakage_flags"), rank)
+    editing = (st.session_state.get(f"{did}-editing") or {})
     with st.container(border=True):
-        st.markdown(f"**Option {rank} · {option['option'].replace('_', ' ')}**")
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            st.markdown(f"**{view.option_title(option['option'], option['params'], payload.get('facts'))}**")
+            if rank == 1:
+                st.badge("Recommended by the agent", icon=":material/thumb_up:", color="green")
+            else:
+                st.badge(f"Agent's rank {rank}", color="gray")
+            if flag:
+                st.badge("Check: leakage", icon=":material/warning:", color="orange")
+            if editing.get("source") == "agent" and editing.get("rank") == rank:
+                st.badge("In the editor", icon=":material/edit:", color="blue")
         if flag:
             st.warning(f"**Check this option:** it {flag['message']} (flagged as suspected leakage in the facts). "
                        "A warning, not a refusal: you decide.")
         st.markdown(option["reason"])
+        st.caption(f"Option {rank} · {option['option']}")
         st.markdown("\n".join(f"- {line}" for line in view.params_lines(option["option"], option["params"])))
         first, second = st.columns(2)
         if first.button(f"Choose option {rank}", key=f"{did}-choose-{rank}", type="primary" if rank == 1 else
-                        "secondary", disabled=bool(locked), width="stretch"):
+                        "secondary", disabled=bool(locked), width="stretch", icon=":material/check:"):
             decide(s3, state, payload, did, by, option["option"], option["params"])
-        second.button(f"Edit option {rank}", key=f"{did}-edit-{rank}", on_click=prefill,
-                      args=(did, option["option"], option["params"]), width="stretch")
+        second.button(f"Edit option {rank}", key=f"{did}-edit-{rank}", on_click=prefill, icon=":material/edit:",
+                      args=(did, option["option"], option["params"], rank, "agent"), width="stretch")
 
 
 def recommendation_section(s3, state, payload, did, by, locked) -> None:
     rec, agent = payload["recommendation"], payload.get("agent") or {}
     if rec["source"] == "fail_safe":
         st.warning(f"No recommendation from the agent ({rec['fallback_reason']}). Every catalog option of this "
-                   "step is below, unranked: you decide.")
+                   "step is below, unranked: you decide.", icon=":material/report:")
         return
-    st.info(rec["analysis"] or "")
-    latency = f"{agent['latency_s']:.1f} s" if isinstance(agent.get("latency_s"), (int, float)) else "time unknown"
-    st.caption(f"Agent {agent.get('model') or ''} · {latency} · it reads only the facts above and proposes catalog "
-               "options; it runs nothing.")
+    with st.chat_message("assistant", avatar=":material/smart_toy:"):
+        st.markdown(rec["analysis"] or "")
+        latency = f"{agent['latency_s']:.1f} s" if isinstance(agent.get("latency_s"), (int, float)) else "time unknown"
+        st.caption(f"Agent {agent.get('model') or ''} · {latency} · it reads only the facts above and proposes "
+                   "catalog options; it runs nothing.")
     if rec.get("number_flags"):
         st.warning("**Numbers to check** (not found in the facts the agent was given):\n"
                    + "\n".join(f"- {view.flag_text(f)}" for f in rec["number_flags"]))
@@ -295,14 +487,15 @@ def confirm_section(s3, state, payload, did, by, locked) -> None:
     (reject_promotion) gets a box for it, and its button stays off until the reason is written."""
     main = [o for o in payload["options"] if o["option"] != "stop_run"]
     if not main:
-        st.error("This step offers no way forward: stop the run below (tab Stop the run).")
+        st.error("This step offers no way forward: stop the run below.")
     for option in main:
         name, needs_reason = option["option"], "reason" in payload["parameters"][option["option"]].get("required", [])
-        st.markdown(f"**{name.replace('_', ' ')}**: {option['description']}")
-        reason = st.text_input("Why?", key=f"{did}-{name}-reason").strip() if needs_reason else ""
-        if st.button(f"Confirm: {name.replace('_', ' ')}", key=f"{did}-confirm-{name}", type="primary",
-                     disabled=bool(locked) or (needs_reason and not reason)):
-            decide(s3, state, payload, did, by, name, {"reason": reason} if needs_reason else {})
+        with st.container(border=True):
+            st.markdown(f"**{name.replace('_', ' ').capitalize()}**: {option['description']}")
+            reason = st.text_input("Why?", key=f"{did}-{name}-reason").strip() if needs_reason else ""
+            if st.button(f"Confirm: {name.replace('_', ' ')}", key=f"{did}-confirm-{name}", type="primary",
+                         disabled=bool(locked) or (needs_reason and not reason), icon=":material/check:"):
+                decide(s3, state, payload, did, by, name, {"reason": reason} if needs_reason else {})
 
 
 def catalog_tab(payload: dict) -> None:
@@ -321,49 +514,110 @@ def catalog_tab(payload: dict) -> None:
 def decision_section(s3, state, payload, did, by, locked, editable=True) -> None:
     columns = [c["name"] for c in (payload.get("facts") or {}).get("columns") or []]
     can_stop = any(o["option"] == "stop_run" for o in payload["options"])
-    tabs = st.tabs((["Edit or pick another option"] if editable else []) + ["Full catalog", "Custom request"]
-                   + (["Stop the run"] if can_stop else []))
-    full, custom = tabs[int(editable)], tabs[int(editable) + 1]
     if editable:
-        with tabs[0]:
-            edit_tab(s3, state, payload, did, by, locked, columns)
-    with full:
+        edit_section(s3, state, payload, did, by, locked, columns)
+    with st.expander("Full catalog: every option of this step", icon=":material/menu_book:"):
         catalog_tab(payload)
-    with custom:
+    with st.expander("Custom request (logged, never executed)", icon=":material/chat_info:"):
         st.caption("Ask for something in your own words. No catalog option does it, so it is logged as an "
                    "unsupported request in the audit record and never executed; the run stays paused.")
         request = st.text_area("Your request", key=f"{did}-custom")
         if st.button("Log this request", key=f"{did}-custom-send", disabled=not request.strip()):
             if send(s3, state, payload, did, by, "custom", request=request.strip()):
+                st.toast("Logged as an unsupported request (not executed).", icon=":material/fact_check:")
                 st.success("Logged as an unsupported request (not executed).")
     if can_stop:
-        with tabs[-1]:
+        with st.expander("Stop the run here", icon=":material/stop_circle:"):
             reason = st.text_input("Why stop the run here?", key=f"{did}-stop-reason")
             if st.button("Stop the run", key=f"{did}-stop", disabled=bool(locked) or not reason.strip()):
                 decide(s3, state, payload, did, by, "stop_run", {"reason": reason.strip()})
 
 
-def edit_tab(s3, state, payload, did, by, locked, columns) -> None:
+def edit_section(s3, state, payload, did, by, locked, columns) -> None:
+    """The editor. Opened from an option's Edit button it stands out: a bordered box with a banner
+    saying which option is being edited, what changed against it, and the page scrolls to it.
+    Otherwise it waits, closed, in an expander."""
+    editing = st.session_state.get(f"{did}-editing")
+    ranked = payload["recommendation"]["ranked"]
     names = [o["option"] for o in payload["options"] if o["option"] != "stop_run"]
-    if names:
-        filled = st.session_state.get(f"{did}-prefill") or {}
-        ranked = payload["recommendation"]["ranked"]
-        if f"{did}-option" not in st.session_state:
-            st.session_state[f"{did}-option"] = filled.get("option") or (ranked[0]["option"] if ranked else
-                                                                         names[0])
-        option = st.selectbox("Option", names, key=f"{did}-option")
-        initial = filled.get("params") if filled.get("option") == option else (
-            next((o["params"] for o in ranked if o["option"] == option), None))
-        version = st.session_state.get(f"{did}-version", 0)
-        params, errors = editor.editor(option, payload["parameters"][option], initial,
-                                       f"{did}-{option}-v{version}", columns)
-        note = st.text_input("Note (optional, kept with the decision)", key=f"{did}-note")
-        for error in errors:
-            st.error(error)
-        if st.button("Send this decision", key=f"{did}-send", type="primary", disabled=bool(locked or errors)):
-            decide(s3, state, payload, did, by, option, params, note)
-    else:
+    if not names:
         st.info("Only stopping is possible at this step.")
+        return
+    if editing:
+        with st.container(border=True, key="editor"):
+            where = (f"option {editing['rank']} (agent's rank {editing['rank']})" if editing["source"] == "agent"
+                     else f"chat option {editing['rank']} (the agent's rank {editing['rank']} in the chat)")
+            st.info(f"**Editing {where}.** Change what you want below, then send it. Sent with changes, it is "
+                    "recorded as an edit of the agent's option.", icon=":material/edit_note:")
+            editor_body(s3, state, payload, did, by, locked, columns, names, ranked, editing)
+            st.button("Close the editor", key=f"{did}-close-editor", on_click=stop_editing,
+                      args=(did, ranked[0]["option"] if ranked else names[0]), icon=":material/close:")
+        if st.session_state.pop(f"{did}-scroll-editor", False):
+            st.sidebar.html(SCROLL_EDITOR, unsafe_allow_javascript=True)
+    else:
+        with st.expander("Edit an option yourself, or pick any other catalog option", icon=":material/tune:"):
+            editor_body(s3, state, payload, did, by, locked, columns, names, ranked, None)
+
+
+def editor_body(s3, state, payload, did, by, locked, columns, names, ranked, editing) -> None:
+    filled = st.session_state.get(f"{did}-prefill") or {}
+    if f"{did}-option" not in st.session_state:
+        st.session_state[f"{did}-option"] = filled.get("option") or (ranked[0]["option"] if ranked else names[0])
+    option = st.selectbox("Option", names, key=f"{did}-option")
+    initial = filled.get("params") if filled.get("option") == option else (
+        next((o["params"] for o in ranked if o["option"] == option), None))
+    version = st.session_state.get(f"{did}-version", 0)
+    params, errors = editor.editor(option, payload["parameters"][option], initial,
+                                   f"{did}-{option}-v{version}", columns)
+    if editing and not errors:
+        changes = view.param_changes(editing["option"], editing["params"], option, params)
+        if changes:
+            st.markdown("**What you changed versus the agent's option**")
+            st.markdown("\n".join(f"- {line}" for line in changes))
+        else:
+            st.caption("No change yet: sent as it is, this is the agent's option exactly.")
+    if option == "cleaning_plan" and not errors:
+        kept = view_leakage(payload, params)
+        if kept:
+            st.warning(f"This plan keeps leakage-flagged columns: {', '.join(kept)}. A warning, not a refusal.")
+    note = st.text_input("Note (optional, kept with the decision)", key=f"{did}-note")
+    for error in errors:
+        st.error(error)
+    if st.button("Send this decision", key=f"{did}-send", type="primary", disabled=bool(locked or errors),
+                 icon=":material/send:"):
+        decide(s3, state, payload, did, by, option, params, note)
+
+
+def view_leakage(payload: dict, params: dict) -> list[str]:
+    from agents.consistency import kept_leakage_columns
+
+    return kept_leakage_columns(payload.get("facts"), params)
+
+
+PERSON, AGENT = ":material/person:", ":material/smart_toy:"
+
+
+def chat_turn(turn: dict, by: str, did: str | None = None, i: int | None = None) -> None:
+    """One turn as two chat bubbles, the person's question and the agent's answer."""
+    with st.chat_message("user", avatar=PERSON):
+        st.caption(turn.get("by") or by)
+        st.markdown(turn["question"])
+    with st.chat_message("assistant", avatar=AGENT):
+        if turn.get("error"):
+            st.warning(f"The agent could not answer: {turn['error']}")
+            return
+        st.markdown(turn.get("answer") or "")
+        if turn.get("answered_in_text"):
+            st.caption("Answered in plain text, without the structured format: no options came with it.")
+        for rank, option in enumerate(turn.get("options") or [], 1):
+            st.markdown(f"{rank}. **{view.option_title(option['option'], option['params'])}** — {option['reason']}")
+            if flag := view.leakage_flag_for(turn.get("leakage_flags"), rank):
+                st.warning(f"**Check this option:** it {flag['message']} (flagged as suspected leakage).")
+            if did is not None:
+                st.button(f"Load chat option {rank} into the editor", key=f"{did}-chat-{i}-{rank}", on_click=prefill,
+                          args=(did, option["option"], option["params"], rank, "chat"), icon=":material/edit:")
+        if turn.get("number_flags"):
+            st.warning("Numbers to check:\n" + "\n".join(f"- {view.flag_text(f)}" for f in turn["number_flags"]))
 
 
 def chat_section(s3, state, payload, did, by) -> None:
@@ -374,30 +628,19 @@ def chat_section(s3, state, payload, did, by) -> None:
     st.caption("Ask why, compare options, or ask for a different ranking. The agent answers from the same facts; "
                "it can re-rank catalog options but never executes anything. The chat is kept in the audit record.")
     for i, turn in enumerate(turns):
-        with st.chat_message("user"):
-            st.markdown(f"**{turn.get('by') or by}:** {turn['question']}")
-        with st.chat_message("assistant"):
-            if turn.get("error"):
-                st.warning(f"The agent could not answer: {turn['error']}")
-                continue
-            st.markdown(turn.get("answer") or "")
-            if turn.get("answered_in_text"):
-                st.caption("Answered in plain text, without the structured format: no options came with it.")
-            for rank, option in enumerate(turn.get("options") or [], 1):
-                st.markdown(f"{rank}. **{option['option'].replace('_', ' ')}** — {option['reason']}")
-                if flag := view.leakage_flag_for(turn.get("leakage_flags"), rank):
-                    st.warning(f"**Check this option:** it {flag['message']} (flagged as suspected leakage).")
-                st.button(f"Load chat option {rank} into the editor", key=f"{did}-chat-{i}-{rank}", on_click=prefill,
-                          args=(did, option["option"], option["params"]))
-            if turn.get("number_flags"):
-                st.warning("Numbers to check:\n" + "\n".join(f"- {view.flag_text(f)}" for f in turn["number_flags"]))
+        chat_turn(turn, by, did, i)
     with st.container():   # nested: shown here, not pinned to the bottom (which scrolls the page down)
         question = st.chat_input("Ask the agent about this step", key=f"{did}-ask")
     if question:
-        with st.spinner("The agent is answering…"):
-            turn = agent_chat.ask(state["view"], question, turns)
+        with st.chat_message("user", avatar=PERSON):
+            st.caption(by)
+            st.markdown(question)
+        with st.chat_message("assistant", avatar=AGENT):
+            with st.spinner(f"The agent is reading the facts of {view.title(payload['step'])} and your question…"):
+                turn = agent_chat.ask(state["view"], question, turns)
         if send(s3, state, payload, did, by, "chat", turn=turn):
             st.session_state.setdefault(f"{did}-chat-turns", []).append(turn | {"by": by})
+            queue_toast("The agent answered; the chat is kept with this decision.", ":material/forum:")
             st.rerun()
 
 
@@ -431,7 +674,11 @@ def pause_page(s3, run_id: str | None) -> None:
         return
     if status["code"] != "paused" and not state.get("decision_filed"):
         scroll_to_top("pause", run_id, "working")
-        working_panel(status.get("step"), "The run is working on the next step.")
+        audit = current.get("audit") or []
+        last = audit[-1] if audit else None
+        working_panel(status.get("step"), "The run is working on the next step." if audit else "The run is starting.",
+                      option=(last or {}).get("decision", {}).get("option"),
+                      facts=(last or {}).get("profile", {}).get("facts"))
         _watch(run_id, state.get("published_at"))
         return
     payload, did = current["pending"]["payload"], current["pending"]["decision_id"]
@@ -439,15 +686,18 @@ def pause_page(s3, run_id: str | None) -> None:
     scroll_to_top("pause", run_id, did)
     locked = _locked(state, did)
     if locked:
-        working_panel(step, locked, (state.get("decision_filed") or {}).get("at"))
+        filed = state.get("decision_filed") or st.session_state.get(f"sent-{did}") or {}
+        working_panel(step, locked, (state.get("decision_filed") or {}).get("at"), option=filed.get("option"),
+                      facts=payload.get("facts"))
         _watch(run_id, state.get("published_at"))
         return
+    announce_new_pause(run_id, did, step)
     by = (st.session_state.get("approver_override") or "").strip() or state["start"].get("by") or ""
     st.subheader(f"Step {view.step_number(step)} of {len(STEPS)} · {view.title(step)}")
     st.markdown(f"*{view.question(step, payload.get('facts'))}*")
     refusals(state, did)
     st.header("1 · What the data says", anchor="facts")
-    facts_section(payload)
+    facts_section(payload, current.get("audit"))
     blocked = locked or (None if by else "no approver name")
     st.header("2 · What the agent says", anchor="agent")
     recommendation_section(s3, state, payload, did, by, blocked)
@@ -505,11 +755,13 @@ def history_page(s3, run_id: str | None) -> None:
                     st.markdown(f"- :red[Refused before]: {attempt.get('option')} — " + "; ".join(attempt["errors"]))
             if record.get("chat"):
                 turns = len(record["chat"])
-                with st.expander(f"Chat with the agent ({turns} turn{'s' if turns != 1 else ''})"):
+                with st.expander(f"Chat with the agent ({turns} turn{'s' if turns != 1 else ''})",
+                                 icon=":material/forum:"):
                     for turn in record["chat"]:
-                        st.markdown(f"**{turn.get('by')}:** {turn['question']}")
-                        st.markdown(f"**Agent:** {turn.get('answer') or turn.get('error')}")
+                        chat_turn(turn, turn.get("by") or "")
             st.html(view.cards_html([view.result_card(record)]))
+            if record["step"] == "train" and (record.get("result") or {}).get("status") == "completed":
+                training_result((record.get("result") or {}).get("summary"), heading=False)
     status = state["status"]
     if status["code"] == "paused":
         st.info(f"Now waiting at step {view.step_number(status['step'])}, {view.title(status['step'])}.")
@@ -522,6 +774,7 @@ def history_page(s3, run_id: str | None) -> None:
 # --- the app ------------------------------------------------------------------------------------
 
 def main() -> None:
+    toast_pending()
     s3 = client()
     index = store.index(s3)
     run_ids = [r["run_id"] for r in index["runs"]]

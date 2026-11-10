@@ -45,7 +45,8 @@ def test_upload_starts_a_run_that_appears_paused_with_its_progress(world):
     check(at)
     words = text(at)
     assert "Runs (1)" in words and "paused at step ingest: waiting for a decision" in words
-    assert "◉ Ingest" in html_blocks(at) and "○ Promotion" in html_blocks(at)
+    assert ":orange-badge[:material/play_circle: 1 Ingest · now]" in words
+    assert ":gray-badge[:material/radio_button_unchecked: 9 Promotion]" in words
     assert f"started by {APPROVER} · test run" in words
     click(at, f"decide-{world.run().run_id}")
     assert "Step 1 of 9 · Ingest" in text(at)
@@ -63,7 +64,7 @@ def test_a_refused_file_reads_in_plain_words_and_marks_the_ingest_step(world):
     check(at)
     words = text(at)
     assert "The file was not accepted: duplicate column names" in words and "Correct it and upload it again." in words
-    assert "IngestError" not in words and "✖ Ingest" in html_blocks(at)
+    assert "IngestError" not in words and ":red-badge[:material/cancel: 1 Ingest]" in words
 
 
 def test_a_refused_upload_is_shown_to_its_sender(world):
