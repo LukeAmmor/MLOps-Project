@@ -51,8 +51,12 @@ def step_bar(status: dict) -> None:
             st.badge(badge["label"], icon=badge["icon"], color=badge["color"])
 
 
-def header(state: dict) -> None:
+def header(state: dict, applying: bool = False) -> None:
+    """The run's name, who started it, the step bar and where it stands. applying: a decision was
+    just sent from this page, before the watcher's next news says so."""
     start, status = state["start"], state["status"]
+    if applying and status["code"] == "paused":
+        status = status | {"code": "running", "text": f"applying your decision at step {status['step']}"}
     st.title(f"{start.get('name') or state['run_id']}")
     st.caption(f"Run {state['run_id']} · started by {start.get('by') or 'unknown'} via {start.get('via') or '?'}"
                + (" · test run" if start.get("is_test") else ""))
@@ -103,14 +107,14 @@ def working_panel(step: str | None, message: str, since: str | None = None, opti
     sent, what is happening now and what comes next, a spinner, and how long it has been. It
     turns into the next pause by itself."""
     label = f"Step {view.step_number(step)} · {view.title(step)}: working" if step else "Starting the run"
-    with st.status(label, state="running", expanded=True):
-        st.markdown(f"**{message}**")
-        lines = view.working_lines(step, option, facts) if step else [
-            "Reading the file, inferring each column's type and profiling it.",
-            "Then the agent analyses the columns and proposes a target."]
-        st.markdown("\n".join(f"- {line}" for line in lines))
-        st.caption("Nothing to do here for now: this page moves to the next decision by itself."
-                   + (f" Started {since[11:19]} UTC." if since else ""))
+    box = st.status(label, state="running", expanded=True)   # no with-block: leaving one marks it complete
+    box.markdown(f"**{message}**")
+    lines = view.working_lines(step, option, facts) if step else [
+        "Reading the file, inferring each column's type and profiling it.",
+        "Then the agent analyses the columns and proposes a target."]
+    box.markdown("\n".join(f"- {line}" for line in lines))
+    box.caption("Nothing to do here for now: this page moves to the next decision by itself."
+                + (f" Started {since[11:19]} UTC." if since else ""))
 
 
 def _watch(run_id: str | None, published_at: str | None) -> None:
@@ -674,8 +678,9 @@ def pause_page(s3, run_id: str | None) -> None:
     if not state:
         st.info("The watcher has not published this run yet.")
         return
-    header(state)
     status, current = state["status"], state["view"] or {}
+    pending = (current.get("pending") or {}).get("decision_id")
+    header(state, applying=bool(pending and status["code"] == "paused" and _locked(state, pending)))
     if status["code"] in ("finished", "stopped", "failed"):
         scroll_to_top("pause", run_id, status["code"])
         st.info("This run waits for no decision. Its story is on the History page.")

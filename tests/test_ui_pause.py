@@ -53,6 +53,9 @@ def test_choosing_an_option_sends_it_and_the_step_container_files_it(world):
     assert "Applying your choice of target and column kinds" in text(at)            # what happens now, then next
     assert "Then the agent analyses the 9 columns and proposes cleaning plans." in text(at)
     assert at.toast[0].value.startswith("Decision sent:")
+    assert at.status[0].state == "running"                                # a spinner while the step works
+    at.run()
+    assert "applying your decision at step ingest" in text(at) and "paused at step" not in text(at)
     (item,) = items(world)
     assert item["kind"] == "decision" and item["decision_id"] == did and item["by"] == APPROVER
     assert item["option"] == "choose_target" and item["params"] == ranked[0]["params"]
