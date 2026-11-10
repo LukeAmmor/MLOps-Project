@@ -471,7 +471,7 @@ class Train(Step):
         return ["train_and_evaluate"]
 
     def execute(self, state, option, params, ctx):
-        from tools.model_file import dump_model
+        from tools.model_file import dump_model, prediction_fingerprint
 
         s3 = ctx.s3()
         profile = load_json(s3, state["profile_ref"])
@@ -486,15 +486,20 @@ class Train(Step):
         schema = input_schema(pipe, profile, state, X_train)
         model_bytes = dump_model(pipe)
         model_sha = sha256_bytes(model_bytes)
-        smoke = json.dumps(build_smoke(pipe, X_test, y_test, schema), sort_keys=True, allow_nan=False)
+        sample = build_smoke(pipe, X_test, y_test, schema)
+        smoke = json.dumps(sample, sort_keys=True, allow_nan=False)
+        predictions_sha = prediction_fingerprint(sample["expected"])   # skops bytes differ per save; outputs do not
         evaluation = {"metrics": metrics, "baseline": base, "groups": groups, "test_rows": int(len(test)),
                       "train_rows": int(len(train))}
-        mlflow_run = _log_training(ctx.mlflow(), state, model_bytes, model_sha, schema, evaluation, smoke)
+        mlflow_run = _log_training(ctx.mlflow(), state, model_bytes, model_sha, schema, evaluation, smoke,
+                                   predictions_sha)
         updates = {"training": {"metrics": metrics, "baseline": base, "groups": groups, "model_sha256": model_sha,
+                                "prediction_sha256": predictions_sha,
                                 "schema": schema, "smoke_sha256": sha256_bytes(smoke.encode()),
                                 "mlflow": {"experiment": TRAIN_EXPERIMENT, "run_id": mlflow_run,
                                            "artifact": MODEL_ARTIFACT}}}
-        summary = {"metrics": metrics, "baseline": base, "model_sha256": model_sha, "mlflow_run": mlflow_run,
+        summary = {"metrics": metrics, "baseline": base, "model_sha256": model_sha,
+                   "prediction_sha256": predictions_sha, "mlflow_run": mlflow_run,
                    "gap": groups["gap"] if groups else None}
         return summary, [{"kind": "mlflow_run", "experiment": TRAIN_EXPERIMENT, "run_id": mlflow_run,
                           "sha256": model_sha}], updates
@@ -518,7 +523,7 @@ def input_schema(pipe, profile: dict, state: dict, X_train: pd.DataFrame) -> dic
             "categories": categories, "classes": [str(c) for c in pipe.classes_] if task != "regression" else None}
 
 
-def _log_training(client, state, model_bytes, model_sha, schema, evaluation, smoke) -> str:
+def _log_training(client, state, model_bytes, model_sha, schema, evaluation, smoke, predictions_sha) -> str:
     import tempfile
     from pathlib import Path
 
@@ -527,7 +532,8 @@ def _log_training(client, state, model_bytes, model_sha, schema, evaluation, smo
         raise RuntimeError(f"MLflow experiment {TRAIN_EXPERIMENT!r} is missing (created by mlflow-init)")
     tags = {"run_id": state["run_id"], "pipeline": "agentic", "is_test": str(is_test(state)).lower(),
             "task_type": state["task_type"],
-            "target": state["target"], "model_sha256": model_sha, "dataset_sha256": state["dataset"]["sha256"],
+            "target": state["target"], "model_sha256": model_sha, "prediction_sha256": predictions_sha,
+            "dataset_sha256": state["dataset"]["sha256"],
             "train_sha256": state["train"]["sha256"], "test_sha256": state["test"]["sha256"]}
     run = client.create_run(experiment.experiment_id, run_name=state["run_id"], tags=tags).info.run_id
     client.log_param(run, "model", state["model"]["tool"])
@@ -593,15 +599,23 @@ class Gate(Step):
 
 # --- 7. registry -------------------------------------------------------------------------------
 
+def _hashes(model_sha: str, predictions_sha: str | None) -> str:
+    """A candidate in the facts: its file hash and, when recorded, its prediction fingerprint
+    (the file's bytes change with every save of the same model; its outputs do not)."""
+    return f"{model_sha[:12]}" + (f", predictions {predictions_sha[:12]}" if predictions_sha else "")
+
+
 class Registry(Step):
     name, identity = "registry", "registry"
 
     def facts(self, state, ctx):
         training = state["training"]
         facts = {"mlflow_run": training["mlflow"]["run_id"], "model_sha256": training["model_sha256"],
+                 "prediction_sha256": training.get("prediction_sha256"),
                  "metrics": training["metrics"], "gate_passed": state["gate"]["passed"],
                  "features": len(training["schema"]["features"])}
-        summary = _lines(f"Candidate model {training['model_sha256'][:12]} from MLflow run {facts['mlflow_run']}.",
+        summary = _lines(f"Candidate model {_hashes(training['model_sha256'], facts['prediction_sha256'])} "
+                         f"from MLflow run {facts['mlflow_run']}.",
                          f"Test metrics: {training['metrics']}.", "Gate passed; registration approved at the gate.")
         return facts, summary, None
 
@@ -614,7 +628,7 @@ class Registry(Step):
 
         from pipeline.gate import PRIMARY
         from tools.family import identity as family_identity
-        from tools.model_file import load_model
+        from tools.model_file import load_model, prediction_fingerprint
         from tools.registry import BUCKET, RegistryError, candidate_key, record_gate_decision, register_candidate
 
         s3, training = ctx.s3(), state["training"]
@@ -629,6 +643,9 @@ class Registry(Step):
         if sha256_bytes(smoke_bytes) != training["smoke_sha256"]:
             raise RegistryError("the smoke sample in MLflow does not match the hash training recorded")
         load_model(model_bytes)  # refuse a file with untrusted types before it enters the registry
+        predictions_sha = prediction_fingerprint(json.loads(smoke_bytes)["expected"])
+        if training.get("prediction_sha256") and predictions_sha != training["prediction_sha256"]:
+            raise RegistryError("the smoke sample's outputs do not match the prediction fingerprint training recorded")
         metadata_key = candidate_key(state["run_id"], "metadata.json")
         smoke = store_once(s3, BUCKET, candidate_key(state["run_id"], "smoke.json"), smoke_bytes,
                            {"run-id": state["run_id"]}, "application/json")
@@ -636,7 +653,7 @@ class Registry(Step):
             refs = register_candidate(s3, run_id=state["run_id"], model_bytes=model_bytes, metadata={
                 "pipeline": "agentic", "is_test": is_test(state), "task_type": state["task_type"],
                 "target": state["target"], "schema": training["schema"], "family": family_identity(training["schema"]),
-                "smoke": smoke, "metrics": training["metrics"],
+                "smoke": smoke, "prediction_sha256": predictions_sha, "metrics": training["metrics"],
                 "baseline": training["baseline"], "mlflow": training["mlflow"], "dataset": state["dataset"],
                 "train": state["train"], "test": state["test"], "gate": state["gate"]["report"],
                 "git_commit": ((state.get("trigger") or {}).get("code") or {}).get("git_commit")})
@@ -662,8 +679,10 @@ class Registry(Step):
                 raise
             gate_decision = {"bucket": BUCKET, "key": gate_key, "sha256": info["sha256"],
                              "version_id": info["version_id"]}
-        candidate = {"model": model, "metadata": metadata, "gate_decision": gate_decision}
-        return {"candidate": metadata["key"], "model_sha256": model["sha256"], "gate_decision": gate_key}, [
+        candidate = {"model": model, "metadata": metadata, "gate_decision": gate_decision,
+                     "prediction_sha256": predictions_sha}
+        return {"candidate": metadata["key"], "model_sha256": model["sha256"], "prediction_sha256": predictions_sha,
+                "gate_decision": gate_key}, [
             metadata | {"kind": "candidate"}, gate_decision | {"kind": "gate_decision"}], {"candidate": candidate}
 
 
@@ -694,6 +713,7 @@ class Release(Step):
         words = placement_words(placement)
         facts = {"candidate": state["candidate"]["metadata"]["key"],
                  "model_sha256": state["candidate"]["model"]["sha256"],
+                 "prediction_sha256": state["candidate"].get("prediction_sha256"),
                  "metrics": state["training"]["metrics"],
                  "placement": placement,
                  "question": f"{words} Deploy it and check it?",
@@ -710,7 +730,7 @@ class Release(Step):
                "goes up alone and the same checks run on it: ready, health, smoke predictions, traffic. Any failed "
                "check scales it back to 0 automatically.")
         summary = _lines(words, *[f"Not beside family {o['family']} ({o['address']}): {o['why']}." for o in placement["others"]],
-                         f"Candidate {facts['candidate']} (model {facts['model_sha256'][:12]}).",
+                         f"Candidate {facts['candidate']} (model {_hashes(facts['model_sha256'], facts['prediction_sha256'])}).",
                          f"Test metrics: {facts['metrics']}.",
                          f"In production for this family: {facts['production'] or 'nothing yet'}.",
                          f"Serving image built and pushed: {facts['image']}.",
@@ -756,6 +776,7 @@ class Promote(Step):
         canary = placement["kind"] == "canary"
         facts = {"candidate": state["candidate"]["metadata"]["key"],
                  "model_sha256": state["candidate"]["model"]["sha256"],
+                 "prediction_sha256": state["candidate"].get("prediction_sha256"),
                  "metrics": state["training"]["metrics"],
                  "placement": placement,
                  "question": f"{placement_words(placement)} Every check passed: promote it to all of this endpoint's traffic?",

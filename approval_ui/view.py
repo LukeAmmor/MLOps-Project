@@ -188,7 +188,8 @@ LABELS = {
     "facts.baseline_score": "baseline score", "facts.baseline_model": "baseline", "facts.rows_after_cleaning":
     "rows after cleaning", "facts.missing_cells": "missing cells left", "facts.missing_rate": "missing rate left",
     "facts.target_column_present": "target present", "facts.features": "features", "facts.task_type": "task",
-    "mlflow_run": "MLflow run", "model_sha256": "model file SHA-256", "gate_passed": "gate passed",
+    "mlflow_run": "MLflow run", "model_sha256": "model file SHA-256",
+    "prediction_sha256": "prediction fingerprint (SHA-256 of the outputs on the smoke sample)", "gate_passed": "gate passed",
     "candidate": "candidate in the registry", "production": "production model",
 }
 PERCENT_KEYS = {"missing_rate", "missing_share", "duplicate_share", "minority_share"}

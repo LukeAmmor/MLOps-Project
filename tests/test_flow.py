@@ -19,7 +19,7 @@ from host.watcher import Watcher
 from pipeline import flow, steps, tasks
 from tests.fakes import COMMIT, FakeCluster, MemoryS3, image
 from tools import audit, registry, release
-from tools.model_file import load_model
+from tools.model_file import load_model, prediction_fingerprint
 
 RUN_A = "agentic-20261106T090000Z-a1a1a1"
 RUN_B = "agentic-20261106T090500Z-b2b2b2"
@@ -277,7 +277,7 @@ def test_the_saved_state_holds_references_only(setup):
     assert "data_b64" not in text and len(text) < 120_000
     for name in ("dataset", "clean", "train", "test", "profile_ref"):
         assert len(values[name]["sha256"]) == 64 and values[name]["key"]
-    assert set(values["candidate"]) == {"model", "metadata", "gate_decision"}
+    assert set(values["candidate"]) == {"model", "metadata", "gate_decision", "prediction_sha256"}
     assert len(values["training"]["model_sha256"]) == 64
 
 
@@ -766,6 +766,24 @@ def test_the_smoke_sample_is_stored_with_the_candidate_and_matches_the_model(set
     assert schema["categories"]["city"] == ["Fes", "Rabat", "Tanger"]
     sample = release.load_smoke(runner.s3, RUN_A)
     assert len(sample["records"]) == 6 and {a["class"] for a in sample["expected"]} <= {"no", "yes"}
+
+
+def test_the_prediction_fingerprint_is_recorded_with_the_candidate_and_shown_by_the_file_hash(setup):
+    # skops writes other bytes at every save of the same model; the outputs on the smoke sample do not change.
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, UNTIL_RELEASE)
+    metadata = json.loads(runner.s3.get_object(Bucket="models", Key=f"candidates/{RUN_A}/metadata.json")["Body"].read())
+    fingerprint = prediction_fingerprint(release.load_smoke(runner.s3, RUN_A)["expected"])
+    assert metadata["prediction_sha256"] == fingerprint
+    experiment = runner.mlflow.get_experiment_by_name(steps.TRAIN_EXPERIMENT).experiment_id
+    trained = runner.mlflow.search_runs([experiment], filter_string=f"tags.run_id = '{RUN_A}'")[0]
+    assert trained.data.tags["prediction_sha256"] == fingerprint
+    payload = run.read("view.json")["pending"]["payload"]                    # the release step
+    assert payload["facts"]["prediction_sha256"] == fingerprint
+    assert f"(model {metadata['model']['sha256'][:12]}, predictions {fingerprint[:12]})" in payload["summary"]
 
 
 def stored_start(runner, runs, name="churn.csv", **kwargs):

@@ -7,7 +7,7 @@ import pytest
 
 from pipeline import smoke
 from tests.fakes import schema_of, small_model, small_table
-from tools.model_file import predict_outputs, records_frame
+from tools.model_file import dump_model, load_model, predict_outputs, prediction_fingerprint, records_frame
 
 
 def test_a_classification_takes_each_class_in_turn():
@@ -61,3 +61,21 @@ def test_records_are_what_a_request_carries():
     first = sample["records"][0]
     assert isinstance(first["amount"], float) and first["visits"] is None and first["city"] is None
     assert list(first) == schema["features"]
+
+
+@pytest.mark.parametrize("task", ["binary", "multiclass", "regression"])
+def test_the_prediction_fingerprint_follows_the_outputs_not_the_files_bytes(task):
+    # Seen live (2026-11-10): runs 40efb3 and b1d7cc, same decisions and metrics, different model SHA-256.
+    model, schema = small_model(task_type=task), schema_of(task)
+    X, y = small_table(60, seed=9, task_type=task)
+    first, second = dump_model(model), dump_model(model)
+    assert first != second                                       # skops: other bytes for the same model
+    outputs = [smoke.build(load_model(data), X, y, schema)["expected"] for data in (first, second)]
+    assert prediction_fingerprint(outputs[0]) == prediction_fingerprint(outputs[1])
+    changed = json.loads(json.dumps(outputs[0]))
+    if task == "regression":
+        changed[0]["value"] += 1e-9
+    else:
+        name = next(iter(changed[0]["probabilities"]))
+        changed[0]["probabilities"][name] += 1e-9
+    assert prediction_fingerprint(changed) != prediction_fingerprint(outputs[0])

@@ -11,10 +11,11 @@ a model file names them, so the serving image must be able to build them.
 
 Model files use skops instead of pickle: loading a pickle can run arbitrary code,
 loading a skops file only builds allow-listed types (TRUSTED_TYPES). skops output is
-not byte-identical across runs (member names come from object ids), so reproducibility
-is shown with prediction_fingerprint, a hash of the model's scores.
+not byte-identical across runs (its schema records Python object ids), so reproducibility
+is shown with prediction_fingerprint, a hash of the model's outputs on the smoke sample.
 """
 import hashlib
+import json
 
 import numpy as np
 import pandas as pd
@@ -120,9 +121,12 @@ def predict_outputs(model, frame: pd.DataFrame, schema: dict) -> list[dict]:
             for label, row in zip(model.predict(frame), model.predict_proba(frame))]
 
 
-def prediction_fingerprint(scores) -> str:
-    """SHA-256 of the scores as float64: equal fingerprints = the models behave identically."""
-    return hashlib.sha256(np.ascontiguousarray(scores, dtype="<f8").tobytes()).hexdigest()
+def prediction_fingerprint(outputs: list[dict]) -> str:
+    """SHA-256 of a model's outputs (predict_outputs) as JSON with sorted keys. Two model files with
+    the same fingerprint on the same records answer them identically (class, every probability, or
+    value, to the last bit of the float), even though skops writes other bytes for each save."""
+    text = json.dumps(outputs, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def dump_model(model) -> bytes:
