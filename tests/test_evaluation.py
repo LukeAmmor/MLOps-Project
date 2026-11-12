@@ -1,4 +1,4 @@
-"""Unit tests (no network) for the drift reports (tools/evaluation.py), on any table."""
+"""Unit tests (no network) for the target drift report (tools/evaluation.py), on any target."""
 import json
 
 import numpy as np
@@ -8,22 +8,24 @@ import pytest
 from tools import evaluation as ev
 
 
-def table(n: int, seed: int, a_share: float = 0.5) -> pd.DataFrame:
-    rng = np.random.default_rng(seed)
-    return pd.DataFrame({"row_id": np.arange(n), "age": rng.normal(40, 10, n), "income": rng.lognormal(8, 0.4, n),
-                         "city": rng.choice(["Fes", "Rabat", "Tanger"], n),
-                         "group": rng.choice(["A", "B"], n, p=[a_share, 1 - a_share])})
+def test_the_score_is_the_textbook_distance_and_the_threshold_is_the_gate_files():
+    """What the gate's target_drift rule reads, recomputed by hand: Jensen-Shannon distance (natural log,
+    SciPy) of the class shares, and Wasserstein distance divided by the reference's standard deviation."""
+    from scipy.spatial.distance import jensenshannon
+    from scipy.stats import wasserstein_distance
 
-
-def test_drift_report_flags_the_shifted_column_only():
-    reference = table(3000, seed=2)
-    summary, html = ev.drift_report(table(1500, seed=3), reference, categorical=["city", "group"], exclude=["row_id"])
-    assert summary["drifted_columns"] == [] and "row_id" not in summary["columns"]
-    assert summary["columns_checked"] == 4
-    shifted, _ = ev.drift_report(table(1500, seed=3, a_share=0.05), reference, categorical=["city", "group"],
-                                 exclude=["row_id"])
-    assert shifted["drifted_columns"] == ["group"] and shifted["columns"]["group"]["method"] == "jensenshannon"
-    assert shifted["columns"]["age"]["method"] == "wasserstein" and "<html" in html.lower()
+    rng = np.random.default_rng(4)
+    reference, current = rng.choice(["a", "b", "c"], 3000, p=[0.5, 0.3, 0.2]), rng.choice(["a", "b", "c"], 2000,
+                                                                                           p=[0.4, 0.35, 0.25])
+    summary, _ = ev.target_drift_report(current, reference, threshold=0.05)
+    shares = [pd.Series(x).value_counts(normalize=True).reindex(["a", "b", "c"]).to_numpy() for x in (reference, current)]
+    assert summary["score"] == pytest.approx(jensenshannon(*shares), abs=1e-4)   # natural logarithm
+    assert summary["threshold"] == 0.05 and summary["drifted"] == (summary["score"] > 0.05)
+    lenient, _ = ev.target_drift_report(current, reference, threshold=0.5)
+    assert lenient["score"] == summary["score"] and not lenient["drifted"]
+    ref_n, cur_n = rng.normal(100, 15, 3000), rng.normal(104, 15, 2000)
+    numeric, _ = ev.target_drift_report(cur_n, ref_n, kind="numerical")
+    assert numeric["score"] == pytest.approx(wasserstein_distance(ref_n, cur_n) / np.std(ref_n), abs=1e-4)
     json.dumps(summary, allow_nan=False)
 
 
