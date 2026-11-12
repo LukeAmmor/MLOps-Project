@@ -64,6 +64,41 @@ def test_warm_loads_the_model(monkeypatch):
     assert "loaded now (load 81.2 s)" in preflight.check_ollama(warm=True)["detail"]
 
 
+@pytest.mark.parametrize("cut", [False, True])
+def test_the_warm_probe_accepts_an_answer_cut_after_its_one_token(monkeypatch, capsys, cut):
+    """Live, 2026-11-12: qwen answered "Reply with OK." in more than the one token asked for, the
+    client raised "reply cut at num_predict", and the preflight said FAIL although the model loaded."""
+    import io
+    import sys
+    import urllib.request
+
+    from agents import llm
+
+    reply = {"done_reason": "length" if cut else "stop", "load_s": 26.4}
+
+    class FakeChat:
+        url, model = "http://ollama:11434", "qwen3.5:9b"
+
+        @classmethod
+        def from_env(cls, **options):
+            assert options["num_predict"] == 1
+            return cls()
+
+        def runtime(self):
+            return {"ollama_version": "0.40.16", "model_digest": "56671c2ab938"}
+
+        def __call__(self, messages, tools, timeout):
+            if cut:
+                raise llm.LLMError("reply cut at num_predict (1 tokens)", reply)
+            return reply
+
+    monkeypatch.setattr(llm, "OllamaChat", FakeChat)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout: io.BytesIO(b'{"models": []}'))
+    monkeypatch.setattr(sys, "argv", ["-c", "warm"])
+    exec(preflight.OLLAMA_PROBE, {})
+    assert json.loads(capsys.readouterr().out)["warm_load_s"] == 26.4
+
+
 def test_a_service_that_does_not_answer_fails(monkeypatch):
     def refused(url, timeout=5):
         raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))

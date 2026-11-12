@@ -42,14 +42,19 @@ ROOT = Path(__file__).resolve().parent.parent
 # the model check and a warm-up load the model exactly as an agent call would.
 OLLAMA_PROBE = r"""
 import json, sys, urllib.request
-from agents.llm import OllamaChat
+from agents.llm import LLMError, OllamaChat
 from agents.recommend import NUM_CTX
 chat = OllamaChat.from_env(num_ctx=NUM_CTX, num_predict=1)
 out = chat.runtime()
 with urllib.request.urlopen(chat.url + "/api/ps", timeout=10) as r:
     out["loaded"] = any(m.get("name") == chat.model for m in json.load(r).get("models", []))
 if sys.argv[1] == "warm":
-    reply = chat([{"role": "user", "content": "Reply with OK."}], [], timeout=240)
+    try:
+        reply = chat([{"role": "user", "content": "Reply with OK."}], [], timeout=240)
+    except LLMError as e:   # one token asked for: an answer cut after it still loaded the model
+        if (e.reply or {}).get("done_reason") != "length":
+            raise
+        reply = e.reply
     out["warm_load_s"] = reply.get("load_s")
 print(json.dumps(out))
 """
