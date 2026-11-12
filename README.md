@@ -312,6 +312,11 @@ Licenses and citations checked on the UCI pages (and Crossref for the papers) on
   gives the number of rows.
 - Robustness is two fixed perturbations (noise, blanks), not an adversarial test. Blanks are tried only
   in the fields the model accepts empty; a model that refuses empty values is not tested for them.
+- The noise treats every numeric feature as a measurement, including a clock value. On Bike Sharing
+  (live test run 0b8eb5), HistGradientBoosting (RMSE 41.2) failed the robustness rule: +92% RMSE with
+  noise, +90% with blanks. An offline breakdown put it on `hr`, the hour of day (noise on hr alone
+  +91%, blanks in hr alone +65%). Ridge (RMSE 143.0) passed with +0.3% and +0.4% (run e464df). The RMSE
+  tolerance is relative, so it weighs hardest on the most accurate model. The values were not changed.
 - The release compares a canary with its own recorded outputs, not with the stable model's metrics
   (that comparison is made at the gate, on the test rows).
 - The leakage rule `sum_of_target` (two columns whose sum or difference equals the target) was added
@@ -320,8 +325,14 @@ Licenses and citations checked on the UCI pages (and Crossref for the papers) on
 **Agent**
 - A 9B local model makes mistakes. Examples seen in live runs: a cleaning option that kept leakage
   columns while its reason said they were dropped (now flagged as "keeps leakage-flagged columns"), and
-  a chat answer that misstated which model accepts empty fields. The number check catches unsupported
+  a chat answer that misstated which model accepts empty fields, a gate explanation saying the new model
+  "performs better than the production model" when its ROC AUC was lower (0.982 against 0.986583), and
+  cleaning plans that encode the target (refused by the catalog; on 2026-11-12 every option of a breast
+  cancer run did, so the step fell back to the full catalog). The number check catches unsupported
   numbers, not wrong claims in words. The person decides; the catalog and the checks are the floor.
+- On the Bike Sharing ingest step the model writes its options as a JSON string with stray text after
+  the list, and at temperature 0 the retry repeats the same answer word for word, so that step falls
+  back to the full catalog every time (three runs on 2026-11-12). Nothing is repaired.
 - Ollama on Windows sometimes stalls. An agent call that times out is retried once, then the step falls
   back to the full catalog (fail-safe).
 
