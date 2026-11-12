@@ -308,7 +308,12 @@ class Cleaning(Step):
         facts["missing_by_kind"] = missing_by_kind(features, set(facts["dropped_at_ingest"]))
         facts["impute_strategies_by_kind"] = {k: IMPUTE_BY_KIND[k] for k in facts["missing_by_kind"]}
         facts["booleans"] = booleans_of(features, set(facts["dropped_at_ingest"]))
-        summary = summarize(profile)
+        # Live, 2026-11-12: every cleaning option of a breast cancer run encoded the target (all refused).
+        facts["target_never_transformed"] = (f"The target {target['column']} is never transformed: it is what the "
+                                             "model predicts, not a feature, so no cleaning tool (impute, clip_outliers, "
+                                             "encode, scale, drop_columns) may list it; the catalog refuses a plan "
+                                             "that does.")
+        summary = summarize(profile) + "\n" + facts["target_never_transformed"]
         if facts["dropped_at_ingest"]:
             summary += f"\nLeft out of the model at ingest (the plan drops them first): {facts['dropped_at_ingest']}"
         summary += "\n" + "\n".join(_missing_lines(facts["missing_by_kind"]) + _boolean_lines(facts["booleans"]))
@@ -751,8 +756,14 @@ class Gate(Step):
         # qa may write reports/ but not read it back: a repeat attempt references what it would write
         ref = store_once(ctx.s3(), REPORTS_BUCKET, f"qa/{state['run_id']}/gate.json", data,
                          {"run-id": state["run_id"]}, "application/json", readable=False)
+        compared, production = result["facts"].get("versus_production"), result["facts"].get("production")
         summary = _lines(f"Gate {'PASSED' if result['passed'] else 'FAILED'} "
                          f"({result['gate']['path']}, sha256 {result['gate']['sha256'][:12]}).",
+                         f"Candidate against production: {compared['sentence']}" if compared else
+                         "Candidate against production: no model of this family is in production (a new family)."
+                         if production is None else
+                         f"Candidate against production: production model {production['run_id']} could not be compared "
+                         "(see no_worse_than_production).",
                          *[_rule_line(r) for r in result["rules"]],
                          "" if result["passed"] else "The gate is a hard floor: registration is not offered.")
         return result | {"report": ref}, summary, ref

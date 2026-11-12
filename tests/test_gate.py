@@ -65,8 +65,9 @@ def test_the_gate_file_is_valid_and_hashed(default):
     # Block P: the owner's values, fixed on 2026-11-12 before any result of these rules was seen
     assert rules["no_worse_than_production"] == {"enabled": True,
                                                  "margin": {"binary": 0.01, "multiclass": 0.01, "regression": 0.05}}
-    assert rules["robustness"] == {"enabled": True, "noise": 0.1, "missing": 0.1,
-                                   "max_drop": {"binary": 0.05, "multiclass": 0.05, "regression": 0.2}}
+    # robustness: redefined by the owner after the Block P live tests (same day): each perturbed score
+    # must still beat the baseline by the beats_baseline margin; no max_drop any more
+    assert rules["robustness"] == {"enabled": True, "noise": 0.1, "missing": 0.1}
     assert rules["target_drift"] == {"enabled": False, "max_score": 0.1}       # measured and shown, not a floor
     assert rules["group_gap"] == {"enabled": True, "max_gap": 0.05,
                                   "metric": {"binary": "roc_auc", "multiclass": "roc_auc_macro", "regression": "rmse"}}
@@ -166,18 +167,40 @@ def test_production_that_cannot_score_or_saw_the_test_rows(default):
         rule(seen, "no_worse_than_production")["detail"]
 
 
-@pytest.mark.parametrize("noise, missing, passed", [(0.76, 0.79, True), (0.749, 0.79, False), (0.8, 0.74, False)])
-def test_robustness_by_the_worst_drop(default, noise, missing, passed):
+@pytest.mark.parametrize("noise, missing, passed", [(0.76, 0.79, True), (0.55, 0.79, True), (0.549, 0.79, False),
+                                                   (0.8, 0.5, False)])
+def test_robustness_each_perturbed_score_must_still_beat_the_baseline(default, noise, missing, passed):
     result = gate.evaluate(default, facts(robustness=robust(noise=noise, missing=missing)))
-    assert status(result)["robustness"] is passed and rule(result, "robustness")["limit"] == 0.05
+    measured = rule(result, "robustness")
+    assert status(result)["robustness"] is passed and measured["limit"] == 0.55      # baseline 0.5 + margin 0.05
+    assert "must still beat the dummy_classifier baseline 0.5 by the beats_baseline margin" in measured["detail"]
+    assert measured["value"] == min(noise, missing)                                   # the worst perturbed score
 
 
-def test_robustness_for_a_regression_is_relative(default):
-    base = dict(task_type="regression", metric="rmse", baseline_model="dummy_regressor", model_score=10.0,
-                baseline_score=20.0, classes=None)
-    ok = gate.evaluate(default, facts(**base, robustness=robust("rmse", 10.0, 12.0, None)))
-    assert status(ok)["robustness"] is True and "20.0% higher" in rule(ok, "robustness")["detail"]
-    assert status(gate.evaluate(default, facts(**base, robustness=robust("rmse", 10.0, 12.01, None))))["robustness"] is False
+def test_robustness_with_a_perturbed_score_not_computed_fails(default):
+    uncomputed = robust()
+    uncomputed["noise"] |= {"score": None, "drop": None}
+    result = gate.evaluate(default, facts(robustness=uncomputed))
+    assert status(result)["robustness"] is False and rule(result, "robustness")["value"] is None
+    only_blanks = gate.evaluate(default, facts(robustness=robust(noise=None, missing=0.79)))   # no numeric feature
+    assert status(only_blanks)["robustness"] is True
+
+
+def test_robustness_for_a_regression_uses_the_baselines_rmse_bar_and_shows_the_rise(default):
+    base = dict(task_type="regression", metric="rmse", baseline_model="dummy_regressor", model_score=41.2,
+                baseline_score=186.0, classes=None)
+    # Bike Sharing, live test run 0b8eb5: RMSE 41.2 rose by 92% under noise, still far below the baseline's bar
+    ok = gate.evaluate(default, facts(**base, robustness=robust("rmse", 41.2, 79.18, 78.36)))
+    measured = rule(ok, "robustness")
+    assert status(ok)["robustness"] is True and measured["limit"] == 167.4 and measured["value"] == 79.18
+    assert "(92.1845% higher)" in measured["detail"] and "at most 167.4 needed (10.0% below the baseline)" in measured["detail"]
+    failed = gate.evaluate(default, facts(**base, robustness=robust("rmse", 41.2, 167.5, 78.36)))
+    assert status(failed)["robustness"] is False and failed["passed"] is False
+
+
+def test_robustness_without_a_baseline_score_fails(default):
+    result = gate.evaluate(default, facts(baseline_score=None))
+    assert status(result)["robustness"] is False and "baseline score could not be computed" in rule(result, "robustness")["detail"]
 
 
 def test_robustness_not_measured_or_measured_under_another_gate_file_fails(default):
@@ -212,7 +235,7 @@ def test_target_drift_is_shown_when_off_and_a_floor_when_switched_on(default):
     (lambda c: c["rules"]["no_worse_than_production"]["margin"].update(regression=1), "no_worse_than_production.margin"),
     (lambda c: c["rules"]["robustness"].update(noise=0), "robustness.noise"),
     (lambda c: c["rules"]["robustness"].update(missing=1), "robustness.missing"),
-    (lambda c: c["rules"]["robustness"]["max_drop"].pop("binary"), "one value for each"),
+    (lambda c: c["rules"]["robustness"].update(max_drop={"binary": 0.05}), "robustness: expected the keys"),
     (lambda c: c["rules"]["target_drift"].update(max_score=0), "target_drift.max_score"),
     (lambda c: c["rules"]["target_drift"].pop("max_score"), "target_drift: expected the keys"),
     (lambda c: c.update(version=2), "version: 1"),
@@ -238,3 +261,29 @@ def test_gate_facts_are_measured_from_the_tables():
     assert f["production"] is None and f["target_drift"] is None and f["robustness"] is None and f["test_rows"] == 2
     f = gate.gate_facts(state, clean, clean, clean, production={"run_id": "r"}, drift={"score": 0.0})
     assert f["production"] == {"run_id": "r"} and f["target_drift"] == {"score": 0.0} and f["model_metrics"] == {"roc_auc": 0.9}
+
+
+@pytest.mark.parametrize("metric, candidate, score, words", [
+    ("roc_auc", 0.982, 0.986583, "The candidate is worse than production model R on roc_auc by 0.004583 "
+                                 "(0.982 against 0.986583; higher is better)."),   # the breast cancer live run
+    ("roc_auc", 0.99, 0.98, "The candidate is better than production model R on roc_auc by 0.01 (0.99 against 0.98; "
+                            "higher is better)."),
+    ("rmse", 41.2, 40.0, "The candidate is worse than production model R on rmse by 1.2 (41.2 against 40.0; "
+                         "lower is better)."),
+    ("rmse", 39.5, 40.0, "The candidate is better than production model R on rmse by 0.5 (39.5 against 40.0; "
+                         "lower is better)."),
+    ("roc_auc", 0.9, 0.9, "The candidate equals production model R on roc_auc (0.9)."),
+])
+def test_the_comparison_with_production_is_said_by_the_code(metric, candidate, score, words):
+    compared = gate.versus_production(metric, candidate, {"run_id": "R", "score": score})
+    assert compared["sentence"] == words and compared["difference"] == round(candidate - score, 6)
+    assert gate.versus_production(metric, candidate, None) is None                       # a new family
+    assert gate.versus_production(metric, candidate, {"run_id": "R", "error": "cannot score"}) is None
+
+
+def test_the_comparison_opens_the_rules_detail(default):
+    measured = facts(model_score=0.982, production=production(0.986583))
+    measured["versus_production"] = gate.versus_production("roc_auc", 0.982, measured["production"])
+    detail = rule(gate.evaluate(default, measured), "no_worse_than_production")["detail"]
+    assert detail.startswith("The candidate is worse than production model agentic-20261110T191219Z-70d268 on roc_auc "
+                             "by 0.004583")

@@ -605,9 +605,7 @@ def test_a_regression_dataset_goes_through_the_same_graph(setup):
     script = [("cleaning", "cleaning_plan", {
                   "row_operations": [{"tool": "drop_missing_target", "params": {"target": "price"}}],
                   "transforms": [{"tool": "encode", "params": {"columns": ["district"], "method": "onehot"}}]}),
-              # ridge: it accepts only the encoded district empty. A boosted model accepts every field empty,
-              # and blanking a tenth of rooms (which sets the price) fails the robustness rule (+110% RMSE).
-              ("split", "split", {}), ("model", "ridge", {}),
+              ("split", "split", {}), ("model", "hist_gradient_boosting_regressor", {}),
               ("train", "train_and_evaluate", {}), ("gate", "approve_registration", {}),
               ("registry", "register_candidate", {}), ("release", "deploy_canary", {}),
               ("promote", "promote_model", {})]
@@ -617,6 +615,12 @@ def test_a_regression_dataset_goes_through_the_same_graph(setup):
     summary = {r["step"]: r["result"]["summary"] for r in view["audit"]}
     assert summary["cleaning"]["row_operations"][0]["removed_by_reason"] == {"missing": 0, "not_a_number": 1}
     assert summary["train"]["metrics"]["r2"] > 0.8 and summary["split"]["stratified"] is False
+    # Blanking a tenth of rooms (which sets the price) more than doubles the RMSE, but the model still
+    # beats the baseline by the margin: the robustness rule as redefined after the Block P live tests.
+    stored = json.loads(runner.s3.get_object(Bucket="reports", Key=f"qa/{RUN_A}/gate.json")["Body"].read())["gate"]
+    robust = next(r for r in stored["rules"] if r["rule"] == "robustness")
+    measured = stored["facts"]["robustness"]
+    assert robust["passed"] is True and measured["missing"]["drop"] > 1.0 and robust["value"] <= robust["limit"]
 
 
 # --- Block N: the canary and the promotion ---------------------------------------------------------
@@ -887,6 +891,9 @@ def test_the_gate_compares_with_the_familys_production_model_on_the_same_test_ro
     assert rules["no_worse_than_production"]["passed"] is (inner["model_score"] >= production["score"] - 0.01)
     assert f"vs {production['score']} for the production model {RUN_A} (family churn)" in \
         rules["no_worse_than_production"]["detail"]
+    compared = inner["versus_production"]
+    assert compared["direction"] in ("better", "worse", "equal") and compared["production"] == production["score"]
+    assert f"Candidate against production: {compared['sentence']}" in view["pending"]["payload"]["summary"]
     drift = inner["target_drift"]
     assert drift["reference_run"] == RUN_A and drift["method"] == "jensenshannon" and 0 <= drift["score"] < 1
     assert set(drift["current_shares"]) == {"no", "yes"} and rules["target_drift"]["value"] == drift["score"]
@@ -1116,6 +1123,21 @@ def leaky_script() -> dict:
     return AGENT_SCRIPT | {"cleaning": {"analysis": "renewal_status repeats the target.", "options": [
         {"option": "cleaning_plan", "params": keeps, "reason": "Encodes every label."},
         {"option": "cleaning_plan", "params": drops, "reason": "Drops the column that repeats the target."}]}}
+
+
+def test_the_cleaning_facts_say_the_target_is_never_transformed(setup):
+    """Live, 2026-11-12 (breast cancer test run d75439): every cleaning option encoded the target."""
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, SCRIPT[:1])
+    payload = run.read("view.json")["pending"]["payload"]
+    assert payload["step"] == "cleaning"
+    sentence = ("The target churn is never transformed: it is what the model predicts, not a feature, so no cleaning "
+                "tool (impute, clip_outliers, encode, scale, drop_columns) may list it; the catalog refuses a plan "
+                "that does.")
+    assert payload["facts"]["target_never_transformed"] == sentence and sentence in payload["summary"]
 
 
 def test_the_cleaning_facts_say_how_each_boolean_is_read():

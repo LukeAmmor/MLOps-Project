@@ -52,7 +52,7 @@ def validate_config(config: dict) -> dict:
     if not isinstance(rules, dict) or set(rules) != set(RULES):
         raise GateConfigError(f"rules: exactly {list(RULES)} (each may be switched off), got {sorted(rules or {})}")
     expected = {"beats_baseline": {"enabled", "margin"}, "no_worse_than_production": {"enabled", "margin"},
-                "robustness": {"enabled", "noise", "missing", "max_drop"}, "min_rows": {"enabled", "value"},
+                "robustness": {"enabled", "noise", "missing"}, "min_rows": {"enabled", "value"},
                 "max_missing_rate": {"enabled", "value"}, "target_present": {"enabled"},
                 "group_gap": {"enabled", "metric", "max_gap"}, "target_drift": {"enabled", "max_score"}}
     for name, keys in expected.items():
@@ -75,7 +75,6 @@ def validate_config(config: dict) -> dict:
     _per_task(rules["beats_baseline"]["margin"], "beats_baseline.margin", fraction("beats_baseline.margin"))
     _per_task(rules["no_worse_than_production"]["margin"], "no_worse_than_production.margin",
               fraction("no_worse_than_production.margin"))
-    _per_task(rules["robustness"]["max_drop"], "robustness.max_drop", fraction("robustness.max_drop"))
     _per_task(rules["group_gap"]["metric"], "group_gap.metric", metric)
     for key in ("noise", "missing"):
         v = rules["robustness"][key]
@@ -157,7 +156,25 @@ def gate_facts(state: dict, clean, train, test, production: dict | None = None, 
         facts["classes"] = labels
         facts["classes_missing_in_train"] = sorted(set(labels) - set(train[target].dropna().astype(str)))
         facts["classes_missing_in_test"] = sorted(set(labels) - set(test[target].dropna().astype(str)))
+    facts["versus_production"] = versus_production(facts["metric"], facts["model_score"], production)
     return facts
+
+
+def versus_production(metric: str, candidate, production: dict | None) -> dict | None:
+    """The comparison with the family's production model in words, computed here so the agent copies
+    it instead of judging it (live, 2026-11-12: an explanation said "better" for 0.982 against
+    0.986583). None for a new family or when production could not score the rows."""
+    if not production or production.get("error") or not (_number(candidate) and _number(production.get("score"))):
+        return None
+    score, higher = production["score"], higher_is_better(metric)
+    difference = round(candidate - score, 6)
+    direction = "equal" if difference == 0 else ("better" if (difference > 0) == higher else "worse")
+    who = f"production model {production['run_id']}"
+    sentence = (f"The candidate equals {who} on {metric} ({candidate})." if direction == "equal" else
+                f"The candidate is {direction} than {who} on {metric} by {abs(difference)} ({candidate} against "
+                f"{score}; {'higher' if higher else 'lower'} is better).")
+    return {"metric": metric, "candidate": candidate, "production": score, "difference": difference,
+            "direction": direction, "sentence": sentence}
 
 
 def _rule(name, enabled, passed, value, limit, detail) -> dict:
@@ -176,22 +193,16 @@ def evaluate(gate: dict, facts: dict) -> dict:
     rule = rules["beats_baseline"]
     margin, metric = rule["margin"][task], facts["metric"]
     model, base = facts["model_score"], facts["baseline_score"]
-    if not (_number(model) and _number(base)):
+    bar = _baseline_bar(metric, base, margin)
+    if not (_number(model) and bar):
         out.append(_rule("beats_baseline", rule["enabled"], False, model, None,
                          f"{metric} could not be computed for the model or the baseline"))
-    elif higher_is_better(metric):
-        limit = round(base + margin, 6)
-        out.append(_rule("beats_baseline", rule["enabled"], model >= limit, model, limit,
-                         f"{metric} {model} vs {facts['baseline_model']} {base}: at least {limit} needed "
-                         f"(baseline + {margin})"))
     else:
-        limit = round(base * (1 - margin), 6)
-        out.append(_rule("beats_baseline", rule["enabled"], model <= limit, model, limit,
-                         f"{metric} {model} vs {facts['baseline_model']} {base}: at most {limit} needed "
-                         f"({round(margin * 100, 4)}% below the baseline)"))
+        out.append(_rule("beats_baseline", rule["enabled"], bar["beats"](model), model, bar["limit"],
+                         f"{metric} {model} vs {facts['baseline_model']} {base}: {bar['needed']}"))
 
     out.append(_production_rule(rules["no_worse_than_production"], facts, task))
-    out.append(_robustness_rule(rules["robustness"], facts, task, gate["sha256"]))
+    out.append(_robustness_rule(rules["robustness"], facts, gate["sha256"], bar))
 
     rule = rules["min_rows"]
     out.append(_rule("min_rows", rule["enabled"], facts["rows_after_cleaning"] >= rule["value"],
@@ -256,15 +267,17 @@ def _production_rule(rule: dict, facts: dict, task: str) -> dict:
     overlap = production.get("overlap_rows") or 0
     seen = (f"; {overlap} of these {facts['test_rows']} test rows were in the production model's training rows, so "
             "its score is optimistic" if overlap else "")
+    said = (facts.get("versus_production") or {}).get("sentence")
+    said = f"{said} " if said else ""
     if higher_is_better(metric):
         limit = round(score - margin, 6)
         return _rule(name, rule["enabled"], model >= limit, model, limit,
-                     f"{metric} {model} vs {score} for the {who} on the same {facts['test_rows']} test rows: at least "
-                     f"{limit} needed (production - {margin}){seen}")
+                     f"{said}{metric} {model} vs {score} for the {who} on the same {facts['test_rows']} test rows: "
+                     f"at least {limit} needed (production - {margin}){seen}")
     limit = round(score * (1 + margin), 6)
     return _rule(name, rule["enabled"], model <= limit, model, limit,
-                 f"{metric} {model} vs {score} for the {who} on the same {facts['test_rows']} test rows: at most "
-                 f"{limit} needed ({round(margin * 100, 4)}% above production){seen}")
+                 f"{said}{metric} {model} vs {score} for the {who} on the same {facts['test_rows']} test rows: "
+                 f"at most {limit} needed ({round(margin * 100, 4)}% above production){seen}")
 
 
 def _drop_words(metric: str, drop) -> str:
@@ -276,32 +289,54 @@ def _drop_words(metric: str, drop) -> str:
     return f"{round(drop * 100, 4)}% higher" if drop >= 0 else f"{round(-drop * 100, 4)}% lower"
 
 
-def _robustness_rule(rule: dict, facts: dict, task: str, gate_sha256: str) -> dict:
-    name, limit, measured = "robustness", rule["max_drop"][task], facts["robustness"]
+def _baseline_bar(metric: str, base, margin: float) -> dict | None:
+    """The bar a score must clear to beat the Dummy baseline by the margin (beats_baseline; the
+    robustness rule holds each perturbed score to the same bar). None without a baseline score."""
+    if not _number(base):
+        return None
+    if higher_is_better(metric):
+        limit = round(base + margin, 6)
+        return {"limit": limit, "beats": lambda v: _number(v) and v >= limit,
+                "needed": f"at least {limit} needed (baseline + {margin})"}
+    limit = round(base * (1 - margin), 6)
+    return {"limit": limit, "beats": lambda v: _number(v) and v <= limit,
+            "needed": f"at most {limit} needed ({round(margin * 100, 4)}% below the baseline)"}
+
+
+def _robustness_rule(rule: dict, facts: dict, gate_sha256: str, bar: dict | None) -> dict:
+    """Under each perturbation measured at the train step, the model must still beat the Dummy
+    baseline by the beats_baseline margin (the baseline reads no feature, so its score does not
+    change). The drop against the untouched rows is shown as information only. Redefined on
+    2026-11-12 after the Block P live tests (configs/quality_gate.yaml)."""
+    name, measured = "robustness", facts["robustness"]
+    limit = bar["limit"] if bar else None
     if not measured:
         return _rule(name, rule["enabled"], False, None, limit, "not measured at the train step")
     if measured["settings"]["gate_sha256"] != gate_sha256:
         return _rule(name, rule["enabled"], False, None, limit,
                      f"measured at the train step under another gate file ({measured['settings']['gate_sha256'][:12]})")
-    metric, parts, drops = measured["metric"], [], []
+    metric, parts, scores = measured["metric"], [], []
     if measured.get("noise"):
         n = measured["noise"]
         parts.append(f"with noise ({n['share_of_std']} x std) on {len(n['columns'])} numeric columns {n['score']} "
                      f"({_drop_words(metric, n['drop'])})")
-        drops.append(n["drop"])
+        scores.append(n["score"])
     if measured.get("missing"):
         m = measured["missing"]
         parts.append(f"with {m['share']} of the cells blanked in {len(m['columns'])} fields the model accepts empty "
                      f"{m['score']} ({_drop_words(metric, m['drop'])})")
-        drops.append(m["drop"])
-    if not drops:
+        scores.append(m["score"])
+    if not scores:
         return _not_applicable(name, rule, None, limit, "no numeric feature to add noise to and no field the model "
                                                         "accepts empty")
-    worst = None if any(d is None for d in drops) else max(drops)
-    allowed = f"at most {limit}" if higher_is_better(metric) else f"at most {round(limit * 100, 4)}% higher"
-    return _rule(name, rule["enabled"], worst is not None and worst <= limit, worst, limit,
-                 f"{metric} {measured['clean_score']} on the test rows; " + "; ".join(parts) +
-                 f"; worst {_drop_words(metric, worst)}, {allowed}")
+    head = f"{metric} {measured['clean_score']} on the test rows; " + "; ".join(parts)
+    if bar is None:
+        return _rule(name, rule["enabled"], False, None, None, head + "; the baseline score could not be computed")
+    computable = all(_number(v) for v in scores)
+    worst = (min(scores) if higher_is_better(metric) else max(scores)) if computable else None
+    return _rule(name, rule["enabled"], computable and all(bar["beats"](v) for v in scores), worst, limit,
+                 head + f"; under each perturbation the model must still beat the {facts['baseline_model']} baseline "
+                        f"{facts['baseline_score']} by the beats_baseline margin: {bar['needed']}, worst {worst}")
 
 
 def _drift_rule(rule: dict, facts: dict) -> dict:
