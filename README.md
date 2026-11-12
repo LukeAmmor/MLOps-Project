@@ -1,579 +1,489 @@
 # Agentic MLOps pipeline for any tabular dataset
 
-Final project for the Cloud & IA course at Université Mundiapolis, to be extended into a research paper.
+Final project for the Cloud & IA course at Université Mundiapolis, to be extended into a research paper
+on human-agent collaboration in MLOps.
 
-**Direction since Nov 5, 2026:** one agentic MLOps pipeline that works on any tabular CSV (binary or
-multiclass classification, regression), with a human approver at every step. Each step follows the same
-five stages: PROFILE (deterministic pandas facts), RECOMMEND (an LLM agent ranks 2 to 3 options from a
-typed tool catalog), DECIDE (the human picks, edits or asks the agent), EXECUTE (the approved tool runs),
-RECORD (write-once audit log and MLflow). If the agent fails, the human decides from the profile and the
-full catalog. The full brief is [`CLAUDE.md`](CLAUDE.md).
+You give it a CSV file. It takes it from raw data to a model serving predictions on Kubernetes, in nine
+steps: ingest, cleaning, split, model, train, gate, registry, release, promote. **The same code handles
+any tabular dataset** (binary or multiclass classification, regression): nothing in it names a column of
+a particular dataset. At **every step a person decides**. A local LLM agent reads the facts the code
+computed and proposes ranked options from a fixed catalog of tools. The person chooses, edits, asks the
+agent questions, or stops the run. Only tools from the catalog ever execute, and only after the person's
+decision. If the agent fails, the step still works: the person decides from the facts and the full
+catalog.
 
-**Where it stands:** Phase 6 restructured the repository (Block 0 inventory:
-[`docs/phase6_block0_inventory.md`](docs/phase6_block0_inventory.md); Block 1: the old pipelines removed,
-the shared infrastructure moved). Phase 7 built the generic core: ingest and profiling, the tool catalog,
-the LangGraph graph with a human decision at each step (Blocks I to K), and the step agents with the
-generic quality gate (Block L): at each step an agent recommends 2 to 3 catalog options with reasons, or
-explains the results, and the person decides from the command line (Streamlit in Block M). The shared infrastructure runs as before: storage
-with per-step identities, write-once records, registry, human approval, the canary release on
-Kubernetes, CI and notifications.
+The contrast this project argues for (a slide, not code): a hand-written "classic" pipeline encodes one
+dataset's decisions in its code and must be rewritten for the next dataset. Here the decisions are made
+per run, by a person helped by an agent, and every decision is recorded.
 
-Demonstration dataset so far: [UCI Default of Credit Card Clients](https://archive.ics.uci.edu/dataset/350)
-(30,000 rows, CC BY 4.0). It is never committed; it lives in `~/data` and in the `raw-data` bucket.
+Contents: [Architecture](#architecture) · [The five stages of every step](#the-five-stages-of-every-step) ·
+[Getting started](#getting-started) · [Running the demo](#running-the-demo) · [Datasets](#datasets) ·
+[Known limits](#known-limits) · [Reference](#reference) (layout, access model, graph, release, CI/CD,
+interface, agents, design choices, tests, history)
 
-## Status
+## Architecture
 
-- [x] Phase 6, Block 0: tag `classic-final`, inventory of the old code and its credit-dataset assumptions
-- [x] Phase 6, Block 1: classic and agentic pipelines removed (kept at tags), shared infrastructure moved
-  to `host/` and `pipeline/tasks.py`, one fixed canary rule for every release, workflows only for the owner
-- [ ] Phase 7: generic core
-  - [x] Block I: ingest any CSV, deterministic profile (column kinds the person may retype, task type,
-    leakage, issues), stored by SHA-256
-  - [x] Block J: tool catalog with typed parameters (row operations, split, fitted transforms, models
-    and Dummy baselines, metrics)
-  - [x] Block K: the pipeline as a LangGraph graph that waits for a person in a saved checkpoint, see
-    [Pipeline graph](#pipeline-graph)
-  - [x] Block L: step agents (recommend only, validated, fail-safe), number check, chat backend, generic quality gate
-- [ ] Phase 8: interface and serving (M, N); Phase 9: generality and evidence (O); Phase 10: delivery
+```mermaid
+flowchart TB
+  human(("Approver"))
+  subgraph win["Windows"]
+    ollama["Ollama · qwen3.5:9b on the GPU"]
+  end
+  subgraph wsl["WSL2 Ubuntu · host side: standard library, no credentials"]
+    runner["GitHub Actions runner<br/>Tests · Pipeline · Release workflows"]
+    watcher["host.watcher --interface<br/>starts one container per step"]
+    cli["host.runs · host.decide · host.release<br/>host.preflight · host.demo_reset"]
+  end
+  subgraph docker["Docker · compose project mlops"]
+    ui["approval-ui · Streamlit :8501"]
+    relay["relay"]
+    subgraph steps["step containers · one storage identity each"]
+      data["data"]
+      training["training"]
+      qa["qa"]
+      registry["registry"]
+      release["release + kubectl"]
+    end
+    recorder["recorder · write-only"]
+    state[("mlops-graph-state<br/>LangGraph checkpoints, SQLite")]
+    s3[("RustFS :9000<br/>raw-data · processed-data · models<br/>reports · interface")]
+    mlflow["MLflow :5000"]
+    images["image registry :5001"]
+  end
+  subgraph k8s["Kubernetes · docker-desktop · namespace model-serving"]
+    api1["model-api-1 :8080"]
+    api2["model-api-2 :8081"]
+    api3["model-api-3 :8082"]
+  end
+  discord["Discord"]
 
-Old direction (classic vs agentic comparison on the credit dataset), closed on Nov 5, 2026. Its code is
-at tag `classic-final` (agents as frozen for Phase 5: `agents-frozen-v1`); its logs and results stay in
-`experiments/`:
+  human --> ui
+  runner -->|"start request"| watcher
+  cli --> watcher
+  watcher -->|"docker compose run"| steps
+  watcher --> relay
+  watcher --> recorder
+  watcher -->|"build, push serving image"| images
+  watcher -->|"waiting for a decision"| discord
+  ui <-->|"uploads, decisions, run state"| s3
+  ui -->|"chat"| ollama
+  relay <--> s3
+  steps --- state
+  steps --> s3
+  steps -->|"RECOMMEND"| ollama
+  training --> mlflow
+  registry --> mlflow
+  recorder -->|"audit records"| s3
+  recorder --> mlflow
+  release -->|"namespaced token"| k8s
+  k8s -->|"pull by digest"| images
+```
 
-- [x] Phase 1: core services (RustFS object storage, MLflow tracking), smoke tests, LLM tool-calling check
-- [x] Phase 2: classic pipeline
-  - [x] Block A: containerised runtime, per-step identities and least-privilege access
-  - [x] Block B: datasets (canonical table, fixed holdout, v1/v2) and five fault scenarios, see [`experiments/scenarios.md`](experiments/scenarios.md)
-  - [x] Block C: quality gate (`configs/quality_gate.yaml`, rules switchable, an ablation gate until Phase 6), with the scenario mapping kept out of the pipeline image
-  - [x] Block D: shared tools, classic pipeline, run records, baseline runs (results in [`experiments/scenarios.md`](experiments/scenarios.md#classic-pipeline-runs-block-d))
-  - [x] Block E: tool-calling evaluation (five agent-like tools, single and multi turn, thinking on/off; results in [`experiments/toolcall_eval.md`](experiments/toolcall_eval.md))
-- [x] Phase 3: completing the classic pipeline
-  - [x] Block F: model API, canary release on Kubernetes with automatic and manual rollback, deployment reports (see [Release](#release-kubernetes); runs in [`experiments/deployments.md`](experiments/deployments.md))
-  - [x] Block G: CI/CD on a self-hosted runner and Discord notifications (see [CI/CD](#cicd-github-actions); runs in [`experiments/ci.md`](experiments/ci.md))
-  - [x] Block H: approval interface (replaced by the Block M [interface](#interface); live check in [`experiments/approval_ui.md`](experiments/approval_ui.md))
-- [x] Phase 4: agentic pipeline (see [Agent framework](#agent-framework); runs in [`experiments/agentic.md`](experiments/agentic.md))
-  - [x] Block I: agent framework (LangGraph loop, fail closed, gate floor, visibility), data agent, smoke runs
-  - [x] Block J: training and QA agents, approval summary, concerns in the interface and on Discord, smoke runs
-  - [x] Block K: release agent, integration (Pipeline workflow input, pipeline and agents' reasons in the interface), smoke runs through approval and release
-- [x] Phase 5: pre-registered comparison, 140 pipeline runs and 30 releases (tag `phase5-preregistration`; report in [`experiments/results/phase5/analysis/report.md`](experiments/results/phase5/analysis/report.md))
-
-## Layout
-
-| Path | Content |
+| Part | What it is |
 |---|---|
-| `infra/` | Compose stack, MLflow, pipeline and release images, IAM policies, bootstrap jobs, Kubernetes namespace and release identity (`k8s/`) |
-| `configs/` | Declarative settings: `quality_gate.yaml` (the generic gate: beats the Dummy baseline by a margin, minimum rows, maximum missing rate, target present, optional group gap); `phase5/quality_gate.yaml` (the Phase 5 study gate, unchanged) |
-| `pipeline/` | Code that runs in the step containers: `tasks.py`, the container entry point (`python -m pipeline.tasks <task>`): the data tasks (ingest, profile), the registry tasks (register, record the gate decision, approve) and the release tasks; `ingest.py` (read any CSV, refuse what cannot be taken, store the file by SHA-256), `profiling.py` (deterministic profile: column kinds, target task type, leakage, issues, compact agent summary); `catalog/`, the tool catalog (everything the pipeline may execute, with typed parameters: row operations, split, fitted transforms, models and Dummy baselines, metrics, and each step's decision options); `steps.py` (the eight steps: facts, options, checks, execution) and `flow.py` (the LangGraph graph, its SQLite checkpoints, the tasks advance and check_decision) |
-| `host/` | Host side, standard library only, no credentials: `containers.py` (starts one-shot step containers, image build, recorder, who started it), `release.py` (release command), `approve.py` (human approval command), `notify.py` (Discord messages and CI job summaries); the graph's host side: `runs.py` (run folders, start, status, show, retry), `watcher.py` (starts the container that continues a run), `decide.py` (a person's decision, checked then filed; `--custom` logs a request no catalog option does), `chat.py` (a question to the agent at a pause) |
-| `agents/` | `recommend.py` (the step agents: one recommender, step instructions in `prompts/`, validation, fail-safe, chat), `numbers.py` (flags numbers in an agent's text that it was not given), `llm.py` (Ollama client, the fixed LLM settings), `loop.py` (LangGraph tool loop that fails closed; kept, unused by the step agents) |
-| `tools/` | Shared tools: `storage`, `datasets`, `run_record`, `audit` (one record per decision), `registry`, `approval` (the one approval path), `release`, `model_file`; credit-dataset tools made generic in place during Phase 7: `data`, `training`, `evaluation`, `quality_gate` |
-| `serving/` | FastAPI model API (`app.py`), its image (one approved model baked in), and deliberately broken variants for the failing-deployment scenarios (`faults/`) |
-| `approval_ui/` | Streamlit interface (Block M): `pages.py` (Runs, Decision, History), `view.py` (wording), `editor.py` (parameter editor from the catalog), `agent_chat.py`, `store.py` (the mailbox, its only storage) |
-| `.github/workflows/` | CI/CD on the self-hosted runner, every job for the owner only: `tests.yml` (every push), `release.yml` (started by hand) |
-| `experiments/` | History of the old direction: logs (`*.md`), results, dataset design (`datasets.yaml`), manifests, `canary_routing_probe.py`. Not in the pipeline image; mounted only into `setup` and `unit-tests` |
-| `docs/` | Restructure notes and report material |
-| `tests/` | Unit tests (tools, tasks, host, release, agent framework with a deterministic fake LLM, approval interface, workflows), access and isolation tests, runtime compatibility, smoke tests |
+| Step containers | One image (Python 3.13, `infra/pipeline/Dockerfile`), started once per step by the watcher, each with **only its own credentials**. Only `release` holds a Kubernetes credential (one namespace) and kubectl |
+| Graph | LangGraph (`pipeline/flow.py`, `pipeline/steps.py`). At each decision the graph saves a checkpoint and the container exits: a run can wait hours, survive a reboot, and resume in another container |
+| Agents | One recommender (`agents/recommend.py`), one prompt file per step (`agents/prompts/`), Ollama `qwen3.5:9b`, thinking off, temperature 0, seed 2026, context 8192. Output by tool calling, validated against the catalog |
+| Storage | RustFS (S3), versioned buckets, datasets stored by SHA-256, write-once records (`If-None-Match: *`) |
+| Tracking | MLflow with basic auth and proxied artifacts: training runs, and every audit record (experiment `pipeline-audit`) |
+| Interface | Streamlit (`approval_ui/`), the human in the loop. It has no Docker and no host access: it reads the runs' state and writes decisions through a storage mailbox |
+| Serving | FastAPI (`serving/app.py`) that builds its request model from the schema saved with the model; the model file is baked into the image and checked by SHA-256 at startup |
+| Release | Canary on Kubernetes (3 stable pods : 1 canary). Any failed check rolls back automatically; promotion needs the person |
+| CI/CD | GitHub Actions on a self-hosted runner in WSL: tests on every push, a Pipeline workflow that starts a run, a Release workflow for rollback and retire |
+| Notifications | Discord: a run waiting for a decision, a failure, a finish, every release |
 
-## Running it
+## The five stages of every step
 
-All commands run in WSL Ubuntu from the repository root.
+Every step has the same five stages, so a person learns the pattern once:
+
+```mermaid
+flowchart LR
+  P["1 PROFILE<br/>pandas computes the facts"] --> R["2 RECOMMEND<br/>agent ranks 2 to 3 catalog options,<br/>one reason each"]
+  R --> D{"3 DECIDE<br/>the person"}
+  D -->|"choose, edit, or another catalog option"| E["4 EXECUTE<br/>the approved tool, validated parameters"]
+  D -->|"chat: explain, re-rank, never execute"| R
+  D -->|"custom request"| U["logged as unsupported, not executed"]
+  E --> C["5 RECORD<br/>write-once audit record + MLflow"]
+  R -.->|"LLM error, timeout or invalid output"| F["fail-safe: full catalog, unranked"] --> D
+```
+
+1. **PROFILE** (deterministic): pandas code computes the facts: missing rates, duplicates, column kinds,
+   outliers, cardinality, class balance, suspected leakage, exact split sizes, metrics. The LLM never
+   computes a number.
+2. **RECOMMEND** (agent): the agent reads a compact summary of the facts, the step's catalog and the
+   earlier decisions, and returns an analysis and 2 to 3 ranked options, each a catalog tool with typed
+   parameters and a one-sentence reason. Invalid options are dropped with the reason; every number in its
+   text is checked against the facts and flagged if not found. Explaining steps (train, gate, registry,
+   release, promote) get an explanation instead of options.
+3. **DECIDE** (person): pick an option, edit its parameters, pick any other catalog option, chat with the
+   agent (it may explain or re-rank, never execute), make a custom request (logged as unsupported, not
+   executed), or stop the run.
+4. **EXECUTE** (deterministic): the chosen tool runs with validated parameters, in the step's container,
+   after a second check against the data.
+5. **RECORD**: facts summary, the agent's options and reasons, the person's choice, `followed_agent`
+   (yes, no, edited, no_recommendation, custom), the chat, the result, the prompt's SHA-256, the model
+   digest and the agent's raw answer. Written once to `reports/runs/<run>/audit/` and logged to MLflow.
+
+The nine steps:
+
+| # | Step | Container (identity) | The person decides |
+|---|---|---|---|
+| 1 | ingest | data | target column, task type, columns to retype or leave out (IDs, constants, suspected leakage), an optional sensitive attribute |
+| 2 | cleaning | data | the cleaning plan: row operations on the full data before the split (drop duplicates, drop rows without a target), and fitted transforms placed inside the scikit-learn Pipeline, fitted on the training rows only (impute, clip outliers, encode, scale, drop columns) |
+| 3 | split | data | the test share (stratified for classification, seed 2026) |
+| 4 | model | training | LogisticRegression, RandomForest or HistGradientBoosting (their regressors for regression: Ridge, RandomForestRegressor, HistGradientBoostingRegressor), class weights |
+| 5 | train | training | train and evaluate: preprocessing and model saved as one skops Pipeline, Dummy baseline, metrics (ROC AUC or macro ROC AUC, F1 macro, balanced accuracy; RMSE, MAE, R²), per-group metrics, confusion matrix |
+| 6 | gate | qa | approve registration, offered only if the gate passed (`configs/quality_gate.yaml`: beats the Dummy baseline by a margin, minimum rows, maximum missing rate, target present, optional group gap). The gate is a hard floor |
+| 7 | registry | registry | register the candidate (production does not change) |
+| 8 | release | release | deploy: a canary beside the model of the same family, or a new family on a free endpoint, as the step says. Any failed check rolls back automatically |
+| 9 | promote | release, then registry | promote the canary to all pods, or refuse with a reason |
+
+## Getting started
+
+Everything runs on one Windows PC: WSL2 Ubuntu for the code, Docker Desktop for the containers and
+Kubernetes, Ollama on Windows for the GPU. All commands below run in WSL from the repository root.
+
+### Prerequisites
+
+- Windows with WSL2 Ubuntu and **Docker Desktop** with WSL integration and its built-in **Kubernetes**
+  enabled (context `docker-desktop`).
+- **Ollama** on Windows with the model pulled: `ollama pull qwen3.5:9b`. Containers reach it at
+  `http://host.docker.internal:11434`; Ubuntu itself does not need to (WSL stays in NAT mode).
+- Python 3 in WSL (the host side uses only the standard library) and `kubectl` (Docker Desktop provides it).
+- Optional: a GitHub Actions self-hosted runner in `~/actions-runner` for CI, a Discord webhook URL.
+- About 12 GB of RAM for WSL; datasets up to about 100,000 rows.
+
+### First time
 
 ```bash
-# First time (and after pulling a phase that adds secrets): create or complete .env
-python3 infra/init_env.py
-
-# Start core services; init jobs create buckets, RustFS users and MLflow users
+python3 infra/init_env.py            # creates .env with every generated secret (gitignored)
+                                     # optional: add DISCORD_WEBHOOK_URL=... to .env by hand
 docker compose --env-file .env -f infra/docker-compose.yml up -d --build --wait
+                                     # RustFS, MLflow, image registry; jobs create buckets, users, policies
+python3 infra/k8s/setup_cluster.py   # namespace model-serving, the three endpoints, the release identity
+                                     # (admin context, once; writes the release token into .env)
+tests/run_access_tests.sh            # proves each identity can do what it must and nothing else
+```
 
-# A pipeline run. The watcher moves runs forward; stop it any time, nothing is lost. It posts on
-# Discord when a run waits for a person, fails or finishes, if DISCORD_WEBHOOK_URL is set
-python3 -m host.watcher [--interface] [--no-notify] # in its own terminal; --once: do what can be done, exit
-python3 -m host.runs start data.csv [--by "Name"]   # builds the images, files the start request
-python3 -m host.runs start-stored <name or SHA-256> --by "Name"   # a dataset already stored (Pipeline workflow)
+### Every session
+
+```bash
+docker compose --env-file .env -f infra/docker-compose.yml up -d --wait                       # core services
+docker compose --env-file .env -f infra/docker-compose.yml --profile ui up -d --build --wait approval-ui
+python3 -m host.watcher --interface     # in its own terminal: moves runs forward, serves the interface
+cd ~/actions-runner && ./run.sh         # in its own terminal, if you use CI
+python3 -m host.preflight               # one OK / WARN / FAIL line per check
+```
+
+| Service | Address | Login |
+|---|---|---|
+| Interface | http://localhost:8501 | none (localhost only; the approver types their name) |
+| Model APIs, one family per port | http://localhost:8080, 8081, 8082 (`/health`, `/ready`, `/model`, `/schema`, `POST /predict`) | none |
+| MLflow | http://localhost:5000 | `MLFLOW_ADMIN_USERNAME` / `MLFLOW_ADMIN_PASSWORD` in `.env` |
+| RustFS console / S3 API | http://localhost:9001/rustfs/console/ · http://localhost:9000 | root keys in `.env` / one key per identity |
+| Image registry | http://localhost:5001/v2/ (host only) | none |
+
+Use `localhost`, never `127.0.0.1:5000` (a stale Windows port proxy rule captures it). Port 8000 belongs to
+another project on this machine.
+
+## Running the demo
+
+**Before recording.**
+
+```bash
+python3 -m host.preflight --warm                 # every check; --warm loads the model (~80 s cold)
+python3 -m host.demo_reset                       # dry run: does the cluster match host/demo_state.json?
+python3 -m host.demo_reset --apply --reason "demo reset before recording"   # only if the dry run plans actions
+```
+
+`host/demo_state.json` names the model each endpoint serves when the video starts. The reset compares it
+with the cluster. For each endpoint it plans one of: nothing (`OK`), restore the demo model (`RESTORE`),
+or refuse to act (`BLOCKED`). It restores from the revisions Kubernetes keeps, even several back or after
+a retire, through the release container as operator actions, each written as a deployment report. It is
+refused while a canary waits for a person. **Nothing is deleted** (no audit record, run record, registry
+entry, family pointer or image), and the registry is not touched. A model promoted during a rehearsal
+therefore stays its family's production in the registry. **Rehearse with test runs** (the interface's
+"test run" box, or `--test`): they never write a production pointer. Once the demo models are live,
+`python3 -m host.demo_reset --snapshot` rewrites the state file (commit it).
+
+**A run, start to finish.**
+
+1. Start it, in any of three ways. Upload the CSV on the interface's Runs page with your name. Or run
+   `python3 -m host.runs start data.csv --by "Your Name"` (add `--test` for a rehearsal). Or start the
+   **Pipeline** workflow on GitHub with a dataset already stored (name or SHA-256).
+2. The watcher runs the ingest step. Discord says the run is waiting, with the link to its page.
+3. On each step's page: read the facts (cards, charts, flags), the agent's analysis and ranked options
+   (the top one is marked "Recommended by the agent"). Then choose, edit (the page lists what you
+   changed), chat, or stop. The page shows the next step by itself when it is ready.
+4. At release the page says where the model goes: beside its family as a canary, or as a new family
+   on a free endpoint. After the checks, promote or refuse.
+5. Use the model: `curl -s localhost:8082/schema` lists the fields; then
+   `curl -s localhost:8082/predict -H 'content-type: application/json' -d '{"records": [{...}]}'`.
+6. The History page tells the run as a story: each question, what the agent proposed, what the person
+   chose, and why.
+
+With the three demo families live, all three endpoints are taken. A new run on one of the three
+datasets goes as a canary beside its family. A dataset with other fields is refused until a family is
+retired (`python3 -m host.release retire --family NAME --reason "..."`), then the reset brings it back.
+
+**Other commands.**
+
+```bash
 python3 -m host.runs status                         # every run and where it stands
-python3 -m host.runs show <run_id>                  # the pause: facts, the agent's options, the catalog
-python3 -m host.chat <run_id> "a question"          # ask the agent; it answers, may re-rank, runs nothing
+python3 -m host.runs show <run_id>                  # a pause on the command line: facts, options, catalog
+python3 -m host.chat <run_id> "a question"          # ask the agent at a pause; it runs nothing
 python3 -m host.decide <run_id> <option> ['<JSON parameters>'] --by "Full Name"
 python3 -m host.decide <run_id> --custom "a request in your own words"   # logged, never executed
 python3 -m host.runs retry <run_id>                 # after a failure has been looked at
-
-# A run's model reaches production at its promote step, in the interface. Fallback for the runs
-# registered before that step existed (classic v2 and the Phase 5 runs): records the decision only
-python3 -m host.approve <run_id> --decision approve|reject --approver "Full Name" --reason "..."
-
-# Interface (Streamlit, own identity, localhost only); restarts with Docker once started. The watcher
-# serves it with --interface: python3 -m host.watcher --interface
-docker compose --env-file .env -f infra/docker-compose.yml --profile ui up -d --build --wait approval-ui
-
-# Audit summary for the report (operator, setup credentials, reads only): per step, how often the person
-# followed, edited or overrode the agent, had no recommendation; fail-safe, retry, custom and chat counts
+python3 -m host.release status [--family NAME]      # what each endpoint serves, with its revisions
+python3 -m host.release rollback --family NAME --reason "..."   # that family back one revision
+python3 -m host.release retire --family NAME --reason "..."     # that family's endpoint scaled to 0
+python3 -m host.release restore --endpoint N --family NAME --run RUN_ID --reason "..."   # a kept model back
+# audit summary for the report: per step, how often the person followed, edited or overrode the agent
 docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup python -m tools.audit_summary [--include-tests]
-
-# Correct the approver's name of a recorded approval (operator, setup credentials). Adds
-# approval_correction.json next to the approval and its record; nothing recorded is rewritten
-docker compose --env-file .env -f infra/docker-compose.yml run --rm -T setup python -m tools.registry \
-    correct-approver <run_id> --corrected "Name" --corrected-by "Name" --reason "..." --written-by "..."
-
-# Kubernetes, once (operator, admin context of Docker Desktop's cluster): namespace, release
-# identity and the three Services; writes the release token into .env. A model is released inside
-# its run (steps release and promote). An operator can only roll back or retire a family (also the
-# Release workflow).
-python3 infra/k8s/setup_cluster.py
-python3 -m host.release status [--family NAME]                 # what each endpoint serves
-python3 -m host.release rollback --family NAME --reason "..."  # that family's stable back to its previous revision
-python3 -m host.release retire --family NAME --reason "..."    # that family's endpoint scaled to 0, free again
-curl -s localhost:8080/schema                       # what a request must carry for the family on this endpoint (8080 to 8082)
-curl -s localhost:8080/predict -H 'content-type: application/json' -d '{"records": [{"<field>": "<value>"}]}'
-
-# Run one step container (same image, each with only its own credentials)
-docker compose --env-file .env -f infra/docker-compose.yml run --rm <data|training|qa|registry|release> <command>
-
-# Stop (data kept in named volumes) / stop and DELETE all objects and MLflow runs
-docker compose --env-file .env -f infra/docker-compose.yml down
-docker compose --env-file .env -f infra/docker-compose.yml down -v
-
-# Tests
-tests/run_unit_tests.sh [pytest args]           # offline (no network), this tree mounted read-only (+ ui page tests)
-tests/run_access_tests.sh                       # least privilege + runtime, in every step container and the ui
-python3 -m venv .venv && .venv/bin/pip install -r requirements.lock.txt   # once, for the host smoke test
-.venv/bin/python tests/smoke_core_services.py   # operator smoke test (root keys, MLflow admin)
 ```
 
-| Service | URL | Login |
-|---|---|---|
-| RustFS S3 API | http://localhost:9000 | per-identity keys |
-| Approval interface | http://localhost:8501 | none (localhost only; the approver types their name) |
-| Model API (Kubernetes), one family per port | http://localhost:8080, 8081, 8082 (`/health`, `/ready`, `/model`, `/schema`, `POST /predict`) | none |
-| Image registry | http://localhost:5001/v2/ (host only) | none |
-| RustFS console | http://localhost:9001/rustfs/console/ | `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` from `.env` |
-| MLflow UI / API | http://localhost:5000 | `MLFLOW_ADMIN_USERNAME` / `MLFLOW_ADMIN_PASSWORD` from `.env` |
+## Datasets
 
-Use `localhost`, never `127.0.0.1:5000` (a stale Windows portproxy rule captures it).
+Datasets are never committed (`*.csv` is gitignored). They live in `~/data` and, once a run has
+ingested them, in the `raw-data` bucket under their SHA-256. All three are used with no code change.
 
-## Access model
+| Dataset | Task | Rows × columns | License | Family / endpoint |
+|---|---|---|---|---|
+| Default of Credit Card Clients | binary classification (`default payment next month`) | 30,000 × 25 | CC BY 4.0 | `default-of-credit-card-clients`, localhost:8081 |
+| Breast Cancer Wisconsin (Diagnostic) | binary classification (`diagnosis`) | 569 × 32 | CC BY 4.0 at UCI (see the note) | `breastcancer`, localhost:8080 |
+| Bike Sharing, hourly (`hour.csv`) | regression (`cnt`) | 17,379 × 17 | CC BY 4.0 | `bike-sharing-hour`, localhost:8082 |
 
-Every pipeline step runs in its own container from one image (`infra/pipeline/Dockerfile`,
-Python 3.13.17; the release step uses the same image plus kubectl) and receives only its own
-credentials. Enforcement is technical, and `tests/run_access_tests.sh` proves it against the live
-servers and the live cluster.
+- **Default of Credit Card Clients.** Yeh, I. (2009). *Default of Credit Card Clients* [Dataset]. UCI
+  Machine Learning Repository. https://doi.org/10.24432/C55S3H. Introductory paper: Yeh, I.-C., & Lien,
+  C.-H. (2009). The comparisons of data mining techniques for the predictive accuracy of probability of
+  default of credit card clients. *Expert Systems with Applications, 36*(2), 2473–2480.
+  https://doi.org/10.1016/j.eswa.2007.12.020
+- **Breast Cancer Wisconsin (Diagnostic).** Wolberg, W., Mangasarian, O., Street, N., & Street, W. (1993).
+  *Breast Cancer Wisconsin (Diagnostic)* [Dataset]. UCI Machine Learning Repository.
+  https://doi.org/10.24432/C5DW2B. Introductory paper: Street, W. N., Wolberg, W. H., & Mangasarian, O. L.
+  (1993). Nuclear feature extraction for breast tumor diagnosis. In R. S. Acharya & D. B. Goldgof (Eds.),
+  *Biomedical Image Processing and Biomedical Visualization* (Proc. SPIE 1905, pp. 861–870).
+  https://doi.org/10.1117/12.148698. **Note:** the file used in the demo runs is Kaggle's copy
+  (`uciml/breast-cancer-wisconsin-data`, with a header row and an empty trailing column). Kaggle labels
+  that copy **CC BY-NC-SA 4.0** (checked 2026-11-12), while the UCI original is CC BY 4.0. Academic,
+  non-commercial use fits both.
+- **Bike Sharing.** Fanaee-T, H. (2013). *Bike Sharing* [Dataset]. UCI Machine Learning Repository.
+  https://doi.org/10.24432/C5W894. Introductory paper: Fanaee-T, H., & Gama, J. (2014). Event labeling
+  combining ensemble detectors and background knowledge. *Progress in Artificial Intelligence, 2*(2–3),
+  113–127. https://doi.org/10.1007/s13748-013-0040-3 (published online 26 November 2013; the UCI page
+  lists it as 2013).
 
-| Identity | raw-data | processed-data | models | reports | MLflow | Kubernetes |
-|---|---|---|---|---|---|---|
-| `data` | read/write | read/write | – | – | – | – |
-| `training` | – | read | – | – | write (own runs) | – |
-| `qa` | – | read | read | write | – | – |
-| `registry` | – | – | read/write | read (list `qa/` only) | read | – |
-| `release` | – | – | read | write | – | `model-serving` only (Role) |
-| `recorder` | – | – | – | write `runs/` only | – | – |
-| `approval-ui` | – | – | read registry facts, no model file; write `approval.json`, `production.json` | read `runs/`, `qa/`, `deployments/`; write `runs/*/approval.json` | – | – |
-| `mlflow-server` | – | – | – | – | owns `mlflow-artifacts` | – |
+Licenses and citations checked on the UCI pages (and Crossref for the papers) on 2026-11-12.
 
-- **Storage**: one RustFS user per identity with one policy (`infra/iam/policies/*.json`), applied by the
-  `iam-init` job with the RustFS CLI (`rustfs/rc`). No identity can delete objects, create buckets or
-  change versioning. Root keys are used only by RustFS and the bootstrap jobs.
-- **MLflow**: built-in basic-auth (users created by `mlflow-init`), plus network isolation. Only
-  `training` and `registry` join the `tracking` network, so other steps cannot even resolve `mlflow`.
-- **Registry step** (added in Phase 2): writes the model registry in `models` and records the quality
-  gate decision and the human approval. QA reads `models` to compare against the production model.
-- **Networks**: `backend` (RustFS ↔ MLflow server, bootstrap jobs), `storage` (steps → RustFS),
-  `tracking` (training, registry → MLflow).
-- **Setup credentials**: operator jobs (access-test probe cleanup, approval corrections; the Block B dataset
-  preparation and fault injection ran there too) run in the `setup` service with the RustFS root keys. It is
-  not a pipeline step.
-- **Blinding**: the upload-to-scenario mapping (`experiments/datasets.yaml`, manifests, `scenarios.md`)
-  is excluded from the image by `.dockerignore`; `setup` and `unit-tests` mount `experiments/` read-only.
-  No step container can read it (checked statically and inside each step).
-- **Run records** (`reports/runs/`): written only by the `recorder`, a write-only identity that is not a
-  step; the orchestrator hands it the finished record. Every step policy carries an explicit Deny on
-  reading and writing that prefix (qa and release may write `reports/*`, registry may read it), and the
-  registry may list `reports` only under `qa/`: on RustFS (as on AWS) a Deny on the `runs/` prefix alone
-  still lets a listing with an empty or partial prefix (`""`, `"r"`) show run-record keys, while an
-  allow-list on `s3:prefix` blocks every listing outside `qa/` (tested live). No pipeline identity, the
-  recorder included, can read or list run records; `tests/test_access.py` proves all of it in every
-  container. Since Block M no identity reads them; the interface shows the audit records the watcher
-  publishes to its mailbox.
-- **Write-once records**: run records, approval records and registry facts are stored with a conditional
-  write (`If-None-Match: *`, `tools.storage.put_new`), so the server refuses to replace an existing object,
-  even for the write-only recorder, which cannot see whether the key exists (RustFS 1.0.3, tested live in
-  every container). A wrong recorded value is never rewritten: the operator adds a correction next to it
-  with setup credentials (the registry policy denies correction keys), and `tools/registry.py` readers
-  apply it while keeping the recorded value.
-- **Kubernetes**: only `release` holds a cluster credential, a token of the `release` ServiceAccount
-  (`infra/k8s/release-rbac.yaml`), written to `.env` by the operator setup and passed to that service
-  alone; only its image contains kubectl. Its Role, in the `model-serving` namespace only, lets it
-  read and roll the two serving Deployments (by name), create them the first time, read pods and
-  ReplicaSets, and reach pods through the API server's proxy for the checks. It cannot delete
-  anything, exec into pods, read Secrets, create pods or Services, touch RBAC or the quota, or act in
-  any other namespace. Every container can reach the API server, but without that token every
-  request is refused (401/403). The namespace enforces restricted Pod Security and a resource quota,
-  and serving pods get no service account token. Tested in every container (`tests/test_access.py`,
-  `kubectl auth can-i` for each allowed and denied verb).
-- **Discord webhook**: `DISCORD_WEBHOOK_URL` in `.env` is read only by the host-side notifier
-  (`host/notify.py`); no container receives it (`tests/check_compose_isolation.py`).
-- **Study reference data** (`processed-data/reference/`: canonical table and fixed holdout): written by
-  setup, readable only by QA. The `data` and `training` policies carry an explicit Deny on it, so
-  training can never see the holdout and no step can change it.
-- **Access-test probes** (`_access-probe/`) exist only while `run_access_tests.sh` runs; the setup job
-  then deletes them with every version and delete marker, so versioned buckets hold only real lineage.
-  Pipeline code lists buckets only through `tools.storage.iter_objects` / `iter_object_versions`, which
-  skip that prefix at the root and as a folder under a prefix (`runs/_access-probe/`, ...); `tests/test_storage.py` fails on any raw boto3 listing call in pipeline code.
+## Known limits
 
-## Tasks and the host side
+**Scope**
+- Tabular CSV only, up to about 100,000 rows and a 50 MB upload; binary, multiclass or regression. No
+  time series, text, images or Excel files.
+- Bike Sharing is hourly data, but the pipeline treats it as plain tabular regression with a random
+  split. A random split of time-ordered rows is optimistic compared with predicting future hours.
+- No hyperparameter search: each model runs with its catalog parameters.
 
-The host (`host/`, standard library only) holds no credentials: it starts one-shot containers. Each
-container call is a **task** of `pipeline/tasks.py`, run in its step's container with that step's
-identity, JSON on stdin and one JSON line on stdout; data moves between steps only through the buckets,
-checked by SHA-256 on every read. A task never decides anything: what to do comes in its inputs (a
-person's decision, or the fixed canary rule). The pipeline image holds `pipeline/`, never `host/`.
+**Quality assurance**
+- The gate checks: beats the Dummy baseline, minimum rows, maximum missing rate, target present, and an
+  optional group gap (off by default). Three items of the course's QA list are not computed by the
+  generic pipeline: a robustness test, target drift, and a comparison of metrics with the family's
+  production model. The release compares a canary with its own recorded outputs, not with the stable
+  model's metrics. The Evidently drift report from the old direction (`tools/evaluation.py`) is kept
+  but not called.
+- The leakage rule `sum_of_target` (two columns whose sum or difference equals the target) was added
+  after looking at the Bike Sharing data, one of the demonstration datasets.
 
-| Task | Step | Does |
-|---|---|---|
-| advance | the step owning the run's next node | starts a run (data) or continues it with a decision; see [Pipeline graph](#pipeline-graph) |
-| check_decision | the step the run waits at | checks a decision against the catalog and the data, changes nothing |
-| ingest, profile | data | store a CSV and profile it; profile again with the person's choices (Block I) |
-| register | registry | copies a model from MLflow to `models/candidates/<run>/` after checking its hash, with metadata |
-| record_gate_decision | registry | records the QA gate result and decision next to the candidate (made generic in Block L) |
-| approve | registry | records a person's decision on a candidate with no input schema; on approve, the old `models/production.json` points at it |
-| find_dataset | data | a dataset already stored, by name or SHA-256 (the Pipeline workflow) |
-| release_prepare, release_rollback, release_retire, release_failed, release_status | release | see [Release](#release-kubernetes) |
+**Agent**
+- A 9B local model makes mistakes. Examples seen in live runs: a cleaning option that kept leakage
+  columns while its reason said they were dropped (now flagged as "keeps leakage-flagged columns"), and
+  a chat answer that misstated which model accepts empty fields. The number check catches unsupported
+  numbers, not wrong claims in words. The person decides; the catalog and the checks are the floor.
+- Ollama on Windows sometimes stalls. An agent call that times out is retried once, then the step falls
+  back to the full catalog (fail-safe).
 
-Production changes only by a person's decision: at a run's promote step, or through `host/approve.py` (`tools/approval.py`) for older candidates. The registry refuses a candidate that did not pass the QA
-gate, records the approval, and moves the pointer of the model's family, `models/production/<family>.json` (versioned: that family's promotion history). A candidate with no input schema has no family and moves the old `models/production.json` instead. A test run never writes any of them.
-`tests/test_host.py` checks that the host names only tasks that exist, each in its own step, and that the
-image's dirty-tree check covers everything the image copies.
+**Runs and release**
+- One run is processed at a time; several paused runs may wait.
+- A run's later steps use whatever image `mlops-pipeline:local` is at that moment (images are built when
+  the run starts). Do not rebuild images (`tests/run_unit_tests.sh`, or a push that starts CI) while a
+  run is in progress.
+- A run paused before a change to the audit record format cannot record its next step after the change
+  (test run 86f853 shows it). Finish or stop paused runs before changing that code.
+- Three endpoints, one family each. A fourth family is refused until one is retired.
+- A canary gets about a quarter of the traffic by replica ratio, balanced per connection: a client that
+  reuses one connection stays on one pod.
+- A rollback or restore changes what the cluster serves, not the registry's production pointer; the
+  deployment report records what the cluster serves.
+- skops files are not byte-identical between saves of the same model. Reproducibility is shown by the
+  prediction fingerprint (SHA-256 of the outputs on the smoke sample), not the file hash.
 
-## Pipeline graph
+**Platform**
+- One machine: single-node Kubernetes, one self-hosted runner (one job at a time, sharing the running
+  stack), no high availability.
+- The interface has no login. It is bound to localhost, and the approver's name is free text.
 
-The pipeline (`pipeline/flow.py`, `pipeline/steps.py`) is a LangGraph graph of nine steps, each with the
-same five stages: PROFILE, RECOMMEND, DECIDE, EXECUTE, RECORD.
+## Reference
 
-| Step | Identity | The person decides |
-|---|---|---|
-| ingest | data | the target, the task type, columns to retype, columns to leave out, an optional sensitive attribute |
-| cleaning | data | the cleaning plan: row operations (before the split) and fitted transforms (inside the model) |
-| split | data | the test size (stratified for classification, seed 2026) |
-| model | training | the model and its parameters (the task's three models) |
-| train | training | to train and evaluate (model and Dummy baseline, per-group metrics) |
-| gate | qa | to approve registration, offered only when the gate passed (`configs/quality_gate.yaml`) |
-| registry | registry | to register the model as a candidate (production does not change) |
-| release | release | to deploy the model (the serving image is already built): as a canary beside its family, or on a new endpoint for a new family, as the step says; any failed check rolls it back automatically and ends the run |
-| promote | release, then registry | whether to promote the model on its endpoint, after the agent explains its checks; refusing needs a reason and removes the new pod |
+### Layout
 
-`stop_run` (with a reason) is offered at every step but promote, where a canary is running and the way out is to refuse it. At RECOMMEND the step agent reads the step's facts,
-its catalog options and the run's earlier decisions (see Step agents below); the full catalog is always
-shown beside its options.
+| Path | Content |
+|---|---|
+| `pipeline/` | Code that runs in the step containers. `tasks.py`: entry point (`python -m pipeline.tasks <task>`). `flow.py`: the LangGraph graph and its checkpoints. `steps.py`: the nine steps (facts, options, checks, execution). `ingest.py`: read any CSV, refuse what cannot be read. `profiling.py`: the deterministic profile. `gate.py`: the quality gate. `smoke.py`: the smoke sample. `catalog/`: everything the pipeline may execute, with typed parameters (row operations, split, fitted transforms, models and Dummy baselines, metrics, each step's options) |
+| `agents/` | `recommend.py` (the recommender, validation, fail-safe, chat), `prompts/` (one file per step, versioned), `numbers.py` (number check), `consistency.py` (leakage-flag check), `llm.py` (Ollama client, fixed settings), `loop.py` (Phase 4 tool loop, unused by the step agents) |
+| `tools/` | Shared libraries: `storage` (S3, write-once, listing helpers), `datasets`, `run_record`, `audit` (one record per decision), `audit_summary`, `registry`, `approval`, `family`, `release` (canary, rollback, retire, restore, reports), `mailbox`, `model_file` (skops allow-list, prediction fingerprint), `evaluation` (Evidently drift, unused) |
+| `host/` | Host side, standard library only, no credentials: `watcher.py`, `runs.py`, `decide.py`, `chat.py`, `mailbox.py`, `containers.py`, `release.py`, `approve.py`, `notify.py`, `preflight.py`, `demo_reset.py` (+ `demo_state.json`). Never copied into an image |
+| `approval_ui/` | Streamlit interface: `pages.py` (Runs, Decision, History), `view.py` (wording, cards), `editor.py` (parameter editor from the catalog), `agent_chat.py`, `store.py` (the mailbox, its only storage) |
+| `serving/` | FastAPI model API, its image (model baked in), deliberately broken variants for the failure scenarios (`faults/`) |
+| `configs/` | `quality_gate.yaml` (the generic gate); `phase5/quality_gate.yaml` (the Phase 5 study gate, unchanged) |
+| `infra/` | Compose stack, images, IAM policies, bootstrap jobs, Kubernetes setup (`k8s/`) |
+| `.github/workflows/` | `tests.yml`, `pipeline.yml`, `release.yml`; every job for the owner only |
+| `tests/` | Unit tests (offline), interface page tests, access tests (live, every identity), workflow checks |
+| `experiments/` | History of the old direction: logs, results. Not in the step images |
+| `docs/` | Phase 6 inventory, interface screenshots |
 
-**How a paused run is saved and resumed.** Nothing keeps running while a run waits for a person:
+### Access model
 
-1. A run is a LangGraph thread whose id is the run id. After every stage, LangGraph saves the run's
-   state (a checkpoint) in one SQLite file on the Docker volume `mlops-graph-state`. The state holds
-   references and small text, never data or model files: references (bucket, key, SHA-256) to the data
-   and model files, the decisions, small facts, and the agent's text (its raw response, the chat).
-2. At a DECIDE stage the graph calls `interrupt()`: the checkpoint records the question (the facts and
-   the options), and the container exits. The run can wait for hours, or across a reboot.
-3. The person reads the pause (`host.runs show`) and decides (`host.decide`). The decision is checked
-   in the step's own container (an option shown, typed parameters, fits the data). A refused decision
-   is not filed: the run stays paused exactly as it was, and the refusal goes into the audit record.
-4. The watcher (host side) sees the filed decision and starts the container of the step's identity.
-   That container opens the SQLite file, checks the decision again, hands it to the graph, which goes
-   on from the saved checkpoint: EXECUTE, RECORD, then the next steps of the same identity, up to the
-   next DECIDE, where it saves and exits again. Before a step of another identity, the graph stops at
-   a breakpoint; the watcher then starts that identity's container.
-5. The recorder (write-only) stores each audit record once in `reports/runs/<run>/audit/` and logs it
-   to MLflow (`pipeline-audit`).
+Each container gets only its own credentials, and `tests/run_access_tests.sh` proves it in every
+container against the live servers and cluster.
 
-Stopping the watcher, or the machine, loses nothing: on start, the watcher reads every run's real state
-from the checkpoints (a container with no credentials and no network) and repairs its folders. A
-container stopped in the middle of a stage leaves the checkpoint of the last finished stage, and the
-next container runs that stage again (each stage is written so that running it twice is safe). One
-container at a time updates the file (a lock); several paused runs share it, one thread each. No
-container gets the Docker socket: only the watcher starts containers.
+| Identity | raw-data | processed-data | models | reports | interface | MLflow | Kubernetes |
+|---|---|---|---|---|---|---|---|
+| `data` | read, write | read, write | – | – | read uploaded files | – | – |
+| `training` | – | read | – | – | – | write its runs | – |
+| `qa` | – | read | read | write (not `runs/`) | – | – | – |
+| `registry` | – | – | read, write | read, list `qa/` only | – | read | – |
+| `release` | – | – | read | write (not `runs/`) | – | – | `model-serving` Role |
+| `recorder` | – | – | – | write `runs/` only | – | write `pipeline-audit` | – |
+| `relay` | – | – | – | – | publish `state/`, read requests and decisions | – | – |
+| `approval-ui` | – | – | – | – | read `state/`, write `uploads/`, `decisions/` | – | – |
+| `mlflow-server` | – | – | – | – | – | stores the artifacts in its own bucket `mlflow-artifacts` | – |
 
-## History: the classic and agentic pipelines
+- **Storage**: one RustFS user and policy per identity (`infra/iam/policies/*.json`). No identity can
+  delete, create buckets or change versioning. Every step policy denies `reports/runs/`; only the
+  write-only recorder writes there, and no pipeline identity can read or list run records.
+- **Write-once records**: audit records, run records, approvals and registry facts use a conditional write
+  (`If-None-Match: *`). A mistake gets a correction record next to it (`tools.registry correct-approver`,
+  setup credentials); readers apply it and keep the recorded value.
+- **MLflow**: basic auth with default permission NO_PERMISSIONS and explicit grants; only training,
+  registry and the recorder join its network.
+- **Kubernetes**: only `release` holds a token (ServiceAccount `release`, `infra/k8s/release-rbac.yaml`). It
+  may apply and scale the serving Deployments, read pods and ReplicaSets, and call pods through the API
+  server's proxy. It cannot delete anything, exec, read Secrets, create Services or touch RBAC.
+  Restricted Pod Security and a resource quota apply.
+- **Interface**: no Docker socket, no host folder, no data, no models; it talks to the pipeline only
+  through the `interface` bucket. The watcher has the relay publish the runs' state there and hand back
+  the decisions.
+- **Discord webhook**: read only by the host notifier; no container receives it.
 
-Until Nov 5, 2026 the project compared two pipelines on the credit dataset, built from the same tools:
-a classic one (fixed rules) and an agentic one (data, training, QA and release agents on LangGraph, with
-the gate as a hard floor). Their code is at tag `classic-final`, the agents as frozen for the Phase 5
-comparison at `agents-frozen-v1`. The logs stay in `experiments/` (Blocks B to K: `scenarios.md`,
-`toolcall_eval.md`, `deployments.md`, `ci.md`, `approval_ui.md`, `agentic.md`; Phase 5: `phase5.md` and
-`results/phase5/analysis/report.md`). The run records, approvals and deployment reports they wrote stay in
-RustFS, write-once, and the approval interface still shows them.
+### Pipeline graph: how a paused run waits and resumes
 
-## Release (Kubernetes)
+1. A run is a LangGraph thread whose id is the run id. After every stage the state is saved in one
+   SQLite file on the volume `mlops-graph-state`: references (bucket, key, SHA-256), decisions, small
+   facts and the agent's text, never data or model files.
+2. At DECIDE the graph calls `interrupt()`, the checkpoint records the question, and the container exits.
+3. The person decides in the interface. The decision goes to the mailbox and is checked in the step's
+   own container. A refused decision is not filed and the run stays paused.
+4. The watcher sees the filed decision and starts the container of that step's identity. The container
+   resumes the graph from the checkpoint, runs EXECUTE and RECORD, and continues to the next DECIDE.
+   Before a step of another identity it stops, and the watcher starts that identity's container.
+5. The recorder stores each audit record once and logs it to MLflow.
 
-A model reaches the cluster inside its run, as two steps of the graph, each after a person's decision
-(`pipeline/steps.py` Release and Promote). The host holds no credentials and only builds the serving image
-(`host/release.py` `prepare_image`, called by the watcher before the release step); the release step container
-(`tools/release.py`) is the only one with a cluster credential. The fixed rule is a floor: any failed canary
-check rolls back with no person needed; passing every check only earns the person's decision.
+Stopping the watcher or the machine loses nothing. A container stopped mid-stage leaves the last
+finished stage's checkpoint, and every stage is safe to run twice. No container gets the Docker socket.
+
+### Release on Kubernetes
 
 | Phase | Where | Does |
 |---|---|---|
-| prepare | release container | refuses unless a person let the candidate through the gate, its model file matches the SHA-256 recorded at registration, and it has its input schema and smoke sample; hands over the verified files |
-| build, push | host | serving image = serving code + that model file + its input schema (`serving/Dockerfile`), pushed to the local registry; deployed by digest. A failed build stops the run |
-| place | release container | which endpoint: a model that can replace what an endpoint serves goes beside it; any other is a new family on a free endpoint (see below). Told to the person at the release step, checked again when the deployment starts |
-| canary | release container | one canary pod next to the 3 stable pods behind its family's Service, so about 25% of the traffic once it is ready (a new family has no stable version: the pod alone) |
-| checks | release container | canary ready; on every canary pod, health (serves the expected model, image commit and track) and smoke predictions (its answers on the candidate's 6 sample rows equal the outputs recorded with it); then 24 requests through the Service: all answered, some by the canary, its answers correct. Stops at the first failure |
-| automatic rollback | release container | after a failed check, at once and before any decision: the canary is scaled to 0, stable untouched and re-checked. A wrong canary never keeps serving |
-| decide | the person, in the interface | the promote step: the agent explains the checks, the person promotes or refuses. After a failed check the decision can only be rollback: `tools/release.py` refuses a promote from whatever decides |
-| promote / roll back | release container | promote: the stable Deployment rolls to the new version one pod at a time with none down, every stable pod is checked again (if one fails: back to the previous revision), the canary is scaled to 0. Roll back chosen on passing checks: as the automatic rollback |
-| record | registry container | the person's decision into the registry (`approval.json`; a promotion also moves `production.json`). A test run writes neither |
-| report | release container | `reports/deployments/<deployment_id>/report.json`, written once: target and its approval, the pipeline that produced it, image, cluster state before and after, every phase with times, every check, the decision and who made it (reports from before Phase 6 may hold the release agent's concerns, review and release summary), the outcome |
+| prepare | release container | refuses unless the gate passed and a person approved registration, the model file matches its SHA-256, and the schema and smoke sample exist |
+| build, push | host (watcher) | serving image = serving code + model file + input schema, pushed to `localhost:5001`, deployed by digest |
+| place | release container | a model that can replace what an endpoint serves goes beside it; otherwise a new family on a free endpoint. Shown to the person, checked again at deploy time |
+| canary | release container | one pod next to the 3 stable pods behind the family's Service (a new family: the pod alone) |
+| checks | release container | ready; health (expected model, image, track) and smoke predictions on every canary pod; 24 requests through the Service. Stops at the first failure |
+| automatic rollback | release container | any failed check: canary scaled to 0, stable re-checked, run stopped, no person needed |
+| promote | the person, then release and registry | promote: stable rolls one pod at a time and is re-checked; the family's production pointer moves (real runs only). Or refuse with a reason |
+| report | release container | `reports/deployments/<id>/report.json`, written once: target, image, before and after, phases, checks, decision, outcome |
 
-- **Startup check in the pod**: the release step sets `MODEL_SHA256` and `MODEL_SCHEMA_SHA256` in the
-  Deployment from the registry; the API refuses to start unless the baked files have those hashes, then
-  loads the model with the pipeline's allow-list (`tools/model_file.py`). A pod can serve only the files the
+- **Families**: a family is the contract a client sees (target, task type, classes, field names and
+  kinds; `tools/family.py`). A new model joins a family only if the contract is identical and it accepts
+  empty every field the current model accepts empty; otherwise it is a new family on its own endpoint.
+- **Startup check**: the pod refuses to start unless the baked model and schema have the SHA-256 the
   registry recorded.
-- **Any dataset**: the API knows no columns. It builds its request from the schema saved with the model:
-  `GET /schema` lists the fields, `POST /predict` takes `{"records": [...]}` (1 to 1000) and answers
-  `{"class", "probabilities"}` or `{"value"}`; a bad field gets a 422 naming the record and the field.
-- **Smoke sample**: 6 rows of the test split with the model's outputs, computed at training
-  (`pipeline/smoke.py`: each class in turn for a classification, evenly spaced along the target for a
-  regression), stored with the candidate. These are the only rows of a dataset the release identity reads.
-- **One family per endpoint**: three addresses are prepared in advance (`localhost:8080` to `8082`, Services
-  `model-api-1` to `model-api-3`), each with its own stable and canary Deployments. A family is what a client
-  sees: the target, the task type, the classes, the field names and kinds (`tools/family.py`, saved with the
-  candidate). A new model joins a family only if that is identical and it accepts empty every field the current
-  model accepts empty; otherwise it is a new family, so a canary never mixes two contracts. Which empty values
-  and which categories a model knows stay out of the identity, because they depend on the model and the data. The
-  family name comes from the dataset's file name, numbered if taken, and is in every answer of the API. When all
-  three endpoints are taken a release is refused, before any image is built, until a family is retired.
-- **Failing-deployment scenarios** (`host.runs start-stored --test --fault`, `serving/faults/`): a real serving image plus one layer.
-  `crash` exits at startup (its entry point names an app object that does not exist, a realistic
-  misconfiguration): the canary never becomes ready, never receives traffic, and is rolled back with the
-  pod's last log line (`Error loading ASGI app...`) from the pod status. Until Block K it printed a message
-  naming the scenario, which the release agent would have read. `wrong_scores` is healthy and ready but its probabilities are reversed (a value is moved): only
-  the smoke predictions catch it. The production image never contains this code.
-- **Manual rollback**: `release rollback --family NAME --reason ...` puts that family's stable Deployment back on the revision
-  before the current one (`kubectl rollout undo`), after re-checking that revision's model approval and
-  file, then checks every pod; Kubernetes keeps the revisions (`kubectl -n model-serving rollout history
-  deployment/model-api-1`). A revision that served another family is refused. The registry's production
-  pointer does not move: what was approved stays recorded, the report says what the cluster serves.
-- **Retiring a family**: `release retire --family NAME --reason ...` scales its endpoint to 0, free for another
-  family. Refused while a canary of that family waits for a person. Nothing is deleted, and the pointer stays: if
-  the family comes back, it keeps its name.
-- **Release never deletes**: a failed canary is scaled to 0 and a bad stable version is rolled back, so
-  the cluster keeps every revision, as the buckets keep every version.
+- **Operators**: `rollback` (back one revision), `retire` (scale an endpoint to 0), `restore` (back to a
+  named kept model: the demo reset). Each needs a reason, writes a deployment report and announces it.
+  Release never deletes.
+- **Failure scenarios**: `host.runs start-stored <dataset> --test --fault crash|wrong_scores` deploys a
+  deliberately broken image to show the automatic rollback.
 
-Release design choices:
+### CI/CD
 
-- **Model baked into the image** (not pulled at startup): one digest names code and model together, the
-  cluster holds no storage credential and keeps serving if RustFS is down, and a rollback is just an
-  earlier digest. The host builds it because only the host has Docker; it never holds credentials, and
-  the pod re-checks the file's hash against the registry, so the host cannot swap the model unnoticed.
-  Built without BuildKit's provenance attestation, which carries build timestamps: the same model and
-  commit give the same digest, so a repeat deploy is reported unchanged instead of re-run as a canary.
-- **Local registry** (CNCF Distribution, pinned): makes build, push and deploy-by-digest real. Docker
-  Desktop's Kubernetes pulls through the same Docker engine at `localhost:5001`; host only, delete off.
-- **kubectl in the release image**, pinned and checksum-verified, as the only cluster client: every cluster
-  call is a kubectl command one can rerun by hand in a demo, and it maps one to one onto the Role's verbs.
-- **Canary by replica ratio** (3 stable : 1 canary behind one Service), not a service mesh or ingress
-  weights: no new component, and the split is what kube-proxy does. Limits: until the checks finish (a few
-  seconds), a ready but wrong canary answers about a quarter of the requests; a crashing one gets none,
-  because unready pods receive no traffic. Clients are balanced per connection, not per request: a client
-  that reuses one connection stays on one pod, so it gets all or none of its answers from the canary, and
-  "1 in 4" holds across connections (measured 2026-11-04,
-  [deployments.md](experiments/deployments.md#canary-traffic-share-checked-2026-11-04-after-block-k)). The
-  traffic check is not affected: the API server's proxy picks the pod for each request.
-- **Checks through the API server's proxy** (`pods/proxy`, `services/proxy`): the release container needs
-  no network path into the cluster, and RBAC decides who may call the pods. The requests go through a
-  local `kubectl proxy` holding the release credentials: `kubectl create --raw` posts JSON without a
-  Content-Type, which FastAPI refuses (found by the second canary of v1).
-- **The operator setup** (`infra/k8s/setup_cluster.py`) is the cluster's iam-init: the admin context creates
-  the namespace, the quota, the release identity and the Service once. Pipeline code never uses the admin
-  context. The CI runner's user also has Docker Desktop's admin kubeconfig: the workflows set
-  `KUBECONFIG=/dev/null` and never call kubectl (see [CI/CD](#cicd-github-actions)).
+| Workflow | Trigger | Does |
+|---|---|---|
+| Tests | every push to `main`, or by hand | unit tests, then access tests for every identity (live stack and cluster) |
+| Pipeline | by hand: stored dataset, approver, test or not | builds the images, files a start request; the watcher and the interface do the rest |
+| Release | by hand: rollback or retire, a family, a reason | `host.release rollback` or `retire` |
 
-## CI/CD (GitHub Actions)
+Every job carries `if: github.actor == 'LukeAmmor'` (the runner is on the owner's PC), sets
+`KUBECONFIG=/dev/null`, has a time limit, and reads secrets from `~/MLOps-Project/.env` in place (no
+GitHub secrets). No workflow approves anything: decisions are taken in the interface.
+`tests/test_workflows.py` checks all of it.
 
-Two workflows (`.github/workflows/`) run on one self-hosted runner in WSL, `mlops-wsl`, registered by
-the owner (runner v2.338.2; it updates itself, because GitHub stops sending jobs to outdated runners).
-It runs one job at a time, so jobs queue instead of sharing the stack. Keep it running in its own
-terminal: `cd ~/actions-runner && ./run.sh`.
+### Interface
 
-| Workflow | Trigger | Runs | Job result |
-|---|---|---|---|
-| Tests | every push to `main`, or by hand | `tests/run_unit_tests.sh`, then `tests/run_access_tests.sh` (every identity, live stack and cluster) | red on any failure |
-| Pipeline | by hand: a stored dataset (name or SHA-256), the approver, test run or not | files the start request and exits; the watcher and the interface do the rest | red only if the run could not be requested |
-| Release | by hand: rollback or retire, a family, a reason | `host.release rollback` or `retire` | green rolled back or retired; red refused or failed |
+- **Runs**: every run with its status and a step bar; upload a CSV with the approver's name; a "test run"
+  box for rehearsals.
+- **Decision**: the facts as cards, charts and badges; the agent's analysis and ranked options, with
+  flags for unsupported numbers and kept leakage columns; edit with a diff against the agent's option;
+  the full catalog, a custom request, Stop; a chat with the agent. Results as cards (metrics with the
+  baseline beside each, per-group metrics, confusion matrix, release checks).
+- **History**: each pause told as a story.
+- Screenshots: [`docs/screenshots/`](docs/screenshots/) and
+  [`docs/screenshots/interface-before-after/`](docs/screenshots/interface-before-after/).
 
-To start one: GitHub, Actions, pick the workflow, Run workflow. The Pipeline and Experiment workflows of
-the old direction were removed in Phase 6 Block 1 (tag `classic-final`).
+### Step agents
 
-- **Owner only**: the runner is on the owner's PC and a collaborator has write access, so every job
-  carries `if: github.actor == 'LukeAmmor'`: anyone else's push or manual start gives a skipped job.
-  `tests/test_workflows.py` checks every job of every workflow for exactly this condition.
+- **Recommending steps** (ingest, cleaning, split, model): one tool call `submit_recommendation` with an
+  analysis and 2 to 3 options. **Explaining steps** (train, gate, registry, release, promote):
+  `submit_explanation`.
+- **Validation**: each option is checked like a person's decision. When every option is refused, one
+  retry with the reasons. An LLM error, a timeout (retried once) or bad output leads to the fail-safe:
+  the full catalog, unranked, with the reason recorded.
+- **followed_agent** against the latest ranking (after chat) and against the first ranking (before chat):
+  `yes`, `edited`, `no`, `no_recommendation`, `custom`.
+- **Prompts** are files with a version line; their SHA-256, the model digest, the raw answer and the
+  latency are in each audit record.
 
-- **Human approval stays outside CI**: a workflow only starts a run or rolls back. Every decision is
-  taken in the interface, or with `host.approve` for older runs. No workflow step runs `approve`
-  (`tests/test_workflows.py`).
-- **Triggers**: a push starts the tests, so every change is tested on this machine before anything uses
-  it. No trigger on new uploads: it would need polling or a GitHub token stored here.
-- **Notifications** (`host/notify.py`, standard library only): the orchestrators post how every
-  pipeline run ended (awaiting approval, with the QA rules and the approve command; stopped, with the
-  failed rules; failed) and every release (promoted; rolled back automatically, with the failed check;
-  manual rollback; family retired; unchanged; refused; failed), with what serves now and the link to the CI run. In CI the
-  same text goes to the job summary. Manual runs on the host post too (`--no-notify` to skip, e.g. for
-  batches of study runs). A workflow posts by itself only when its job fails or is cancelled before an
-  orchestrator could report; if the checkout itself fails, nothing can be posted (GitHub still shows the
-  failed run). Messages list only rules that ran and cannot mention anyone; a failed post is a warning
-  and never changes the outcome.
-- **Secrets stay in `~/MLOps-Project/.env`**: the runner's checkout reads it in place (`MLOPS_ENV_FILE`);
-  nothing is copied and the repository has no GitHub secrets.
-- **Records**: a run or release started by CI is recorded with `via: ci`, the GitHub user who started it
-  and the link to its CI run (`trigger.ci_run` in the run record, `requested.ci_run` in the deployment
-  report). Deployment reports are schema 2 from Block G on: `requested.target` names the model asked for
-  (a run id or `production`); the Block F reports are schema 1.
-- **Runner security**: the runner executes any workflow of this private repository as the owner's WSL
-  user, who has Docker and Docker Desktop's admin kubeconfig. The workflows set `KUBECONFIG=/dev/null`
-  (release uses its own namespaced token inside the release container), give the job token read-only
-  access, pin `actions/checkout` by commit without keeping its credentials, and pass inputs through
-  environment variables, never into script text (`tests/test_workflows.py`). The repository must stay
-  private; its one other writer cannot run a job (owner only, above).
-- **Time limits**: every job has `timeout-minutes` (Tests 20, Release 30), and so does every step outside
-  the orchestrators. The orchestrators bound their own waits (a task: 30 min by default, 15 min in release;
-  HTTP 10 to 30 s; kubectl 60 s; pod readiness 120 s) and report a stuck task themselves; the job limit sits above those, and when it fires the job is cancelled and Notify
-  posts it. An orchestrator step has no step limit of its own: a step timeout ends as a failed step,
-  which Notify reads as already reported (`tests/test_workflows.py`).
-- **Shared stack**: CI uses the running `mlops` compose stack and the same image tags as manual commands,
-  and never starts or recreates services. Do not run pipeline or release commands by hand while a job runs.
+### Design choices
 
-## Interface
+- **Catalog only**: the agent can name only catalog tools with typed parameters, so an agent mistake
+  becomes a refused option, never an executed action.
+- **Facts from code, words from the agent**: the profile is deterministic pandas; the agent ranks and
+  explains. Every number it writes is checked against the facts.
+- **Fitted transforms inside the model**: one scikit-learn Pipeline, fitted on the training rows only and
+  saved as one skops file, so serving applies the same transforms and nothing leaks from the test rows.
+- **Checkpoint and exit** instead of a long-running orchestrator: waiting costs nothing, no container gets
+  the Docker socket, each step runs under its own identity.
+- **Mailbox instead of an API**: the interface never reaches Docker or the host; it writes decisions to a
+  bucket the watcher reads.
+- **Model baked into the serving image**: one digest names code and model, the cluster holds no storage
+  credential, and a rollback is an earlier digest.
+- **skops, not pickle**: loading builds only the types on an allow-list.
+- **Plain pandas for data checks**: each rule is exactly what the code computes.
+- **Free and local**: open-source components only; the LLM runs on the owner's GPU; telemetry off.
+- **Pinned everything**: images by tag and digest, Python packages by a full lock.
 
-The human in the loop at every step (Block M; `approval_ui/`, Streamlit 1.66, http://localhost:8501).
-Screenshots of a live run: [`docs/screenshots/`](docs/screenshots/) (Block M), and the same pages before
-and after the interface rework of 2026-11-10:
-[`docs/screenshots/interface-before-after/`](docs/screenshots/interface-before-after/). Built with
-Streamlit's own components and bundled charts only (no extra package, no custom CSS beyond the theme).
+### Tests
 
-- **Step bar** on every page: one badge per step, done steps checked, the current one marked "now".
-- **Runs**: every run with its status in words (paused at step X, running, finished, stopped, failed) and
-  the step bar; a form uploads a CSV (up to 50 MB) with the approver's name, which is
-  recorded in every decision of that run.
-- **Decision** (one page per pause): the step's facts first as visuals (metric cards for rows, columns,
-  missing share and duplicates; a missing-values bar chart; the class balance chart, or a regression
-  target's spread; colored badges for column kinds and flags: identifier, code-like, leakage, outliers),
-  the full tables folded in expanders (all columns, all key facts, the facts exactly as the agent read
-  them); the issues found; the agent's analysis in a chat bubble; ranked option cards titled by what
-  they do ("Target: default payment next month (binary) · drop ID", "Model: histogram gradient boosting ·
-  classes weighted equally"), the top one marked "Recommended by the agent", with its reason; numbers the
-  agent wrote that are not in its facts ("not found in the facts, please verify"); a cleaning option that
-  keeps a leakage-flagged column carries a warning ("keeps leakage-flagged columns: casual, registered",
-  recorded in the audit as `recommendation.leakage_flags`; a warning, not a refusal). Edit on an option
-  scrolls to the editor, which says "Editing option N (agent's rank N)" and lists what changed versus the
-  agent's option ("sensitive: none → SEX"). Results as cards: the test metrics with the Dummy baseline
-  beside each, per-group metrics as a bar chart when a sensitive attribute is set, and the confusion
-  matrix (classification, up to 20 classes; saved in the train result). The full catalog, a custom request
-  and Stop sit in expanders below the options; the chat uses chat bubbles. Decisions: choose an option, edit it, pick another catalog option, a custom request (logged,
-  never executed), stop the run. Explaining steps (train, gate, registry, release) offer Confirm or Stop.
-  A refused decision is shown with the step container's reasons; the run stays paused. After a decision:
-  a toast, then a working panel with a spinner saying what happens now and next ("Training histogram
-  gradient boosting on 24,000 rows, and its Dummy baseline...", "Then the agent explains the quality gate's
-  verdict"), and the page moves to the
-  next pause by itself, with a toast when it is ready.
-- **History**: every pause of a run told as a story: the question, what the agent proposed, what the
-  person chose (followed_agent in words, chat re-rankings included), refusals, the chat and the result.
-- **Mailbox, not Docker** (`tools/mailbox.py`, bucket `interface`): the interface writes uploads and
-  decision items once (`uploads/`, `decisions/`) and reads the runs' state (`state/`). The watcher, run
-  with `--interface`, starts the relay container (identity `pipeline-relay`, interface bucket only), which
-  publishes the state and returns what arrived; the host then handles each item as the command line does:
-  a decision is checked by the step's container (`host/decide.py file_decision`), a custom request is
-  logged, a chat turn is kept for the audit record, an upload becomes a start request. The data step reads
-  the uploaded file itself and checks its SHA-256.
-- **Chat**: the interface calls Ollama directly with the same agent code as the steps
-  (`agents/recommend.py chat`); options it proposes are checked against the catalog, and again with the
-  data when chosen. Nothing in the chat executes anything.
-- **Least privilege** (`infra/iam/policies/approval-ui.json`): reads only `interface/state/`, writes only
-  `interface/uploads/` and `interface/decisions/` (write-once), lists nothing, deletes nothing; no data,
-  model, report, MLflow, cluster or Docker access; port bound to `127.0.0.1`. `tests/test_access_ui.py`
-  proves it live and renders the page from the image; `tests/test_access.py` covers the relay and the
-  interface bucket for every identity.
-- **Tests**: `tests/test_ui_runs.py`, `test_ui_pause.py`, `test_ui_history.py` (each page driven with
-  AppTest against an in-process pipeline), `test_ui_end_to_end.py` (a whole run through the pages with a
-  scripted LLM), `test_ui_view.py` (the wording), `test_mailbox.py` (formats, relay, the host side).
-- **Production**: the Block H approve/reject page is gone; registration, release and promotion are steps of
-  the run. `host.approve` stays as the fallback for runs registered before the promote step existed.
+```bash
+tests/run_unit_tests.sh [pytest args]   # offline, no network, this tree mounted read-only (+ interface pages)
+tests/run_access_tests.sh               # least privilege, live, in every container and the interface
+```
 
-## Step agents
+### History
 
-One recommender (`agents/recommend.py`) serves every step; what differs is its instructions, prompt
-files in `agents/prompts/` (`common.md` plus one per step, each with a version line). The system prompt's
-SHA-256, the model and its digest, the raw response and the latency go into the audit record.
-
-- **Recommending steps** (ingest, cleaning, split, model): one tool call, `submit_recommendation`, with a
-  short analysis and 2 to 3 options, best first, each a catalog option, its parameters and a one-sentence
-  reason.
-- **Explaining steps** (train, gate, registry, release): `submit_explanation`, a short explanation of the
-  results; the options stay confirm or stop.
-- **Validation**: each option is checked as a person's decision is (an option of this step, valid
-  catalog parameters, the step's check against the data). Invalid, repeated or extra options are dropped
-  and recorded with the reason. No LLM, an LLM error or timeout (120 s), output that is not the expected
-  tool call, or no valid option left: the fail-safe path (the full catalog, unranked), with the reason.
-  The pipeline never waits on the agent.
-- **Number check** (`agents/numbers.py`): every number in the agent's text must match a number it was
-  given (equal once rounded or cut to the text's decimals, or as a percentage). The others are flagged
-  next to the text and recorded; the check flags, it does not block.
-- **followed_agent**, against the agent's latest ranking (the last chat answer with options, else the
-  recommendation): `yes` (its top option, same parameters), `no` (another ranked option exactly, or another
-  tool), `edited` (the top option's tool with other parameters), `no_recommendation` (nothing ranked: an
-  explaining step or the fail-safe path). `custom` marks a request that maps to no catalog option
-  (`host.decide --custom`): logged with the pause's record, never executed. `chosen_rank` keeps the
-  chosen option's place in the ranking. `first_ranking` repeats the comparison against the agent's first
-  ranking (before any chat), so a choice the chat changed stays visible.
-- **Chat** (`host.chat`, Streamlit in Block M): the question goes to the paused step's container with the
-  pause's facts, catalog and the chat so far; the agent answers and may return a new or re-ranked list,
-  validated the same way. It runs nothing. The transcript goes into the pause's audit record.
-
-## Agent framework
-
-What stays of the Phase 4 agents:
-
-- **The agent loop** (`agents/loop.py`, LangGraph 1.2.18): `model` sends the conversation to the LLM, `act`
-  runs the tools it called and feeds the results back, until a terminal tool succeeds. It fails closed,
-  with the reason recorded, on a plain answer where a tool call was expected, too many calls in one message,
-  the LLM call limit or the time limit, or any LLM error.
-- **The LLM client** (`agents/llm.py`): Ollama `/api/chat` over plain HTTP, as evaluated in Block E:
-  `qwen3.5:9b`, thinking off, temperature 0, seed 2026, at most 1024 output tokens, `num_ctx` set by the
-  caller (8192). A reply cut at `num_predict` or a conversation too long for the context is an error, never
-  a silent truncation.
-
-Tests use a deterministic fake LLM (`tests/fake_llm.py`); live runs use the real model. The v1 agents (data,
-training, QA, release), their prompts, evidence views and the gate-floor rules are at tag
-`agents-frozen-v1`, described in [`experiments/agentic.md`](experiments/agentic.md).
-
-## Design choices
-
-- **Model** (`tools/training.py`): `HistGradientBoostingClassifier`, scikit-learn defaults, early stopping off
-  (no randomness in the fit: the same data always gives the same model). It ranks clients clearly better than
-  logistic regression (holdout ROC AUC 0.79 vs 0.74 in Block C), uses the repayment-status codes and the
-  undocumented education/marriage codes as they are (the latter as categories), and needs no scaling or
-  encoding choices. No tuning: the old study compared decision layers, not models. `sex` is never an input, only
-  used to measure fairness; `id` is an identifier.
-- **Cleaning** (`tools/data.py`) only does what needs no judgment: drop exact duplicate rows, drop rows with a
-  missing value, cast to int64, sort by id; every removed row is counted. Imputing or mapping a renamed column
-  would be a judgment call, so the data gate stops the upload instead.
-- **skops model files**: loading a pickle can run arbitrary code, loading a skops file only builds the types
-  on an explicit allow-list (`TRUSTED_TYPES`). skops output is not byte-identical across runs, so the model
-  file's SHA-256 proves integrity and lineage, while reproducibility is shown by the prediction fingerprint
-  (SHA-256 of the holdout scores), recorded for every run.
-- **Evidence apart from rules**: `tools/evaluation.py` never reads the gate config, so its output (metrics,
-  fairness, robustness, drift) can be shown to an agent or a person as is; the gate decides, the evidence
-  informs.
-- **Robustness threshold 0.02**: the Block D models lose 0.005 to 0.008 ROC AUC at worst (repayment status
-  off by one for 10% of rows); 0.02 is about 2.5 times that and twice the regression the gate already refuses
-  against production, so it stops a clearly fragile model without reacting to noise of that size.
-
-- **Custom MLflow image** (`infra/mlflow/Dockerfile`): the official image lacks boto3 (S3 artifacts) and
-  Flask-WTF (basic-auth). We add only those, pinned, and run as non-root. The `-full` variant would also
-  bring Azure SDKs, the LLM gateway and other unpinned extras.
-- **Proxied artifacts** (`--serve-artifacts`): clients send artifacts to MLflow over HTTP; only the MLflow
-  server holds storage keys for `mlflow-artifacts`. Training never holds keys that can write artifacts.
-- **Quality checks in plain pandas** (`tools/quality_gate.py`), not Great Expectations: each rule is a few
-  lines whose definition is exactly what the code computes. Great Expectations is not in the image.
-- **Python 3.13 in the pipeline image**: the newest version that every planned package declares support
-  for (Evidently and LangGraph stop at 3.13; NumPy and SciPy need >= 3.12).
-- **Pinning**: images by tag and digest; Python packages as direct pins (`requirements.txt`) plus a full
-  lock (`requirements.lock.txt`). The pipeline lock is resolved inside its base image by
-  `infra/pipeline/update_lock.sh`. The host `.venv` (Python 3.14) is only for the smoke test.
-- **Local only**: library telemetry and LangSmith tracing are disabled in the pipeline image; Ollama is reached from containers
-  at `http://host.docker.internal:11434`. WSL runs in NAT mode, so Ubuntu itself does not use Ollama.
+Until Nov 5, 2026 the project compared a classic pipeline (fixed rules) with an agentic one on the credit
+dataset (Phases 1 to 5, pre-registered comparison of 140 runs). That code is at tag `classic-final`, the
+frozen v1 agents at `agents-frozen-v1`, the Phase 5 protocol at `phase5-preregistration`. Logs and
+results stay in `experiments/` (report: `experiments/results/phase5/analysis/report.md`). The full
+project brief is [`CLAUDE.md`](CLAUDE.md).
