@@ -133,10 +133,29 @@ The nine steps:
 | 3 | split | data | the test share (stratified for classification, seed 2026) |
 | 4 | model | training | LogisticRegression, RandomForest or HistGradientBoosting (their regressors for regression: Ridge, RandomForestRegressor, HistGradientBoostingRegressor), class weights |
 | 5 | train | training | train and evaluate: preprocessing and model saved as one skops Pipeline, Dummy baseline, metrics (ROC AUC or macro ROC AUC, F1 macro, balanced accuracy; RMSE, MAE, R²), per-group metrics, confusion matrix |
-| 6 | gate | qa | approve registration, offered only if the gate passed (`configs/quality_gate.yaml`: beats the Dummy baseline by a margin, minimum rows, maximum missing rate, target present, optional group gap). The gate is a hard floor |
+| 6 | gate | qa | approve registration, offered only if the gate passed (`configs/quality_gate.yaml`, see [Quality gate](#quality-gate)). The gate is a hard floor |
 | 7 | registry | registry | register the candidate (production does not change) |
 | 8 | release | release | deploy: a canary beside the model of the same family, or a new family on a free endpoint, as the step says. Any failed check rolls back automatically |
 | 9 | promote | release, then registry | promote the canary to all pods, or refuse with a reason |
+
+### Quality gate
+
+`configs/quality_gate.yaml` is the whole configuration; its SHA-256 is recorded with every gate
+result. A rule that is off is still measured and shown; it only stops counting. "Main metric" is
+ROC AUC for binary classification, macro ROC AUC for multiclass, RMSE for regression.
+
+| Rule | What is measured | Default |
+|---|---|---|
+| beats_baseline | main metric against a Dummy baseline (most frequent class or mean) on the test rows | ROC AUC at least baseline + 0.05; RMSE at least 10% below |
+| no_worse_than_production | the family's production model (same target, task, classes and fields) scored on this run's test rows, every metric side by side; also how many of these rows it was trained on | ROC AUC at least production - 0.01; RMSE at most production x 1.05. Not applicable for a new family |
+| robustness | at the train step, on the test rows (seed 2026): Gaussian noise of 0.1 x the training standard deviation on every numeric feature read as a number, and 10% of the cells blanked in each field the model accepts empty | main metric drop at most 0.05 (ROC AUC) or 20% (RMSE) |
+| min_rows, max_missing_rate, target_present | rows after cleaning, missing share of the cells the model reads, target column present with no missing value and every class in both splits | 200 rows; 30% |
+| group_gap | when a sensitive attribute was chosen: main metric per group (groups of 10 test rows or more) | gap at most 0.05: absolute for ROC AUC, relative (worst over best) for RMSE |
+| target_drift | the target's distribution in this run's training rows against the production model's training rows (Evidently: Jensen-Shannon distance of the class shares; Wasserstein distance divided by the standard deviation for a regression); the Evidently report is stored in `reports/qa/<run>/target_drift.html` | measured and shown; off as a floor (a shifted target is often the reason to retrain); 0.1 when switched on |
+
+The values of no_worse_than_production, robustness, group_gap and target_drift were fixed by the owner
+on 2026-11-12, before any result of these rules was seen, and were not tuned on the demonstration
+datasets.
 
 ## Getting started
 
@@ -287,12 +306,14 @@ Licenses and citations checked on the UCI pages (and Crossref for the papers) on
 - No hyperparameter search: each model runs with its catalog parameters.
 
 **Quality assurance**
-- The gate checks: beats the Dummy baseline, minimum rows, maximum missing rate, target present, and an
-  optional group gap (off by default). Three items of the course's QA list are not computed by the
-  generic pipeline: a robustness test, target drift, and a comparison of metrics with the family's
-  production model. The release compares a canary with its own recorded outputs, not with the stable
-  model's metrics. The Evidently drift report from the old direction (`tools/evaluation.py`) is kept
-  but not called.
+- The comparison with production and the target drift need a model of the same family in production;
+  for a new family they say "not applicable". When this run's test rows overlap the production model's
+  training rows (same data uploaded again), the production score is optimistic, and the rule's detail
+  gives the number of rows.
+- Robustness is two fixed perturbations (noise, blanks), not an adversarial test. Blanks are tried only
+  in the fields the model accepts empty; a model that refuses empty values is not tested for them.
+- The release compares a canary with its own recorded outputs, not with the stable model's metrics
+  (that comparison is made at the gate, on the test rows).
 - The leakage rule `sum_of_target` (two columns whose sum or difference equals the target) was added
   after looking at the Bike Sharing data, one of the demonstration datasets.
 
@@ -330,9 +351,9 @@ Licenses and citations checked on the UCI pages (and Crossref for the papers) on
 
 | Path | Content |
 |---|---|
-| `pipeline/` | Code that runs in the step containers. `tasks.py`: entry point (`python -m pipeline.tasks <task>`). `flow.py`: the LangGraph graph and its checkpoints. `steps.py`: the nine steps (facts, options, checks, execution). `ingest.py`: read any CSV, refuse what cannot be read. `profiling.py`: the deterministic profile. `gate.py`: the quality gate. `smoke.py`: the smoke sample. `catalog/`: everything the pipeline may execute, with typed parameters (row operations, split, fitted transforms, models and Dummy baselines, metrics, each step's options) |
+| `pipeline/` | Code that runs in the step containers. `tasks.py`: entry point (`python -m pipeline.tasks <task>`). `flow.py`: the LangGraph graph and its checkpoints. `steps.py`: the nine steps (facts, options, checks, execution). `ingest.py`: read any CSV, refuse what cannot be read. `profiling.py`: the deterministic profile. `gate.py`: the quality gate. `robustness.py`: the perturbations measured at the train step. `smoke.py`: the smoke sample. `catalog/`: everything the pipeline may execute, with typed parameters (row operations, split, fitted transforms, models and Dummy baselines, metrics, each step's options) |
 | `agents/` | `recommend.py` (the recommender, validation, fail-safe, chat), `prompts/` (one file per step, versioned), `numbers.py` (number check), `consistency.py` (leakage-flag check), `llm.py` (Ollama client, fixed settings) |
-| `tools/` | Shared libraries: `storage` (S3, write-once, listing helpers), `run_record`, `audit` (one record per decision), `audit_summary`, `registry`, `approval`, `family`, `release` (canary, rollback, retire, restore, reports), `mailbox`, `model_file` (skops allow-list, prediction fingerprint), `evaluation` (Evidently drift, unused) |
+| `tools/` | Shared libraries: `storage` (S3, write-once, listing helpers), `run_record`, `audit` (one record per decision), `audit_summary`, `registry`, `approval`, `family`, `release` (canary, rollback, retire, restore, reports), `mailbox`, `model_file` (skops allow-list, prediction fingerprint), `evaluation` (Evidently target drift, for the gate) |
 | `host/` | Host side, standard library only, no credentials: `watcher.py`, `runs.py`, `decide.py`, `chat.py`, `mailbox.py`, `containers.py`, `release.py`, `approve.py`, `notify.py`, `preflight.py`, `demo_reset.py` (+ `demo_state.json`). Never copied into an image |
 | `approval_ui/` | Streamlit interface: `pages.py` (Runs, Decision, History), `view.py` (wording, cards), `editor.py` (parameter editor from the catalog), `agent_chat.py`, `store.py` (the mailbox, its only storage) |
 | `serving/` | FastAPI model API, its image (model baked in), deliberately broken variants for the failure scenarios (`faults/`) |
