@@ -237,18 +237,6 @@ def production_pointer_of(s3, run_id: str) -> dict | None:
     return next((p for p in [get_production(s3), *family_pointers(s3)] if p and p["run_id"] == run_id), None)
 
 
-def load_production(s3) -> tuple[dict | None, object | None]:
-    """(pointer, model) of the production model, or (None, None) before the first approval."""
-    pointer = get_production(s3)
-    if pointer is None:
-        return None, None
-    ref = pointer["model"]
-    data, info = get_verified(s3, ref["bucket"], ref["key"], ref["version_id"])
-    if info["sha256"] != ref["sha256"]:
-        raise RegistryError(f"production model sha256 {info['sha256']} != recorded {ref['sha256']}")
-    return pointer, load_model(data)
-
-
 # --- corrections (operator only: setup credentials) ------------------------------------------
 
 def record_approver_correction(s3, run_id: str, *, corrected_approver: str, corrected_by: str, reason: str,

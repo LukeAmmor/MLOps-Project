@@ -158,12 +158,6 @@ def add_decision(record: dict, *, stage: str, decision: str, reason: str, decide
     return entry
 
 
-def add_concern(record: dict, *, stage: str, concern: str, raised_by: str, at: str | None = None) -> dict:
-    entry = {"stage": stage, "concern": concern, "raised_by": raised_by, "at": at or utc_now()}
-    record["concerns"].append(entry)
-    return entry
-
-
 def finish(record: dict, status: str, *, stage: str, reason: str, ended_at: str | None = None) -> dict:
     record["ended_at"] = ended_at or utc_now()
     record["duration_s"] = seconds_between(record["started_at"], record["ended_at"])

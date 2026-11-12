@@ -1,8 +1,7 @@
 """Discord notifications and CI job summaries (host side, standard library only).
 
-The host announces how each run or release ended: an older run from its run record, with the
-concerns agents raised for the approver; a release rolled back by an operator, refused or
-failed (host/release.py), with who decided. A run of the graph is announced by the watcher
+The host announces how an operator's release command ended (host/release.py): a rollback,
+a retire or a restore, refused or failed, with who decided. A run of the graph is announced by the watcher
 (host/watcher.py): when it waits for a decision, fails or finishes. The same text goes
 to the GitHub job summary when the process runs in a workflow. The workflows
 (.github/workflows/) post only when a job fails or is cancelled before an orchestrator
@@ -60,50 +59,12 @@ def warn(message: str) -> None:
     print(f"{prefix}notification: {message}", file=sys.stderr)
 
 
-def _fmt(value) -> str:
-    if isinstance(value, float):
-        return f"{value:.4g}"
-    text = value if isinstance(value, str) else json.dumps(value)
-    return text if len(text) <= 80 else text[:79] + "…"
-
-
 def _short(text: str, limit: int = 300) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
 # --- messages ---------------------------------------------------------------------------------
-
-def pipeline_message(record: dict) -> str:
-    """How a pipeline run ended, from its run record. Only rules that ran are listed."""
-    outcome, trigger = record["outcome"], record["trigger"]
-    status, run_id = outcome["status"], record["run_id"]
-    title = {"awaiting_approval": "awaiting approval", "stopped": f"stopped at {outcome['stage']}",
-             "failed": f"failed at {outcome['stage']}"}[status]
-    lines = [f"{ICONS[status]} **Pipeline run {title}**: `{run_id}`",
-             f"Upload `{record['dataset']['id']}`, gate `{record['gate']['path']}`, commit "
-             f"`{record['code']['git_commit'][:7]}`, {record['duration_s']:.0f} s, by {trigger['by']} ({trigger['via']})",
-             f"Reason: {_short(outcome['reason'])}"]
-    concerns = record.get("concerns") or []  # raised by the agents (agentic pipeline only)
-    if concerns:
-        lines.append(f"⚠️ {len(concerns)} concern{'s' if len(concerns) != 1 else ''} raised by the agents, for the "
-                     "approver:")
-        lines += [f"- {c['raised_by'].replace('_', ' ')}: {_short(c['concern'], 220)}" for c in concerns]
-    results = (record["gate"]["results"] or {}).get(outcome["stage"]) or {}
-    shown = {"stopped": ("fail",), "awaiting_approval": ("pass", "fail")}.get(status, ())
-    for rule in results.get("rules", []):
-        if rule["status"] in shown:
-            lines.append(f"- {rule['rule']}: {_fmt(rule['value'])} (threshold {_fmt(rule['threshold'])}), "
-                         f"{rule['status']}")
-    if status == "awaiting_approval":
-        lines += [f"Decide in the approval interface: {APPROVAL_UI_URL}",
-                  "or on the host (--decision reject to reject):",
-                  f'`python3 -m host.approve {run_id} --decision approve --approver "Full Name" '
-                  f'--reason "..."`']
-    if trigger.get("ci_run"):
-        lines.append(f"CI run: {trigger['ci_run']}")
-    return "\n".join(lines)
-
 
 def release_message(report: dict) -> str:
     """How a release ended, from its deployment report."""

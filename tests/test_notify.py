@@ -1,6 +1,5 @@
 """Unit tests (no network) for the Discord notifications and CI job summaries
-(host/notify.py): what each pipeline and release outcome says, and that the
-webhook URL stays secret. Release messages are built from the recorded Block F reports."""
+(host/notify.py): what each release outcome says, and that the webhook URL stays secret. Release messages are built from the recorded Block F reports."""
 import json
 import urllib.error
 from pathlib import Path
@@ -13,67 +12,10 @@ ROOT = Path(__file__).resolve().parent.parent
 BLOCK_F = ROOT / "experiments" / "results" / "block_f"
 URL = "https://discord.com/api/webhooks/123/secret-token"
 CI_RUN = "https://github.com/LukeAmmor/MLOps-Project/actions/runs/42"
-RUN = "classic-20261026T120000Z-abcdef"
 
 
 def block_f_report(deployment_id: str) -> dict:
     return json.loads((BLOCK_F / f"{deployment_id}.json").read_text())
-
-
-def record(status: str, stage: str = "qa", **trigger) -> dict:
-    """The fields of a run record the messages read."""
-    rules = {
-        "data": [{"rule": "max_missing_ratio", "status": "fail", "value": 0.15, "threshold": 0.05, "detail": ""},
-                 {"rule": "group_distribution", "status": "skipped", "value": None, "threshold": None,
-                  "detail": "disabled in the gate config"},
-                 {"rule": "required_schema", "status": "pass", "value": [], "threshold": None, "detail": ""}],
-        "qa": [{"rule": "min_roc_auc", "status": "pass", "value": 0.7874, "threshold": 0.7, "detail": ""},
-               {"rule": "max_fairness_gap", "status": "pass", "value": 0.0195, "threshold": 0.1, "detail": ""}],
-    }
-    return {"run_id": RUN, "dataset": {"id": "upload-02"}, "code": {"git_commit": "f" * 40}, "duration_s": 31.4,
-            "gate": {"path": "configs/quality_gate.yaml",
-                     "results": {s: {"stage": s, "rules": r} for s, r in rules.items()}},
-            "trigger": {"by": "LukeAmmor", "via": "manual"} | trigger,
-            "outcome": {"status": status, "stage": stage, "reason": f"{status} because"}}
-
-
-# --- pipeline messages ----------------------------------------------------------------------
-
-def test_awaiting_approval_shows_the_qa_evidence_and_how_to_decide():
-    message = notify.pipeline_message(record("awaiting_approval"))
-    assert message.startswith("⏳ **Pipeline run awaiting approval**: `" + RUN)
-    assert "Upload `upload-02`, gate `configs/quality_gate.yaml`, commit `fffffff`" in message
-    assert "- min_roc_auc: 0.7874 (threshold 0.7), pass" in message
-    assert f"python3 -m host.approve {RUN} --decision approve" in message
-    assert "Decide in the approval interface: http://localhost:8501" in message
-    assert "CI run" not in message
-    ci = notify.pipeline_message(record("awaiting_approval", via="ci", ci_run=CI_RUN))
-    assert f"by LukeAmmor (ci)" in ci and ci.endswith(f"CI run: {CI_RUN}")
-
-
-def test_a_stop_names_the_failed_rule_and_no_rule_that_did_not_run():
-    message = notify.pipeline_message(record("stopped", stage="data"))
-    assert "🛑 **Pipeline run stopped at data**" in message
-    assert "- max_missing_ratio: 0.15 (threshold 0.05), fail" in message
-    assert "group_distribution" not in message and "required_schema" not in message
-    assert "approve" not in message
-
-
-def test_the_agents_concerns_are_in_the_runs_one_message():
-    concerns = [{"stage": "data", "concern": "Default rates differ by group.", "raised_by": "data_agent", "at": "t"},
-                {"stage": "qa", "concern": "x" * 400, "raised_by": "qa_agent", "at": "t"}]
-    message = notify.pipeline_message(record("awaiting_approval") | {"concerns": concerns})
-    assert "⚠️ 2 concerns raised by the agents, for the approver:" in message
-    assert "- data agent: Default rates differ by group." in message
-    assert "- qa agent: " + "x" * 219 + "…" in message  # long concerns are shortened
-    assert message.index("concerns raised") < message.index("Decide in the approval interface")
-    assert "concern" not in notify.pipeline_message(record("awaiting_approval") | {"concerns": []})
-    assert "concern" not in notify.pipeline_message(record("awaiting_approval"))  # classic records before Phase 4
-
-
-def test_a_failure_names_the_stage():
-    message = notify.pipeline_message(record("failed", stage="training"))
-    assert "❌ **Pipeline run failed at training**" in message and "Reason: failed because" in message
 
 
 # --- release messages (recorded Block F reports) --------------------------------------------

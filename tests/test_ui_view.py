@@ -71,8 +71,6 @@ def test_fact_tables():
     assert view.missing_rows(facts) == [{"kind": "numeric", "column": "age", "missing": 3, "missing %": "1.0%",
                                          "fill strategies allowed": "mean, median"}]
     assert [r["verdict"] for r in view.rule_rows(facts)] == ["passed", "off"]
-    assert view.metric_rows(facts) == [{"metric": "r2", "model": 0.9, "baseline": 0.0}]
-    assert view.metric_rows({"metrics": ["r2"]}) == []        # the train step lists names only
 
 
 def test_the_story_sentences():
@@ -125,12 +123,6 @@ def test_a_card_shows_its_values_and_escapes_them():
 
 def test_a_card_without_a_note_has_none():
     assert view.cards_html([{"label": "l", "value": 1, "tone": "info"}]).count("<div") == 4
-
-
-def test_metric_cards_carry_the_baseline_when_there_is_one():
-    facts = {"metrics": {"roc_auc": 0.98}, "baseline": {"roc_auc": 0.5}}
-    assert view.metric_cards(facts) == [{"label": "roc_auc", "value": 0.98, "tone": "info", "note": "baseline 0.5"}]
-    assert view.metric_cards({"metrics": {"r2": 0.7}})[0]["note"] is None and view.metric_cards({}) == []
 
 
 def test_check_cards_say_passed_or_failed():

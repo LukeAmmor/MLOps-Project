@@ -358,7 +358,7 @@ def _read(mode: str, reply: dict, names: list[str], validate: Validator) -> tupl
 
 
 def _assistant(message) -> dict:
-    """The model's message as it goes back into the conversation (agents/loop.py does the same)."""
+    """The model's message as it goes back into the conversation."""
     message = message if isinstance(message, dict) else {}
     return {"role": "assistant", "content": "",
             **{k: message[k] for k in ("content", "tool_calls") if message.get(k)}}

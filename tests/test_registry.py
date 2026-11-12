@@ -58,12 +58,12 @@ def test_tampered_model_is_refused(model_bytes):
 
 def test_approval_promotes_and_keeps_history(model_bytes):
     s3 = MemoryS3()
-    assert registry.get_production(s3) is None and registry.load_production(s3) == (None, None)
+    assert registry.get_production(s3) is None
     candidate(s3, RUN_A, model_bytes)
     assert registry.status(s3, RUN_A) == "awaiting_approval"
     result = registry.record_approval(s3, RUN_A, decision="approve", approver="A. Person", reason="reports checked")
     assert registry.status(s3, RUN_A) == "approved" and result["production"]["key"] == "production.json"
-    pointer, model = registry.load_production(s3)
+    pointer = registry.get_production(s3)
     assert pointer["run_id"] == RUN_A and pointer["approved_by"] == "A. Person" and pointer["previous_run_id"] is None
 
     candidate(s3, RUN_B, model_bytes)
@@ -186,7 +186,6 @@ def test_approver_correction_is_added_next_to_the_approval_and_applied_by_reader
     assert approval["approver"] == "Amine Ammor" and approval["recorded_approver"] == "Elmine Sidi Mohamed"
     production = registry.get_production(s3)
     assert production["approved_by"] == "Amine Ammor" and production["approved_by_recorded"] == "Elmine Sidi Mohamed"
-    assert registry.load_production(s3)[0]["approved_by"] == "Amine Ammor"
     assert registry.status(s3, RUN_A) == "approved"
 
 

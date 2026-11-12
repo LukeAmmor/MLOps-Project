@@ -294,21 +294,6 @@ def missing_rows(facts: dict) -> list[dict]:
             for kind, columns in (facts.get("missing_by_kind") or {}).items() for c in columns]
 
 
-def metric_rows(facts: dict) -> list[dict]:
-    """Test metrics of the model (and its baseline when given), metric by metric."""
-    model = facts.get("metrics")
-    if not isinstance(model, dict):
-        return []
-    baseline = facts.get("baseline") if isinstance(facts.get("baseline"), dict) else None
-    return [{"metric": k, "model": v} | ({"baseline": baseline.get(k)} if baseline else {}) for k, v in model.items()]
-
-
-def metric_cards(facts: dict) -> list[dict]:
-    """One card per test metric, with the baseline's score when there is one."""
-    return [{"label": row["metric"], "value": row["model"], "tone": "info",
-             "note": f"baseline {row['baseline']}" if row.get("baseline") is not None else None} for row in metric_rows(facts)]
-
-
 def check_cards(facts: dict) -> list[dict]:
     """One card per release check, passed or failed, with what it found."""
     return [{"label": check["check"].replace("_", " "), "value": "passed" if check["passed"] else "FAILED",
