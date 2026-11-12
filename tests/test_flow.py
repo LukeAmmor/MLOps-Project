@@ -1075,6 +1075,27 @@ def leaky_script() -> dict:
         {"option": "cleaning_plan", "params": drops, "reason": "Drops the column that repeats the target."}]}}
 
 
+def test_the_cleaning_facts_say_how_each_boolean_is_read():
+    """The bike run (8c5d30): the agent's plans kept yr, holiday and workingday (0/1) without
+    encoding them, and were refused. The facts now say those columns are read as 1/0."""
+    from pipeline import steps
+    from pipeline.profiling import build_profile
+
+    frame = pd.DataFrame({"yr": [str(i % 2) for i in range(60)], "member": [("Yes", "no")[i % 3 == 0] for i in range(60)],
+                          "sex": [("M", "F")[i % 2] for i in range(60)], "left": ["x"] * 59 + ["y"],
+                          "cnt": [str(10 + i) for i in range(60)]})
+    profile = build_profile(frame, target="cnt", kinds={"sex": "boolean"})
+    features = [c for c in profile["columns"] if c["name"] != "cnt"]
+    booleans = steps.booleans_of(features, left_out={"left"})
+    assert booleans == {"read_as_1_0": {"yr": {"1": 1, "0": 0}, "member": {"Yes": 1, "no": 0}},
+                        "must_encode": {"sex": ["M", "F"]}}
+    lines = steps._boolean_lines(booleans)
+    assert lines[0].startswith("Boolean columns read by the model as 1/0 when not encoded (no encode step needed")
+    assert "yr (0 -> 0, 1 -> 1); member (Yes -> 1, no -> 0)" in lines[0]
+    assert lines[1] == "Boolean columns whose two values are not a yes/no pair, so they must be encoded or dropped: sex (M/F)."
+    assert steps._boolean_lines({"read_as_1_0": {}, "must_encode": {}}) == []
+
+
 def test_a_cleaning_option_that_keeps_a_leakage_flagged_column_is_flagged_not_refused(setup):
     runner, runs, tmp_path = setup
     runner.llm = ScriptedLLM(leaky_script())

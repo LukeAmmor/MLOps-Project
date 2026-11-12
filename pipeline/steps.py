@@ -35,7 +35,7 @@ from pipeline.catalog.metrics import confusion, evaluate, group_metrics
 from pipeline.catalog.models import BASELINE, build_pipeline, features_of, prepare_target
 from pipeline.catalog.row_ops import apply as apply_row_operation
 from pipeline.catalog.row_ops import split as split_rows
-from pipeline.catalog.transforms import plan_columns
+from pipeline.catalog.transforms import plan_columns, read_as_numbers
 from pipeline.gate import PRIMARY, evaluate as evaluate_gate, gate_facts, load_gate
 from pipeline.profiling import MAX_CATEGORIES, ProfileError, build_profile, summarize
 from pipeline.smoke import build as build_smoke
@@ -242,6 +242,36 @@ def missing_by_kind(features: list[dict], left_out: set) -> dict:
     return out
 
 
+def booleans_of(features: list[dict], left_out: set) -> dict:
+    """The boolean columns the model would read, split by how a plan may keep them: read_as_1_0
+    ({name: {value: 1 or 0}}, kept as 1/0 when not encoded, no encode step needed) and must_encode
+    (two values that are not a yes/no pair, e.g. a column retyped to boolean)."""
+    out = {"read_as_1_0": {}, "must_encode": {}}
+    for c in features:
+        if c["final_kind"] != "boolean" or c["name"] in left_out:
+            continue
+        numbers = catalog.boolean_numbers(c)
+        if numbers is None:
+            out["must_encode"][c["name"]] = [str(v["value"]) for v in c.get("top_values") or []]
+        else:
+            out["read_as_1_0"][c["name"]] = numbers
+    return out
+
+
+def _boolean_lines(booleans: dict) -> list[str]:
+    lines = []
+    if booleans["read_as_1_0"]:
+        words = "; ".join(f"{name} ({', '.join(f'{v} -> {n}' for v, n in numbers.items())})"
+                          for name, numbers in booleans["read_as_1_0"].items())
+        lines.append(f"Boolean columns read by the model as 1/0 when not encoded (no encode step needed; encoding "
+                     f"them is allowed too): {words}.")
+    if booleans["must_encode"]:
+        words = "; ".join(f"{name} ({'/'.join(values)})" for name, values in booleans["must_encode"].items())
+        lines.append(f"Boolean columns whose two values are not a yes/no pair, so they must be encoded or dropped: "
+                     f"{words}.")
+    return lines
+
+
 def _missing_lines(by_kind: dict) -> list[str]:
     if not by_kind:
         return ["Columns with missing values that the model reads: none (no impute needed)."]
@@ -249,6 +279,8 @@ def _missing_lines(by_kind: dict) -> list[str]:
     for kind, columns in by_kind.items():
         names = ", ".join(f"{c['name']} ({c['missing_rate']:.1%} missing)" for c in columns)
         lines.append(f"- {kind}: {names}; impute strategy {' or '.join(IMPUTE_BY_KIND[kind])}")
+    if "boolean" in by_kind:
+        lines.append('A boolean column imputed with constant takes one of its own values as text (e.g. "0").')
     lines.append("A numeric column that is encoded (a code) takes most_frequent or constant only; columns of "
                  "different kinds that need different strategies go in separate impute items.")
     return lines
@@ -273,10 +305,11 @@ class Cleaning(Step):
         }
         facts["missing_by_kind"] = missing_by_kind(features, set(facts["dropped_at_ingest"]))
         facts["impute_strategies_by_kind"] = {k: IMPUTE_BY_KIND[k] for k in facts["missing_by_kind"]}
+        facts["booleans"] = booleans_of(features, set(facts["dropped_at_ingest"]))
         summary = summarize(profile)
         if facts["dropped_at_ingest"]:
             summary += f"\nLeft out of the model at ingest (the plan drops them first): {facts['dropped_at_ingest']}"
-        summary += "\n" + "\n".join(_missing_lines(facts["missing_by_kind"]))
+        summary += "\n" + "\n".join(_missing_lines(facts["missing_by_kind"]) + _boolean_lines(facts["booleans"]))
         return facts, summary, state["profile_ref"]
 
     def options(self, state):
@@ -328,7 +361,8 @@ class Cleaning(Step):
         _, chains, ids = plan_columns(profile, transforms)
         clean = store_frame(s3, state["run_id"], "clean", frame)
         summary = {"rows_after": clean["rows"], "row_operations": reports, "features": len(chains),
-                   "transforms": len(transforms), "id_columns_dropped": ids}
+                   "transforms": len(transforms), "id_columns_dropped": ids,
+                   "booleans_read_as_1_0": read_as_numbers(profile, chains)}
         updates = {"clean": clean, "plan": transforms, "row_operations": [item.model_dump() for item in
                                                                            params.row_operations]}
         return summary, [clean | {"kind": "clean_data"}], updates

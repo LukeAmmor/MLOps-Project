@@ -13,10 +13,16 @@ How a cleaning plan becomes one preprocessor (build_preprocessor):
     chain share one sub-pipeline of a ColumnTransformer.
   - Numeric columns of whole numbers with at most 50 distinct values (codes such as 1 to 6)
     may be encoded: they stay numbers, and the encoder treats each value as a label.
+  - A boolean column that is not encoded is read as 1/0 (BooleanReader, last in its chain, after
+    an impute): 0/1 stays 0/1, and true/false, yes/no, y/n, t/f (any letter case) become 1/0
+    (catalog.boolean_numbers says how each column's values map; the cleaning facts list it).
+    Encoding it stays allowed. A column retyped to boolean whose two values are another pair
+    (e.g. M/F) has no 1/0 reading, so it must be encoded or dropped.
   - The plan is refused (CatalogError) when it cannot work: a column both dropped and
-    transformed, a column given the same tool twice, a categorical, boolean or text column
-    kept without encoding (a model needs numbers), a date or constant column kept (drop it),
-    an encoded column also clipped or scaled, or imputed with a mean or median (not a label).
+    transformed, a column given the same tool twice, a categorical or text column (or a boolean
+    with no 1/0 reading) kept without encoding (a model needs numbers), a boolean read as 1/0
+    imputed with a constant that is not one of its values, a date or constant column kept (drop
+    it), an encoded column also clipped or scaled, or imputed with a mean or median (not a label).
 """
 from typing import Literal
 
@@ -30,6 +36,7 @@ from pipeline.catalog import (
     CatalogError,
     Params,
     Tool,
+    boolean_numbers,
     check_columns,
     columns_of,
     is_code_column,
@@ -38,7 +45,7 @@ from pipeline.catalog import (
     target_of,
     validate,
 )
-from tools.model_file import OutlierClipper, TypeCaster
+from tools.model_file import BooleanReader, BooleanValueError, OutlierClipper, TypeCaster, read_boolean
 
 NUMERIC = {"numeric"}
 LABELS = {"categorical", "boolean"}
@@ -97,7 +104,8 @@ def _check_impute(p: ImputeParams, profile: dict) -> list[str]:
         elif kinds <= NUMERIC and not number:
             problems.append("numeric columns need a number as fill_value")
         elif not kinds & NUMERIC and number:
-            problems.append("text columns need a text fill_value")
+            problems.append("text columns need a text fill_value"
+                            + (' (for a 0/1 boolean, write "0" or "1")' if "boolean" in kinds else ""))
     return problems
 
 
@@ -117,7 +125,8 @@ register(Tool(
 register(Tool(
     "encode", "transform",
     "Turn categorical, boolean or text columns, or numeric codes (whole numbers with at most 50 distinct "
-    "values, e.g. 1 to 6 for a level), into numbers a model reads as labels. onehot makes one 0/1 column per "
+    "values, e.g. 1 to 6 for a level), into numbers a model reads as labels (a boolean column that is not "
+    "encoded is read as 1/0 without this step). onehot makes one 0/1 column per "
     "category (categories unseen in training become all zeros); best for few categories. ordinal gives each "
     "category an integer (unseen ones get -1, missing ones -2); compact, suits tree models and many categories.",
     EncodeParams, check=lambda p, profile: (
@@ -184,10 +193,22 @@ def plan_columns(profile: dict, plan: list[dict]) -> tuple[list[tuple[str, Param
             else:
                 chains[c].append((tool, p))
     kinds = {c["name"]: kind_of(c) for c in profile["columns"]}
+    columns = columns_of(profile)
     for c, chain in chains.items():
         tools = {t: p for t, p in chain}
         if kinds[c] in MUST_DROP:
             problems.append(f"{c} ({kinds[c]}) must be dropped: the models cannot use it as it is")
+        elif kinds[c] == "boolean" and "encode" not in tools:
+            if boolean_numbers(columns[c]) is None:
+                seen = "/".join(str(v["value"]) for v in columns[c].get("top_values") or [])
+                problems.append(f"{c} (boolean) must be encoded or dropped: its values {seen} are not a yes/no pair "
+                                "(1/0, true/false, yes/no, y/n, t/f), so it cannot be read as 1/0")
+            elif "impute" in tools and tools["impute"].strategy == "constant":
+                try:
+                    read_boolean(tools["impute"].fill_value, c)
+                except BooleanValueError:
+                    problems.append(f"{c} is read as 1/0, so a constant fill_value must be one of its values or "
+                                    f"1/0, not {tools['impute'].fill_value!r}")
         elif kinds[c] in LABELS | {"text"} and "encode" not in tools:
             problems.append(f"{c} ({kinds[c]}) must be encoded or dropped: a model needs numbers")
         if "encode" in tools:
@@ -207,21 +228,29 @@ def plan_columns(profile: dict, plan: list[dict]) -> tuple[list[tuple[str, Param
     return steps, chains, ids
 
 
+def read_as_numbers(profile: dict, chains: dict) -> dict[str, dict]:
+    """{column: {value: 1 or 0}} for the boolean columns the plan keeps without encoding: the model
+    reads them as 1/0 (plan_columns has refused any without a 1/0 reading)."""
+    columns = columns_of(profile)
+    return {c: boolean_numbers(columns[c]) for c, chain in chains.items()
+            if kind_of(columns[c]) == "boolean" and all(t != "encode" for t, _ in chain)}
+
+
 def build_preprocessor(profile: dict, plan: list[dict]) -> tuple[TypeCaster, ColumnTransformer, dict]:
     """(caster, column transformer, chains) for a validated plan (see the module docstring)."""
     _, chains, _ = plan_columns(profile, plan)
     kinds = {c["name"]: kind_of(c) for c in profile["columns"]}
     numeric = tuple(c for c in chains if kinds[c] == "numeric")
     caster = TypeCaster(numeric=numeric, categorical=tuple(c for c in chains if kinds[c] != "numeric"))
-    groups: dict[str, tuple[list, list]] = {}
+    read = read_as_numbers(profile, chains)
+    groups: dict[tuple, tuple[list, list]] = {}
     for column, chain in chains.items():
-        key = repr([(t, p.model_dump(exclude={"columns"})) for t, p in chain])
+        key = (repr([(t, p.model_dump(exclude={"columns"})) for t, p in chain]), column in read)
         groups.setdefault(key, (chain, []))[1].append(column)
     transformers = []
-    for i, (chain, columns) in enumerate(groups.values()):
-        if chain:
-            sub = Pipeline([(tool, _step(tool, p)) for tool, p in chain])
-        else:
-            sub = "passthrough"
-        transformers.append((f"group{i}", sub, columns))
+    for i, ((_, as_number), (chain, columns)) in enumerate(groups.items()):
+        steps = [(tool, _step(tool, p)) for tool, p in chain]
+        if as_number:   # a boolean kept without encoding: read as 1/0, after any impute
+            steps.append(("as_number", BooleanReader(columns=tuple(columns))))
+        transformers.append((f"group{i}", Pipeline(steps) if steps else "passthrough", columns))
     return caster, ColumnTransformer(transformers, remainder="drop"), chains

@@ -35,7 +35,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, create_model
 
-from tools.model_file import load_model, predict_outputs, records_frame
+from tools.model_file import BooleanValueError, load_model, predict_outputs, records_frame
 
 DEFAULT_MODEL_PATH = "/models/model.skops"
 DEFAULT_SCHEMA_PATH = "/models/schema.json"
@@ -191,7 +191,11 @@ def create_app(env: dict | None = None) -> FastAPI:
             return invalid([_problem(error) for error in e.errors()], state["info"])
         records = [record.model_dump(by_alias=True) for record in parsed.records]
         # predict is looked up at call time, so a fault overlay can replace it.
-        return {"predictions": predict(state["model"], records, state["schema"])} | state["info"]
+        try:
+            predictions = predict(state["model"], records, state["schema"])
+        except BooleanValueError as e:   # a boolean field read as 1/0 got another value
+            return invalid([{"record": None, "field": e.field, "message": str(e)}], state["info"])
+        return {"predictions": predictions} | state["info"]
 
     return app
 

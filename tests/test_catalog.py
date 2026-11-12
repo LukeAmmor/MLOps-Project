@@ -313,6 +313,89 @@ def test_a_retyped_column_follows_its_final_kind():
                  profile=build_profile(table(120), target="y", kinds={"color": "text"}))
 
 
+def with_booleans(n: int = 120) -> pd.DataFrame:
+    """table() plus three boolean columns: smoker (yes/no in mixed case), flag (0/1) and sex (M/F, a
+    pair the profiler reads as categorical; a person may retype it to boolean)."""
+    frame = table(n)
+    frame["smoker"] = [("Yes", "no", "YES", "No")[i % 4] for i in range(n)]
+    frame["flag"] = [str(i % 2) for i in range(n)]
+    frame["sex"] = [("M", "F")[i % 3 == 0] for i in range(n)]
+    return frame
+
+
+def test_a_boolean_kept_without_encoding_is_read_as_1_0():
+    """The owner's bike run (8c5d30): yr, holiday and workingday, stored as 0/1, were refused
+    without an encode step. Now a boolean that is not encoded is read as 1/0 inside the model."""
+    frame = with_booleans()
+    profile = build_profile(frame, target="y")
+    kinds = {c["name"]: c["final_kind"] for c in profile["columns"]}
+    assert kinds["smoker"] == kinds["flag"] == "boolean" and kinds["sex"] == "categorical"
+    assert catalog.boolean_numbers(catalog.columns_of(profile)["smoker"]) == {"Yes": 1, "no": 0, "YES": 1, "No": 0}
+    assert catalog.boolean_numbers(catalog.columns_of(profile)["flag"]) == {"0": 0, "1": 1}
+    plan = FULL_PLAN + [{"tool": "encode", "params": {"columns": ["sex"], "method": "onehot"}}]
+    _, chains, _ = plan_columns(profile, plan)                      # no encode step for smoker or flag
+    from pipeline.catalog.transforms import read_as_numbers
+    assert set(read_as_numbers(profile, chains)) == {"smoker", "flag"}
+    caster, prep, _ = build_preprocessor(profile, plan)
+    assert {"smoker", "flag"} <= set(caster.categorical)            # the request still takes the text
+    table_out = prep.fit(caster.transform(frame.drop(columns="y"))).transform(caster.transform(frame.drop(columns="y")))
+    names = list(prep.get_feature_names_out())
+    smoker = table_out[:, [i for i, n in enumerate(names) if n.endswith("smoker")][0]]
+    flag = table_out[:, [i for i, n in enumerate(names) if n.endswith("flag")][0]]
+    assert smoker.tolist()[:4] == [1.0, 0.0, 1.0, 0.0] and flag.tolist()[:2] == [0.0, 1.0]
+    # encoding a boolean stays allowed, and then it is not read as 1/0
+    encoded = plan + [{"tool": "encode", "params": {"columns": ["smoker"], "method": "ordinal"}}]
+    assert set(read_as_numbers(profile, plan_columns(profile, encoded)[1])) == {"flag"}
+
+
+def test_a_boolean_without_a_yes_no_pair_must_still_be_encoded():
+    profile = build_profile(with_booleans(), target="y", kinds={"sex": "boolean"})
+    assert catalog.boolean_numbers(catalog.columns_of(profile)["sex"]) is None
+    with pytest.raises(CatalogError, match=r"sex \(boolean\) must be encoded or dropped: its values M/F are not a "
+                                           r"yes/no pair"):
+        plan_columns(profile, FULL_PLAN)
+    plan_columns(profile, FULL_PLAN + [{"tool": "encode", "params": {"columns": ["sex"], "method": "onehot"}}])
+
+
+def test_a_boolean_read_as_1_0_takes_one_of_its_values_as_a_constant():
+    frame = with_booleans()
+    frame.loc[::7, "smoker"] = np.nan
+    profile = build_profile(frame, target="y")
+    plan = FULL_PLAN + [{"tool": "encode", "params": {"columns": ["sex"], "method": "onehot"}}]
+    for fill in ("no", "1"):
+        plan_columns(profile, plan + [{"tool": "impute", "params": {"columns": ["smoker"], "strategy": "constant",
+                                                                     "fill_value": fill}}])
+    with pytest.raises(CatalogError, match=r"smoker is read as 1/0, so a constant fill_value must be one of its"):
+        plan_columns(profile, plan + [{"tool": "impute", "params": {"columns": ["smoker"], "strategy": "constant",
+                                                                     "fill_value": "unknown"}}])
+    with pytest.raises(CatalogError, match=r'for a 0/1 boolean, write "0" or "1"'):
+        validate("impute", {"columns": ["smoker"], "strategy": "constant", "fill_value": 0}, profile=profile)
+    # a model without missing-value handling still needs the gaps imputed
+    with pytest.raises(CatalogError, match=r"cannot handle missing values, and these columns have some: \['smoker'\]"):
+        build_pipeline(profile, plan, {"tool": "logistic_regression", "params": {}})
+    pipe = build_pipeline(profile, plan + [{"tool": "impute", "params": {"columns": ["smoker"],
+                                                                          "strategy": "most_frequent"}}],
+                          {"tool": "logistic_regression", "params": {}})
+    X, y = frame.drop(columns="y"), prepare_target(frame["y"], "binary")
+    assert np.isfinite(pipe.fit(X, y).predict_proba(X)).all()
+
+
+def test_the_1_0_reading_refuses_a_value_that_is_no_yes_no():
+    from tools.model_file import BOOLEAN_NUMBERS, BooleanReader, BooleanValueError, read_boolean
+    from pipeline.profiling import BOOLEAN_PAIRS
+
+    # the reader knows exactly the pairs the profiler calls boolean, first word 1
+    assert [set(pair) for pair in BOOLEAN_PAIRS] == [{a, b} for a, b in zip(list(BOOLEAN_NUMBERS)[5:],
+                                                                             list(BOOLEAN_NUMBERS)[:5])]
+    assert [read_boolean(v) for v in (" TRUE ", "f", 1, 0.0, "1.0", True)] == [1.0, 0.0, 1.0, 0.0, 1.0, 1.0]
+    assert np.isnan(read_boolean(None)) and np.isnan(read_boolean(np.nan))
+    with pytest.raises(BooleanValueError, match="'maybe' is not a yes/no value") as refused:
+        BooleanReader(columns=("smoker",)).fit([["yes"]]).transform([["yes"], ["maybe"]])
+    assert refused.value.field == "smoker"
+    with pytest.raises(BooleanValueError):
+        read_boolean(2)
+
+
 def test_a_plan_needs_a_chosen_target():
     with pytest.raises(CatalogError, match="choose the target"):
         plan_columns(build_profile(table()), FULL_PLAN)
@@ -541,9 +624,18 @@ def test_every_catalog_model_round_trips_through_a_model_file():
                 assert np.array_equal(loaded.predict(X), pipe.predict(X)), (task, model)
                 if task != "regression":
                     assert np.array_equal(loaded.predict_proba(X), pipe.predict_proba(X))
+    frame = with_booleans(200)                                  # booleans read as 1/0 (BooleanReader)
+    profile, X, y = profile_of(frame), frame.drop(columns="y"), prepare_target(frame["y"], "binary")
+    plan = FULL_PLAN + [{"tool": "encode", "params": {"columns": ["sex"], "method": "onehot"}}]
+    for model in ("logistic_regression", "hist_gradient_boosting"):
+        pipe = build_pipeline(profile, plan, {"tool": model, "params": {}}).fit(X, y)
+        data = dump_model(pipe)
+        needed |= set(sio.get_untrusted_types(data=data))
+        assert np.array_equal(load_model(data).predict_proba(X), pipe.predict_proba(X)), model
     assert needed == {"numpy.dtype", "sklearn.tree._tree.Tree",
                       "sklearn.ensemble._hist_gradient_boosting.predictor.TreePredictor",
-                      "tools.model_file.OutlierClipper", "tools.model_file.TypeCaster"}
+                      "tools.model_file.BooleanReader", "tools.model_file.OutlierClipper",
+                      "tools.model_file.TypeCaster"}
     assert needed <= TRUSTED_TYPES
 
 

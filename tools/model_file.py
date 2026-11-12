@@ -5,9 +5,9 @@ so the outputs the canary is compared with are computed the way the pod computes
 
 No storage or MLflow import, so the serving image carries only what predicting
 needs (NumPy, pandas, scikit-learn, skops) and loads a model exactly as the
-pipeline does. The two model steps of the tool catalog that scikit-learn does not
-provide (TypeCaster, OutlierClipper; pipeline/catalog/) live here for the same reason:
-a model file names them, so the serving image must be able to build them.
+pipeline does. The three model steps of the tool catalog that scikit-learn does not
+provide (TypeCaster, OutlierClipper, BooleanReader; pipeline/catalog/) live here for the same
+reason: a model file names them, so the serving image must be able to build them.
 
 Model files use skops instead of pickle: loading a pickle can run arbitrary code,
 loading a skops file only builds allow-listed types (TRUSTED_TYPES). skops output is
@@ -28,16 +28,23 @@ MODEL_FORMAT = "skops"
 # NumPy and builtins); anything else makes load_model refuse the file. Exactly what the
 # fitted models need (pipeline/catalog/; the test
 # test_catalog.py::test_every_catalog_model_round_trips collects them): the boosted and forest
-# trees, the dtype the encoders store, and the two catalog steps defined below.
+# trees, the dtype the encoders store, and the three catalog steps defined below.
 TRUSTED_TYPES = frozenset({
     "functools.partial",
     "sklearn.ensemble._hist_gradient_boosting.predictor.TreePredictor",
     "sklearn.utils.validation.check_array",
     "numpy.dtype",
     "sklearn.tree._tree.Tree",
+    "tools.model_file.BooleanReader",
     "tools.model_file.OutlierClipper",
     "tools.model_file.TypeCaster",
 })
+
+# How a boolean column is read as a number when it is not encoded (BooleanReader), ignoring letter
+# case and surrounding spaces: the yes/no pairs the profiler recognises as boolean
+# (pipeline/profiling.py BOOLEAN_PAIRS), the first word of each pair 1 and the second 0.
+BOOLEAN_NUMBERS = {"1": 1.0, "true": 1.0, "yes": 1.0, "y": 1.0, "t": 1.0,
+                   "0": 0.0, "false": 0.0, "no": 0.0, "n": 0.0, "f": 0.0}
 
 
 class UntrustedModelError(ValueError):
@@ -104,6 +111,55 @@ class OutlierClipper(OneToOneFeatureMixin, TransformerMixin, BaseEstimator):
 
     def transform(self, X):
         return np.clip(np.asarray(X, dtype="float64"), self.lower_, self.upper_)
+
+
+class BooleanValueError(ValueError):
+    """A value of a boolean column read as 1/0 is none of the yes/no values (serving answers 422)."""
+
+    def __init__(self, column: str, value):
+        self.field = column
+        super().__init__(f"{value!r} is not a yes/no value; this field is read as 1/0 "
+                         f"({', '.join(BOOLEAN_NUMBERS)} in any letter case, or empty where the model accepts it)")
+
+
+def read_boolean(value, column: str = "?") -> float:
+    """1.0 or 0.0 for a yes/no value (BOOLEAN_NUMBERS, or a number equal to 1 or 0, e.g. "1.0"),
+    NaN when missing; anything else is refused (BooleanValueError)."""
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return np.nan
+    if isinstance(value, (bool, np.bool_)):
+        return float(value)
+    text = str(value).strip().lower()
+    if text in BOOLEAN_NUMBERS:
+        return BOOLEAN_NUMBERS[text]
+    try:
+        number = float(text)
+    except ValueError:
+        number = None
+    if number in (0.0, 1.0):
+        return number
+    raise BooleanValueError(column, value)
+
+
+class BooleanReader(OneToOneFeatureMixin, TransformerMixin, BaseEstimator):
+    """Reads boolean columns that are not encoded as numbers: the yes/no values as 1/0
+    (read_boolean), missing values stay missing. Nothing is learned in fit; `columns` only names
+    the columns in an error."""
+
+    def __init__(self, columns=()):
+        self.columns = columns
+
+    def fit(self, X, y=None):
+        self.n_features_in_ = np.asarray(X, dtype=object).shape[1]
+        return self
+
+    def transform(self, X):
+        values = np.asarray(X, dtype=object)
+        names = list(self.columns) or [f"column {i}" for i in range(values.shape[1])]
+        out = np.empty(values.shape, dtype="float64")
+        for j in range(values.shape[1]):
+            out[:, j] = [read_boolean(v, names[j]) for v in values[:, j]]
+        return out
 
 
 def records_frame(records: list[dict], schema: dict) -> pd.DataFrame:

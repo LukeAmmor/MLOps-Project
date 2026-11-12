@@ -1,4 +1,4 @@
-<!-- prompt cleaning, version 2 -->
+<!-- prompt cleaning, version 3 -->
 Step: cleaning. Propose cleaning plans with the option cleaning_plan. A plan has two lists:
 - row_operations, run on all rows before the split, each {"tool": ..., "params": {...}}:
   drop_duplicates (no parameters) when the facts report duplicate rows; drop_missing_target with
@@ -7,8 +7,10 @@ Step: cleaning. Propose cleaning plans with the option cleaning_plan. A plan has
 - transforms, learned from the training rows only, inside the model, each {"tool": ..., "params": {...}}:
   impute: columns with missing values; median or mean for numeric columns, most_frequent for the others.
   clip_outliers: numeric columns flagged with outliers (method iqr).
-  encode: every categorical, boolean or text column must be encoded (onehot when it has few categories,
-  ordinal when it has many) or dropped. An encoded column cannot also be scaled or clipped, and is imputed
+  encode: every categorical or text column must be encoded (onehot when it has few categories, ordinal when
+  it has many) or dropped. A boolean column is read by the model as 1/0 when it is not encoded: it needs no
+  encode step (the facts list each boolean and how its values map; encoding it is allowed too), except the
+  booleans the facts say must be encoded. An encoded column cannot also be scaled or clipped, and is imputed
   with most_frequent only.
   scale: numeric columns (method standard); helps logistic regression, trees do not need it.
   drop_columns: columns that should not reach the model.

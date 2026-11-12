@@ -184,6 +184,22 @@ def is_code_column(column: dict) -> bool:
     return kind_of(column) == "numeric" and bool(stats.get("whole_numbers")) and column["unique"] <= MAX_CODES
 
 
+def boolean_numbers(column: dict) -> dict | None:
+    """How a boolean column is read as 1/0 when it is not encoded: {value as seen: 1 or 0}, from
+    the values the profile lists, when they are one yes/no pair (tools/model_file.py
+    BOOLEAN_NUMBERS, letter case ignored); None when the column is not boolean or its two values are
+    another pair (a column the person retyped to boolean, e.g. M/F), which must be encoded."""
+    from tools.model_file import BOOLEAN_NUMBERS
+
+    if kind_of(column) != "boolean":
+        return None
+    seen = [str(v["value"]) for v in column.get("top_values") or []]
+    numbers = {v: BOOLEAN_NUMBERS.get(v.strip().lower()) for v in seen}
+    if not seen or None in numbers.values() or set(numbers.values()) != {0.0, 1.0}:
+        return None
+    return {v: int(n) for v, n in numbers.items()}
+
+
 
 def check_columns(columns, profile: dict, kinds: set[str] | None = None, what: str = "",
                   also=None) -> list[str]:

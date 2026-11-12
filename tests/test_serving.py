@@ -166,6 +166,36 @@ def test_a_column_may_have_any_name(tmp_path_factory):
     assert missing.status_code == 422 and "'Âge du client': is required" in missing.json()["error"]
 
 
+def test_a_boolean_field_read_as_1_0_takes_its_values_and_refuses_others(tmp_path_factory):
+    """A boolean the cleaning plan kept without encoding is read as 1/0 inside the model
+    (BooleanReader): the request carries it as a category; a value that is no yes/no is a 422."""
+    from tools.model_file import BooleanReader
+
+    frame, y = small_table()
+    frame = frame.assign(member=["yes" if i % 3 else "no" for i in range(len(frame))])
+    names = [*frame.columns]
+    numeric = [n for n in names if n not in ("city", "member")]
+    schema = schema_of() | {"features": names, "numeric": numeric, "categorical": ["city", "member"],
+                            "nullable": [], "categories": {"city": None, "member": ["no", "yes"]}}
+    model = Pipeline([("cast", TypeCaster(numeric=numeric, categorical=["city", "member"])),
+                      ("prep", ColumnTransformer([("c", OneHotEncoder(handle_unknown="ignore"), ["city"]),
+                                                  ("b", BooleanReader(columns=("member",)), ["member"])],
+                                                 remainder="passthrough")),
+                      ("model", LogisticRegression(max_iter=2000))]).fit(frame, y)
+    folder = tmp_path_factory.mktemp("model")
+    data, schema_bytes = dump_model(model), json.dumps(schema).encode()
+    (folder / "model.skops").write_bytes(data)
+    (folder / "schema.json").write_bytes(schema_bytes)
+    app = serving_app.create_app(settings(folder, hashlib.sha256(data).hexdigest(), hashlib.sha256(schema_bytes).hexdigest()))
+    record = RECORD | {"member": "Yes"}
+    with TestClient(app) as client:
+        assert client.post("/predict", json={"records": [record, record | {"member": 0}]}).status_code == 200
+        refused = client.post("/predict", json={"records": [record | {"member": "maybe"}]})
+    assert refused.status_code == 422
+    assert refused.json()["problems"] == [{"record": None, "field": "member", "message": refused.json()["problems"][0]["message"]}]
+    assert "field 'member': 'maybe' is not a yes/no value" in refused.json()["error"]
+
+
 def test_refuses_to_start_on_another_model_file(binary):
     folder, _, schema_sha, _, _ = binary
     with pytest.raises(serving_app.StartupError, match="refusing to serve"):
