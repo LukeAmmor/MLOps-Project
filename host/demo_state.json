@@ -1,0 +1,27 @@
+{
+  "about": "The serving state the demo video starts from, one model per endpoint. python3 -m host.demo_reset brings the cluster back to it; python3 -m host.preflight checks it; python3 -m host.demo_reset --snapshot rewrites this file from what the endpoints serve now.",
+  "recorded_at": "2026-11-12T15:00:00Z",
+  "endpoints": [
+    {
+      "endpoint": 1,
+      "address": "localhost:8080",
+      "family": "breastcancer",
+      "run_id": "agentic-20261110T191219Z-70d268",
+      "model_sha256": "b713441f446d8e9ca16e7a05a3155df27b80f4d9cd8764589b1224c6c3372818"
+    },
+    {
+      "endpoint": 2,
+      "address": "localhost:8081",
+      "family": "default-of-credit-card-clients",
+      "run_id": "agentic-20261110T152918Z-371a19",
+      "model_sha256": "39f561cce7d81fbc363b1c7ea2608d5fb0df6c82f01aef8c93bccd47b3bd4516"
+    },
+    {
+      "endpoint": 3,
+      "address": "localhost:8082",
+      "family": null,
+      "run_id": null,
+      "model_sha256": null
+    }
+  ]
+}
