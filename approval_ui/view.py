@@ -620,6 +620,53 @@ def metric_comparison(metrics: dict | None, baseline: dict | None) -> list[dict]
     return out
 
 
+def production_comparison(gate_facts: dict | None) -> tuple[list[dict], str] | None:
+    """Block P: the new model beside the family's production model on this run's test rows, as
+    (metric_comparison rows with production in the "baseline" place, title); None for a new family
+    or when the production model could not score the rows (the rule's detail says why)."""
+    production = (gate_facts or {}).get("production") or {}
+    if not production.get("metrics"):
+        return None
+    rows = metric_comparison(gate_facts.get("model_metrics"), production["metrics"])
+    title = (f"On the same {gate_facts.get('test_rows')} test rows: the new model against production model "
+             f"{production['run_id']} (family {production['family']})")
+    return rows, title
+
+
+def robustness_rows(robustness: dict | None) -> list[dict]:
+    """Block P: one row per perturbation measured at the train step: what was done, to how many
+    fields, the main metric after it, and the change against the untouched test rows."""
+    if not robustness:
+        return []
+    metric, lower = robustness["metric"], robustness["metric"] in LOWER_IS_BETTER
+    rows = [{"test rows": "untouched", "fields": None, METRIC_WORDS.get(metric, metric): robustness["clean_score"],
+             "change": None}]
+    for kind, words in (("noise", "noise of {share_of_std} x the training spread"),
+                        ("missing", "{share:.0%} of the cells blanked")):
+        entry = robustness.get(kind)
+        if not entry:
+            continue
+        drop = entry["drop"]
+        change = None if drop is None else (f"{drop * 100:+.1f}%" if lower else f"{-drop:+.4g}")
+        rows.append({"test rows": words.format(**entry), "fields": ", ".join(entry["columns"]),
+                     METRIC_WORDS.get(metric, metric): entry["score"], "change": change})
+    return rows
+
+
+def drift_rows(drift: dict | None) -> list[dict]:
+    """Block P: the target's distribution in this run's training rows and in the production model's,
+    one row per class (shares, %) or one row with the means for a regression."""
+    if not drift or drift.get("error"):
+        return []
+    if "current_shares" in drift:
+        current, reference = drift["current_shares"], drift.get("reference_shares") or {}
+        return [{"class": c, "this run %": round(100 * (current.get(c) or 0), 1),
+                 "production %": round(100 * (reference.get(c) or 0), 1)}
+                for c in sorted(set(current) | set(reference))]
+    return [{"class": "(mean of the target)", "this run": drift.get("current_mean"),
+             "production": drift.get("reference_mean")}]
+
+
 def group_chart_rows(groups: dict | None) -> list[dict]:
     """{"group", "metric", "value", "rows"} per group with metrics (groups too small have none)."""
     rows = []

@@ -225,15 +225,15 @@ def metric_row(cards: list[dict]) -> None:
             column.metric(card["label"], card["value"], help=card.get("help"), border=True)
 
 
-def comparison_row(rows: list[dict], title: str | None = None) -> None:
-    """Test metrics, each with the Dummy baseline beside it (the delta is model minus baseline;
-    green when the model is better, also for the metrics where lower is better)."""
+def comparison_row(rows: list[dict], title: str | None = None, against: str = "baseline") -> None:
+    """Test metrics, each with the Dummy baseline (or the production model) beside it (the delta is
+    model minus the other; green when the model is better, also for the metrics where lower is better)."""
     if not rows:
         return
     if title:
         st.markdown(f"**{title}**")
     for column, row in zip(st.columns(max(len(rows), 3)), rows):
-        delta = None if row["delta"] is None else f"{row['delta']:+.4g} vs baseline {row['baseline']:.4g}"
+        delta = None if row["delta"] is None else f"{row['delta']:+.4g} vs {against} {row['baseline']:.4g}"
         column.metric(row["label"], f"{row['model']:.4g}", delta=delta, border=True,
                       delta_color="inverse" if row["lower_is_better"] else "normal",
                       help="Lower is better." if row["lower_is_better"] else "Higher is better.")
@@ -296,11 +296,29 @@ def gate_rules(facts: dict) -> None:
         comparison_row(view.metric_comparison({inner["metric"]: inner["model_score"]},
                                               {inner["metric"]: inner["baseline_score"]}),
                        f"Main metric against the {inner.get('baseline_model') or 'Dummy'} baseline")
+    production = view.production_comparison(inner)
+    if production:
+        comparison_row(*production, against="production")
     st.markdown("**Gate rules**")
     colors = {"passed": "green", "FAILED": "red", "off": "gray", "not applicable": "gray"}
     for rule in view.rule_rows(facts):
         st.markdown(f":{colors.get(rule['verdict'], 'gray')}-badge[{rule['verdict']}] **{rule['rule']}**: "
                     f"{rule['detail'] or ''}")
+    robustness, drift = view.robustness_rows(inner.get("robustness")), view.drift_rows(inner.get("target_drift"))
+    if not (robustness or drift):
+        return
+    left, right = st.columns(2)
+    if robustness:
+        with left:
+            st.markdown("**Robustness (test rows perturbed, seed 2026)**")
+            st.dataframe(pd.DataFrame(robustness), hide_index=True, width="stretch")
+    if drift:
+        with right:
+            measured = inner["target_drift"]
+            st.markdown(f"**Target drift against production: {measured['method']} {measured['score']}**")
+            st.dataframe(pd.DataFrame(drift), hide_index=True, width="stretch")
+            st.caption(f"Training rows of this run ({measured.get('current_rows')}) and of production model "
+                       f"{measured['reference_run']} ({measured.get('reference_rows')}).")
 
 
 def training_result(summary: dict | None, heading: bool = True) -> None:

@@ -158,6 +158,12 @@ def test_explaining_steps_offer_confirm_or_stop_and_show_unsupported_numbers(wor
     assert "The quality gate PASSED." in at.success[0].value
     assert ":green-badge[passed] **beats baseline**:" in words and ":red-badge[FAILED]" not in words
     assert any(m.label == "ROC AUC" for m in at.metric)                     # the main metric against its baseline
+    # Block P: robustness measured at the train step; a new family has nothing in production to compare with
+    assert "Robustness (test rows perturbed, seed 2026)" in words
+    robust = next(f for f in frames(at) if "test rows" in f.columns)
+    assert robust["test rows"].tolist()[0] == "untouched" and "ROC AUC" in robust.columns
+    assert ":gray-badge[not applicable] **no worse than production**: not applicable: no model of this family" in words
+    assert ":gray-badge[off] **target drift**: off in the gate file (not applicable" in words
     flags = next(w.value for w in at.warning if "Numbers to check" in w.value)
     assert "0.999 (explanation): not found in the facts, please verify" in flags
     assert "Step 6 of 9 · Quality gate" in words
@@ -259,3 +265,35 @@ def test_the_editor_closes_and_the_page_announces_the_next_pause(world):
     at.run()
     check(at)
     assert at.toast[0].value == "Step 4 · Model choice is ready for your decision"
+
+
+def _gate_page(facts):
+    from approval_ui import pages
+
+    pages.gate_rules(facts)
+
+
+def test_the_gate_page_shows_production_side_by_side_and_the_target_drift():
+    """Block P, a family already in production: every metric beside production's on the same test
+    rows, the robustness table and the target's class shares against production's training rows."""
+    from streamlit.testing.v1 import AppTest
+
+    from pipeline import gate
+    from tests.test_gate import facts as gate_facts, production
+
+    measured = gate_facts(production=production(0.78, metrics={"roc_auc": 0.78}),
+                          target_drift={"reference_run": "agentic-20261110T191219Z-70d268", "method": "jensenshannon",
+                                        "score": 0.04, "current_rows": 400, "reference_rows": 455,
+                                        "current_shares": {"B": 0.62, "M": 0.38}, "reference_shares": {"B": 0.63, "M": 0.37}})
+    result = gate.evaluate(gate.load_gate(), measured) | {"facts": measured}
+    at = AppTest.from_function(_gate_page, args=(result,), default_timeout=30).run()
+    assert not at.exception
+    cards = [m for m in at.metric if m.label == "ROC AUC"]
+    assert len(cards) == 2 and "vs production 0.78" in cards[1].delta                # baseline card, then production
+    words = " ".join(m.value for m in at.markdown)
+    assert "On the same 200 test rows: the new model against production model agentic-20261110T191219Z-70d268" in words
+    assert "Target drift against production: jensenshannon 0.04" in words
+    shares = next(f.value for f in at.dataframe if "production %" in f.value.columns)
+    assert shares.to_dict("records") == [{"class": "B", "this run %": 62.0, "production %": 63.0},
+                                         {"class": "M", "this run %": 38.0, "production %": 37.0}]
+    assert ":green-badge[passed] **no worse than production**" in words

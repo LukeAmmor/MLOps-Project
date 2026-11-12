@@ -260,3 +260,38 @@ def test_the_start_form_is_filled_with_the_latest_real_runs_approver():
     assert view.last_approver(index) == "Amine Ammor"            # latest by run id, test runs left out
     assert view.last_approver({"runs": index["runs"][:1]}) == ""   # only test runs: nothing to fill in
     assert view.last_approver({"runs": []}) == "" and view.last_approver({}) == ""
+
+
+# --- Block P: production, robustness and target drift on the gate page ----------------------------
+
+def test_the_new_model_beside_production_on_the_same_test_rows():
+    facts = {"model_metrics": {"roc_auc": 0.8, "f1_macro": 0.7}, "test_rows": 200,
+             "production": {"run_id": "R", "family": "churn", "metrics": {"roc_auc": 0.78, "f1_macro": 0.72}}}
+    rows, title = view.production_comparison(facts)
+    assert title == "On the same 200 test rows: the new model against production model R (family churn)"
+    assert [(r["metric"], r["baseline"], r["delta"]) for r in rows] == [("roc_auc", 0.78, 0.02), ("f1_macro", 0.72, -0.02)]
+    assert view.production_comparison({"production": None}) is None
+    assert view.production_comparison({"production": {"run_id": "R", "error": "cannot score"}}) is None
+
+
+def test_robustness_rows_say_what_was_done_and_the_change():
+    robustness = {"metric": "rmse", "clean_score": 10.0,
+                  "noise": {"share_of_std": 0.1, "columns": ["a", "b"], "score": 11.0, "drop": 0.1},
+                  "missing": None}
+    assert view.robustness_rows(robustness) == [
+        {"test rows": "untouched", "fields": None, "RMSE": 10.0, "change": None},
+        {"test rows": "noise of 0.1 x the training spread", "fields": "a, b", "RMSE": 11.0, "change": "+10.0%"}]
+    auc = {"metric": "roc_auc", "clean_score": 0.8, "noise": None,
+           "missing": {"share": 0.1, "columns": ["c"], "score": 0.77, "drop": 0.03}}
+    assert view.robustness_rows(auc)[1] == {"test rows": "10% of the cells blanked", "fields": "c", "ROC AUC": 0.77,
+                                            "change": "-0.03"}
+    assert view.robustness_rows(None) == []
+
+
+def test_drift_rows_per_class_or_the_means():
+    drift = {"current_shares": {"no": 0.7, "yes": 0.3}, "reference_shares": {"no": 0.78, "yes": 0.22}}
+    assert view.drift_rows(drift) == [{"class": "no", "this run %": 70.0, "production %": 78.0},
+                                      {"class": "yes", "this run %": 30.0, "production %": 22.0}]
+    assert view.drift_rows({"current_mean": 190.2, "reference_mean": 188.0}) == [
+        {"class": "(mean of the target)", "this run": 190.2, "production": 188.0}]
+    assert view.drift_rows(None) == [] and view.drift_rows({"error": "x"}) == []
