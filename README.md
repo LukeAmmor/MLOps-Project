@@ -339,7 +339,7 @@ Licenses and citations checked on the UCI pages (and Crossref for the papers) on
 | `infra/` | Compose stack, images, IAM policies, bootstrap jobs, Kubernetes setup (`k8s/`) |
 | `.github/workflows/` | `tests.yml`, `pipeline.yml`, `release.yml`; every job for the owner only |
 | `tests/` | Unit tests (offline), interface page tests, access tests (live, every identity), workflow checks |
-| `experiments/` | History of the old direction: logs, results. Not in the step images |
+| `experiments/` | History of the old direction: logs, results (the pipeline image copies only `canary_routing_probe.py`) |
 | `docs/` | Phase 6 inventory, interface screenshots |
 
 ### Access model
