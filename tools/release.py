@@ -48,6 +48,8 @@ conclude (the promote step, with the person's decision):
 Manual rollback (rollback): the stable Deployment goes back to its previous revision
 (kubectl rollout undo), after re-checking that revision's model approval and file,
 then every stable pod is checked. A revision of another family is refused.
+Restore (restore, the demo reset): an endpoint's stable Deployment back to the kept revision of a named
+model, with STABLE_REPLICAS pods, also on a retired endpoint; the same re-checks, a rollback's report.
 Retire (retire): an operator's decision with a reason: the family's endpoint scaled to 0, free for
 another family. Its registry pointer stays.
 
@@ -1174,6 +1176,93 @@ def rollback(s3, cluster, *, deployment_id: str, requested: dict, family: str, r
                           f"failed on {failed['target']}: {failed['summary']}")
         return finish(report, "rolled_back", f"stable back to revision {previous['revision']} "
                       f"({target['run_id']}): {requested['reason']}")
+    except Exception as e:
+        try:
+            report["after"] = cluster_state(cluster)
+        except Exception as cleanup:
+            report["after"] = {"error": f"could not read the cluster after the failure: {cleanup}"}
+        return finish(report, "failed", f"{type(e).__name__}: {str(e)[:500]}")
+
+
+def restore(s3, cluster, *, deployment_id: str, requested: dict, endpoint_number: int, family: str, run_id: str,
+            ready_timeout_s: float = READY_TIMEOUT_S, sleep=time.sleep) -> dict:
+    """Bring an endpoint back to a model it served before (the demo reset, host/demo_reset.py): its
+    stable Deployment returns to the revision Kubernetes keeps for `run_id`, with STABLE_REPLICAS pods,
+    after the same re-checks as a manual rollback (approval, or a test model; file against the registry;
+    same family), then every stable pod is checked. Unlike rollback it names the model, so it can go back
+    several revisions, and it works on a retired endpoint (scaled to 0). Refused if the endpoint serves
+    another family (retire it first), if a canary waits for a person, or if no kept revision runs that
+    model (start a run on its dataset again). Nothing is deleted; the report is a rollback's."""
+    if not str(requested.get("reason", "")).strip():
+        raise ValueError("a manual rollback needs a reason")
+    report = new_report(deployment_id=deployment_id, kind="rollback", requested=requested)
+    try:
+        with phase(report, "resolve") as detail:
+            endpoint = endpoint_numbered(endpoint_number)
+            cluster, report["endpoint"] = cluster.on(endpoint), _placement("rollback", endpoint, family)
+            report["before"] = before = cluster_state(cluster)
+            waiting = _live(before["canary"])
+            if waiting:
+                raise ReleaseRefused(f"the canary of run {waiting['model_run_id']} waits for a decision on "
+                                     f"{endpoint.address}: decide that run first")
+            current = _live(before["stable"])
+            if current and current["family"] != family:
+                raise ReleaseRefused(f"{endpoint.address} serves family {current['family']}: retire it first")
+            kept = [r for r in history(cluster) if r["model_run_id"] == run_id]
+            if not kept:
+                raise ReleaseRefused(f"no revision kept on {endpoint.address} runs {run_id}: start a run on its "
+                                     "dataset again")
+            revision = kept[-1]
+            if revision["family"] != family:
+                raise ReleaseRefused(f"revision {revision['revision']} of {run_id} served family {revision['family']}, "
+                                     f"not {family}")
+            test_model = bool(_metadata(s3, run_id).get("is_test"))
+            target, _ = resolve_target(s3, run_id, awaiting=test_model)
+            if target["model"]["sha256"] != revision["model_sha256"]:
+                raise ReleaseRefused(f"revision {revision['revision']} runs model {revision['model_sha256']}, "
+                                     f"the registry recorded {target['model']['sha256']} for {run_id}")
+            report["target"], report["pipeline"] = target, target["pipeline"]
+            template = before["stable"]
+            undo = template["model_run_id"] != run_id   # the template already runs it: only the pods are missing
+            image = revision["image"] if undo else template["image"]
+            git_commit = revision["git_commit"] if undo else template["git_commit"]
+            report["image"] = {"ref": image, "git_commit": git_commit, "fault": None}
+            smoke = load_smoke(s3, run_id)
+            detail |= {"from_revision": current["revision"] if current else None,
+                       "to_revision": revision["revision"] if undo else template["revision"], "to_run": run_id}
+            unchanged = (not undo and current is not None and current["replicas"] == STABLE_REPLICAS
+                         and current["ready_replicas"] == STABLE_REPLICAS)
+    except ReleaseRefused as e:
+        return finish(report, "refused", str(e))
+    except Exception as e:
+        return finish(report, "failed", f"resolve failed: {e}")
+    if unchanged:
+        report["after"] = before
+        return finish(report, "unchanged", f"{endpoint.address} already serves {run_id} with {STABLE_REPLICAS} pods ready")
+
+    report["decision"] = {"decision": "rollback", "reason": requested["reason"],
+                          "decided_by": f"operator:{requested['by']}", "details": {"to_run": run_id}}
+    try:
+        with phase(report, "rollback") as detail:
+            if undo:
+                cluster.rollout_undo(endpoint.stable, revision["revision"])
+                detail["stable"] = f"rolled back to revision {revision['revision']}"
+            if template["replicas"] != STABLE_REPLICAS:
+                cluster.scale(endpoint.stable, STABLE_REPLICAS)
+                detail["replicas"] = f"{template['replicas']} -> {STABLE_REPLICAS}"
+        with phase(report, "checks") as detail:
+            checks = report["checks"]
+            checks.append(wait_ready(cluster, "stable", image, timeout_s=ready_timeout_s * 2, sleep=sleep))
+            if checks[-1]["passed"]:
+                checks += check_pods(cluster, "stable", target=target, git_commit=git_commit, smoke=smoke)
+            detail["passed"] = all(c["passed"] for c in checks)
+        report["after"] = cluster_state(cluster)
+        if not detail["passed"]:
+            failed = next(c for c in checks if not c["passed"])
+            return finish(report, "failed", f"back to {run_id}, but {failed['check']} failed on {failed['target']}: "
+                          f"{failed['summary']}")
+        return finish(report, "rolled_back", f"{endpoint.address} serves {run_id} again ({STABLE_REPLICAS} pods): "
+                      f"{requested['reason']}")
     except Exception as e:
         try:
             report["after"] = cluster_state(cluster)

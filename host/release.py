@@ -3,6 +3,7 @@
     python3 -m host.release status [--family NAME]
     python3 -m host.release rollback --family NAME --reason "..." [--out DIR]
     python3 -m host.release retire --family NAME --reason "..." [--out DIR]
+    python3 -m host.release restore --endpoint N --family NAME --run RUN_ID --reason "..." [--out DIR]
 
 Like everything in host/ it runs where Docker is and holds no credentials: it builds images
 and starts the release step container, the only one with a cluster credential (a
@@ -17,11 +18,12 @@ files) is built and pushed to the local registry; the release step deploys it by
 run may name a fault: a deliberately broken layer on top (serving/faults/), to see the
 automatic rollback.
 status: what every endpoint serves, or one family's. rollback: a family's stable Deployment back
-to its previous revision. retire: a family's endpoint scaled to 0, free for another family. Both
-are an operator's decision with a reason; they announce their outcome on Discord, and in the job
+to its previous revision. retire: a family's endpoint scaled to 0, free for another family. restore:
+an endpoint back to a model it served before, several revisions back or after a retire (the demo
+reset, host/demo_reset.py). Each is an operator's decision with a reason; they announce their outcome on Discord, and in the job
 summary under CI (host/notify.py), unless --no-notify; also when they cannot finish.
 
-Exit code: 0 rolled back or retired; 3 refused; 1 failed.
+Exit code: 0 rolled back, retired or unchanged; 3 refused; 1 failed.
 """
 import argparse
 import base64
@@ -42,7 +44,7 @@ RELEASE_IMAGE = "mlops-release:local"
 # tools/release.py (REPOSITORY), mirrored here: the host side imports no pipeline library.
 REPOSITORY = "localhost:5001/mlops-serving"
 FAULTS = ("crash", "wrong_scores")
-EXIT_CODES = {"rolled_back": 0, "retired": 0, "refused": 3, "failed": 1}
+EXIT_CODES = {"rolled_back": 0, "retired": 0, "unchanged": 0, "refused": 3, "failed": 1}
 
 
 def release_task(task: str, inputs: dict, timeout: float = 900) -> dict:
@@ -204,9 +206,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     for command, about in (("rollback", "a family's stable Deployment back to its previous revision"),
-                           ("retire", "a family's endpoint scaled to 0, free for another family")):
+                           ("retire", "a family's endpoint scaled to 0, free for another family"),
+                           ("restore", "an endpoint back to a model it served before (the demo reset)")):
         operator = sub.add_parser(command, help=about)
         operator.add_argument("--family", required=True, help="the model family (see status)")
+        if command == "restore":
+            operator.add_argument("--endpoint", required=True, type=int, choices=(1, 2, 3),
+                                  help="the endpoint (1 to 3: localhost:8080 to 8082)")
+            operator.add_argument("--run", required=True, help="the run whose model the endpoint serves again")
         operator.add_argument("--reason", required=True, help="why (kept in the deployment report)")
         operator.add_argument("--by", default=None, help="who asks (default: the GitHub user under CI, else git user.name)")
         operator.add_argument("--out", type=Path, help="also write the deployment report to this directory")
@@ -226,13 +233,18 @@ def main() -> int:
 
 
 def operate(args) -> int:
-    """A rollback or a retire: the same request, a different release task."""
+    """A rollback, a retire or a restore: the same request, a different release task."""
     requested = trigger(args.by)
     if not args.reason.strip():
         raise PipelineError(f"a manual {args.command} needs a reason")
     check_services()
     inputs = {"deployment_id": new_deployment_id(), "family": args.family, "requested": requested | {"reason": args.reason}}
-    result = release_task("release_rollback", inputs) if args.command == "rollback" else release_task("release_retire", inputs)
+    if args.command == "rollback":
+        result = release_task("release_rollback", inputs)
+    elif args.command == "retire":
+        result = release_task("release_retire", inputs)
+    else:
+        result = release_task("release_restore", inputs | {"endpoint": args.endpoint, "run_id": args.run})
     return finish(result["report"], result["report_ref"], args)
 
 

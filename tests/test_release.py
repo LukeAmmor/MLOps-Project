@@ -996,6 +996,94 @@ def test_rollback_will_not_return_to_another_familys_revision(families):
     assert report["outcome"]["status"] == "refused" and "served another family (credit)" in report["outcome"]["reason"]
 
 
+# --- restore (the demo reset) -------------------------------------------------------------------
+
+def restore(s3, cluster, number, family, run_id, reason="demo reset"):
+    return release.restore(s3, cluster, deployment_id=DEPLOYMENT, requested=REQUESTED | {"reason": reason},
+                           endpoint_number=number, family=family, run_id=run_id, sleep=lambda _: None)
+
+
+def test_restore_goes_back_several_revisions_to_the_model_it_names(families):
+    s3, cluster, models = families
+    candidate(s3, RUN_C, models[2])
+    candidate(s3, RUN_D, models[1])
+    deploy(s3, cluster, image("b"), run_id=RUN_C)
+    deploy(s3, cluster, image("c"), run_id=RUN_D)
+    report = restore(s3, cluster, 1, FAMILY, RUN_A)
+    assert report["outcome"]["status"] == "rolled_back", report["outcome"]
+    assert report["kind"] == "rollback" and report["decision"]["details"] == {"to_run": RUN_A}
+    after = report["after"]["stable"]
+    assert (after["model_run_id"], after["image"], after["replicas"]) == (RUN_A, image("a"), release.STABLE_REPLICAS)
+    assert all(c["passed"] for c in report["checks"]) and report["checks"][-1]["check"] == "smoke"
+    release.validate_report(report)
+    # a second reset finds nothing to do
+    again = restore(s3, cluster, 1, FAMILY, RUN_A)
+    assert again["outcome"]["status"] == "unchanged" and again["phases"][-1]["phase"] == "resolve"
+
+
+def credit_family(families):
+    """churn on the first endpoint, an approved credit family on the second."""
+    s3, cluster, models = families
+    candidate(s3, RUN_B, models[2], schema=OTHER_FIELDS, dataset="credit", family="credit")
+    conclude(s3, cluster, canary(s3, cluster, image("b"), run_id=RUN_B))
+    return s3, cluster, models
+
+
+def test_restore_brings_a_retired_family_back_on_its_endpoint(families):
+    s3, cluster, models = credit_family(families)
+    retire(s3, cluster, "credit")
+    calls = len(cluster.calls)
+    report = restore(s3, cluster, 2, "credit", RUN_B)
+    assert report["outcome"]["status"] == "rolled_back", report["outcome"]
+    assert cluster.calls[calls:] == [("scale", SECOND.stable, release.STABLE_REPLICAS)]   # the template was kept
+    assert report["after"]["stable"]["ready_replicas"] == release.STABLE_REPLICAS
+    assert release.status(cluster, "credit")["endpoints"][0]["endpoint"] == 2
+
+
+def test_restore_refuses_an_endpoint_that_serves_another_family(families):
+    s3, cluster, models = credit_family(families)
+    report = restore(s3, cluster, 1, "credit", RUN_B)
+    assert report["outcome"]["status"] == "refused" and "serves family churn: retire it first" in report["outcome"]["reason"]
+
+
+def test_after_retiring_the_family_that_took_its_place_a_family_comes_back(families):
+    s3, cluster, models = credit_family(families)
+    retire(s3, cluster, "credit")
+    candidate(s3, RUN_C, models[2], schema=OTHER_FIELDS | {"target": "another"}, dataset="third", family="third")
+    conclude(s3, cluster, canary(s3, cluster, image("b"), run_id=RUN_C))
+    assert release.status(cluster, "third")["endpoints"][0]["endpoint"] == 2
+    retire(s3, cluster, "third")
+    wrong = restore(s3, cluster, 2, "third", RUN_B)
+    assert wrong["outcome"]["status"] == "refused" and "served family credit, not third" in wrong["outcome"]["reason"]
+    report = restore(s3, cluster, 2, "credit", RUN_B)
+    assert report["outcome"]["status"] == "rolled_back", report["outcome"]
+    assert release.cluster_state(cluster.on(SECOND))["stable"]["model_run_id"] == RUN_B
+
+
+def test_restore_refuses_a_model_no_kept_revision_runs(families):
+    s3, cluster, models = families
+    candidate(s3, RUN_C, models[2])
+    report = restore(s3, cluster, 1, FAMILY, RUN_C)
+    assert report["outcome"]["status"] == "refused" and "start a run on its dataset again" in report["outcome"]["reason"]
+
+
+def test_restore_waits_for_a_canary_that_waits_for_a_person(families):
+    s3, cluster, models = families
+    candidate(s3, RUN_C, models[2])
+    candidate(s3, RUN_D, models[1], decision=None)
+    deploy(s3, cluster, image("b"), run_id=RUN_C)
+    assert canary(s3, cluster, image("c"), run_id=RUN_D)["outcome"] is None
+    report = restore(s3, cluster, 1, FAMILY, RUN_A)
+    assert report["outcome"]["status"] == "refused" and "waits for a decision" in report["outcome"]["reason"]
+    assert release.cluster_state(cluster)["stable"]["model_run_id"] == RUN_C
+
+
+def test_restore_needs_a_reason(families):
+    s3, cluster, _ = families
+    with pytest.raises(ValueError, match="needs a reason"):
+        restore(s3, cluster, 1, FAMILY, RUN_A, reason=" ")
+
+
 # --- the operators' commands (host/release.py) ----------------------------------------------------
 
 @pytest.mark.parametrize("command, task, code", [("rollback", "release_rollback", 0), ("retire", "release_retire", 0)])
@@ -1016,6 +1104,26 @@ def test_the_operators_commands_name_a_family_and_a_reason(monkeypatch, command,
     monkeypatch.setattr(sys, "argv", ["host.release", command, "--family", "churn", "--reason", "because"])
     assert host_release.main() == code
     assert sent["task"] == task and sent["inputs"]["family"] == "churn" and sent["inputs"]["requested"]["reason"] == "because"
+
+
+def test_the_restore_command_names_the_endpoint_and_the_run(monkeypatch):
+    sent = {}
+
+    def release_task(name, inputs, timeout=900):
+        sent.update(task=name, inputs=inputs)
+        return {"report": {"deployment_id": DEPLOYMENT, "kind": "rollback", "outcome": {"status": "unchanged", "reason": "r"},
+                           "endpoint": {"family": "churn", "address": "localhost:8080"}, "checks": [],
+                           "requested": REQUESTED}, "report_ref": {}}
+
+    monkeypatch.setattr(host_release, "release_task", release_task)
+    monkeypatch.setattr(host_release, "check_services", lambda: None)
+    monkeypatch.setattr(host_release, "announce", lambda *_: None)
+    monkeypatch.setattr(host_release, "trigger", lambda by: {"by": "tester", "via": "manual"})
+    monkeypatch.setattr(sys, "argv", ["host.release", "restore", "--endpoint", "1", "--family", "churn", "--run", RUN_A,
+                                      "--reason", "demo reset"])
+    assert host_release.main() == 0
+    assert sent["task"] == "release_restore"
+    assert (sent["inputs"]["endpoint"], sent["inputs"]["run_id"], sent["inputs"]["family"]) == (1, RUN_A, "churn")
 
 
 def test_status_can_name_one_family(monkeypatch, capsys):

@@ -28,6 +28,7 @@ registry step (pipeline/steps.py Registry) and deleted at the Block L review.
     find_dataset          data      raw-data/datasets/                 -
     release_prepare       release   registry (candidate, model file)   (refusal report)
     release_rollback      release   registry, cluster                  cluster, reports/deployments/<id>/
+    release_restore       release   registry, cluster                  cluster, reports/deployments/<id>/
     release_retire        release   cluster                            cluster, reports/deployments/<id>/
     release_failed        release   -                                  reports/deployments/<id>/
     release_status        release   cluster                            -
@@ -69,6 +70,7 @@ STEP_OF = {
     "family_production": "registry",
     "release_prepare": "release",
     "release_rollback": "release",
+    "release_restore": "release",
     "release_retire": "release",
     "release_failed": "release",
     "release_status": "release",
@@ -305,6 +307,17 @@ def task_release_rollback(inp: dict) -> dict:
     return _stored_report(s3, report)
 
 
+def task_release_restore(inp: dict) -> dict:
+    """The demo reset (host/demo_reset.py): an endpoint back to a model it served before."""
+    from tools import release
+
+    s3 = s3_client()
+    report = release.restore(s3, release.KubectlCluster(), deployment_id=inp["deployment_id"],
+                             requested=_requested(inp), endpoint_number=int(inp["endpoint"]), family=inp["family"],
+                             run_id=inp["run_id"])
+    return _stored_report(s3, report)
+
+
 def task_release_retire(inp: dict) -> dict:
     from tools import release
 
@@ -343,6 +356,7 @@ TASKS = {
     "family_production": task_family_production,
     "release_prepare": task_release_prepare,
     "release_rollback": task_release_rollback,
+    "release_restore": task_release_restore,
     "release_retire": task_release_retire,
     "release_failed": task_release_failed,
     "release_status": task_release_status,

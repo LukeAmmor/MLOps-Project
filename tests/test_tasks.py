@@ -24,7 +24,8 @@ def s3(monkeypatch):
 def test_tasks_check_the_run_id_except_release_tasks(s3):
     with pytest.raises(rr.RunRecordError):
         tasks.run("approve", {"run_id": "../production", "decision": "approve", "approver": "A", "reason": "r"})
-    assert tasks.RELEASE_TASKS == {"release_prepare", "release_rollback", "release_retire", "release_failed", "release_status"}  # they check their own ids (tools/release.py)
+    assert tasks.RELEASE_TASKS == {"release_prepare", "release_rollback", "release_restore", "release_retire", "release_failed",
+                                   "release_status"}  # they check their own ids (tools/release.py)
 
 
 def test_every_task_has_a_step():
