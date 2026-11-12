@@ -1,6 +1,6 @@
 {
   "about": "The serving state the demo video starts from, one model per endpoint. python3 -m host.demo_reset brings the cluster back to it; python3 -m host.preflight checks it; python3 -m host.demo_reset --snapshot rewrites this file from what the endpoints serve now.",
-  "recorded_at": "2026-11-12T15:00:00Z",
+  "recorded_at": "2026-11-12T17:14:42Z",
   "endpoints": [
     {
       "endpoint": 1,
