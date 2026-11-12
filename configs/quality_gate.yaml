@@ -1,8 +1,13 @@
 # Quality gate of the pipeline, for any dataset (pipeline/gate.py, the gate step). A hard floor:
 # when an enabled rule fails, registration is not offered; the agent explains the result and the
 # person decides among what is left (stop the run). Every rule can be switched off with
-# enabled: false; the numbers below are the whole configuration. The SHA-256 of this file is
-# recorded with every gate result. (The Phase 5 study gate is configs/phase5/quality_gate.yaml.)
+# enabled: false: an off rule is still measured and shown, it only stops counting. The numbers
+# below are the whole configuration. The SHA-256 of this file is recorded with every gate result.
+# (The Phase 5 study gate is configs/phase5/quality_gate.yaml.)
+#
+# The values of no_worse_than_production, robustness, target_drift and group_gap were fixed by the
+# owner on 2026-11-12, before any result of these rules was seen, and are not tuned on the
+# demonstration datasets.
 version: 1
 rules:
   # The model must beat the Dummy baseline (most frequent class or mean, trained with the same
@@ -15,6 +20,36 @@ rules:
       binary: 0.05
       multiclass: 0.05
       regression: 0.10
+
+  # Non-regression against production: the production model of the same family (same target, task,
+  # classes and fields; models/production/<family>.json) is scored on this run's test rows, and the
+  # new model must not be worse on the main metric by more than this margin:
+  #   binary, multiclass: model >= production - margin (absolute ROC AUC)
+  #   regression: model RMSE <= production RMSE x (1 + margin) (relative: 0.05 = at most 5% higher)
+  # Not applicable for a new family (nothing in production), or when the production model cannot
+  # score these rows. Every metric of both models is shown side by side.
+  no_worse_than_production:
+    enabled: true
+    margin:
+      binary: 0.01
+      multiclass: 0.01
+      regression: 0.05
+
+  # Robustness, measured at the train step on the test rows (seed 2026), against the same model on
+  # the untouched rows:
+  #   noise: Gaussian noise on every numeric feature the model reads as a number, with a standard
+  #          deviation of noise x that column's standard deviation in the training rows;
+  #   missing: this share of the cells blanked in each field the model accepts empty (none: skipped).
+  # The worst drop of the main metric must stay within max_drop: absolute for ROC AUC, relative for
+  # RMSE (0.20 = at most 20% higher).
+  robustness:
+    enabled: true
+    noise: 0.10
+    missing: 0.10
+    max_drop:
+      binary: 0.05
+      multiclass: 0.05
+      regression: 0.20
 
   # Rows left after the row operations (drop duplicates, drop rows without a target).
   min_rows:
@@ -33,12 +68,24 @@ rules:
     enabled: true
 
   # Fairness: the gap between the best and the worst group of the sensitive attribute (groups
-  # with too few test rows are not scored) on this metric, at most max_gap (absolute).
-  # Applies only when the person chose a sensitive attribute at ingest; off by default.
+  # with too few test rows are not scored) on this metric, at most max_gap: absolute for a metric
+  # where higher is better (ROC AUC), relative for one where lower is better (RMSE: the worst group's
+  # RMSE at most 5% above the best group's). Applies only when the person chose a sensitive attribute
+  # at ingest.
   group_gap:
-    enabled: false
+    enabled: true
     metric:
-      binary: balanced_accuracy
-      multiclass: balanced_accuracy
-      regression: r2
-    max_gap: 0.10
+      binary: roc_auc
+      multiclass: roc_auc_macro
+      regression: rmse
+    max_gap: 0.05
+
+  # Target drift: the distribution of the target in this run's training rows against the training
+  # rows of the production model of the same family (Evidently, fixed methods: for classification the
+  # Jensen-Shannon distance, natural logarithm, of the class shares; for regression the Wasserstein
+  # distance divided by the standard deviation of the production rows), at most max_score. Always
+  # measured and shown (not applicable for a new family); off as a floor by default, since a shifted
+  # target is often the reason to retrain.
+  target_drift:
+    enabled: false
+    max_score: 0.1

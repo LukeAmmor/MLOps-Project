@@ -12,7 +12,9 @@
     split      data      clean.parquet                           processed-data/runs/<run>/{train,test}.parquet
     model      training  the target profile                      -
     train      training  train.parquet, test.parquet             MLflow (experiment agentic-pipeline)
-    gate       qa        -  (the metrics are in the run's state)  reports/qa/<run>/gate.json
+    gate       qa        clean, train, test.parquet; the family's  reports/qa/<run>/{gate.json, target_drift.html}
+                         production model and its training rows
+                         (models/, processed-data/)
     registry   registry  MLflow (the model file, smoke sample)   models/candidates/<run>/{model.skops, smoke.json,
                                                                  metadata.json, gate_decision.json}
     release    release   the candidate in models/ (the serving   the cluster (canary), reports/deployments/<id>/
@@ -36,7 +38,7 @@ from pipeline.catalog.models import BASELINE, build_pipeline, features_of, prepa
 from pipeline.catalog.row_ops import apply as apply_row_operation
 from pipeline.catalog.row_ops import split as split_rows
 from pipeline.catalog.transforms import plan_columns, read_as_numbers
-from pipeline.gate import PRIMARY, evaluate as evaluate_gate, gate_facts, load_gate
+from pipeline.gate import PRIMARY, evaluate as evaluate_gate, gate_facts, load_gate, robustness_settings
 from pipeline.profiling import MAX_CATEGORIES, ProfileError, build_profile, summarize
 from pipeline.smoke import build as build_smoke
 from tools.storage import AlreadyExistsError, get_json, get_verified, put_new, sha256_bytes
@@ -575,17 +577,18 @@ class Train(Step):
         metrics, base = evaluate(pipe, X_test, y_test, task), evaluate(baseline, X_test, y_test, task)
         groups = group_metrics(pipe, X_test, y_test, task, test[state["sensitive"]]) if state.get("sensitive") else None
         schema = input_schema(pipe, profile, state, X_train)
+        robustness = measure_robustness(pipe, profile, state, X_train, X_test, y_test, schema)
         model_bytes = dump_model(pipe)
         model_sha = sha256_bytes(model_bytes)
         sample = build_smoke(pipe, X_test, y_test, schema)
         smoke = json.dumps(sample, sort_keys=True, allow_nan=False)
         predictions_sha = prediction_fingerprint(sample["expected"])   # skops bytes differ per save; outputs do not
         evaluation = {"metrics": metrics, "baseline": base, "groups": groups, "test_rows": int(len(test)),
-                      "train_rows": int(len(train))}
+                      "train_rows": int(len(train)), "robustness": robustness}
         mlflow_run = _log_training(ctx.mlflow(), state, model_bytes, model_sha, schema, evaluation, smoke,
                                    predictions_sha)
         updates = {"training": {"metrics": metrics, "baseline": base, "groups": groups, "model_sha256": model_sha,
-                                "prediction_sha256": predictions_sha,
+                                "prediction_sha256": predictions_sha, "robustness": robustness,
                                 "schema": schema, "smoke_sha256": sha256_bytes(smoke.encode()),
                                 "mlflow": {"experiment": TRAIN_EXPERIMENT, "run_id": mlflow_run,
                                            "artifact": MODEL_ARTIFACT}}}
@@ -593,9 +596,22 @@ class Train(Step):
                    "prediction_sha256": predictions_sha, "mlflow_run": mlflow_run,
                    "gap": groups["gap"] if groups else None,
                    "groups": groups["groups"] if groups else None,                  # for the interface's chart
-                   "confusion": confusion(pipe, X_test, y_test, task)}              # None for a regression
+                   "confusion": confusion(pipe, X_test, y_test, task),              # None for a regression
+                   "robustness": robustness}
         return summary, [{"kind": "mlflow_run", "experiment": TRAIN_EXPERIMENT, "run_id": mlflow_run,
                           "sha256": model_sha}], updates
+
+
+def measure_robustness(pipe, profile: dict, state: dict, X_train, X_test, y_test, schema: dict) -> dict:
+    """The robustness scores the gate's rule reads (pipeline/robustness.py), with the gate file's
+    settings: noise on the numeric features the model reads as numbers (not the codes it encodes),
+    blanks in the fields it accepts empty."""
+    from pipeline.robustness import measure
+
+    _, chains, _ = plan_columns(profile, state["plan"])
+    numeric = [c for c in pipe.named_steps["cast"].numeric if all(t != "encode" for t, _ in chains[c])]
+    return measure(pipe, X_train, X_test, y_test, state["task_type"], numeric=numeric, nullable=schema["nullable"],
+                   settings=robustness_settings(load_gate()))
 
 
 def input_schema(pipe, profile: dict, state: dict, X_train: pd.DataFrame) -> dict:
@@ -637,6 +653,10 @@ def _log_training(client, state, model_bytes, model_sha, schema, evaluation, smo
         for name, value in scores.items():
             if isinstance(value, (int, float)):
                 client.log_metric(run, f"{prefix}_{name}", value)
+    robustness = evaluation["robustness"]
+    for kind in ("noise", "missing"):
+        if robustness.get(kind) and isinstance(robustness[kind]["score"], (int, float)):
+            client.log_metric(run, f"robust_{kind}_{robustness['metric']}", robustness[kind]["score"])
     client.log_text(run, json.dumps(schema, indent=2), SCHEMA_ARTIFACT)
     client.log_text(run, smoke, SMOKE_ARTIFACT)
     client.log_text(run, json.dumps(evaluation, indent=2), "evaluation.json")
@@ -652,13 +672,68 @@ def _log_training(client, state, model_bytes, model_sha, schema, evaluation, smo
 
 # --- 6. quality gate ---------------------------------------------------------------------------
 
+def _row_keys(frame: pd.DataFrame, columns: list[str]) -> pd.Series:
+    """One hash per row over these columns, read as text (the same row in two tables, same hash)."""
+    return pd.util.hash_pandas_object(frame[columns].astype(str), index=False)
+
+
+def against_production(s3, state: dict, train: pd.DataFrame, test: pd.DataFrame, max_score: float):
+    """(production, drift, drift_html) for the gate (Block P). The family's production model is
+    the pointer (models/production/<family>.json) whose identity has this model's signature
+    (tools/family.py); none: (None, None, None), a new family. production: that model scored on
+    this run's test rows (every metric, the main one as "score"), and how many of these test rows
+    were in its training rows (overlap_rows); "error" instead when it cannot score them. drift: the
+    target in this run's training rows against its training rows (tools/evaluation.py, Evidently).
+    The model file and its training rows are read with their recorded SHA-256 checked: a mismatch
+    stops the step, it is not skipped."""
+    from tools import family as families
+    from tools.evaluation import target_drift_report
+    from tools.registry import family_pointers, load_candidate
+
+    task, target = state["task_type"], state["target"]
+    signature = families.identity(state["training"]["schema"])["signature"]
+    pointer = next((p for p in family_pointers(s3) if (p.get("identity") or {}).get("signature") == signature), None)
+    if pointer is None:
+        return None, None, None
+    metadata, model = load_candidate(s3, pointer["run_id"])
+    reference = load_frame(s3, metadata["train"])
+    production = {"family": pointer["family"], "run_id": pointer["run_id"], "model_sha256": metadata["model"]["sha256"]}
+    try:
+        scores = evaluate(model, test.drop(columns=[target]), prepare_target(test[target], task), task)
+        production |= {"metrics": {k: v for k, v in scores.items() if k != "notes"}, "score": scores.get(PRIMARY[task])}
+    except (ValueError, catalog.CatalogError) as e:   # e.g. empty values it does not fill, a value it refuses
+        production["error"] = " ".join(str(e).split())[:300]
+    columns = [c for c in [*metadata["schema"]["features"], target] if c in test.columns and c in reference.columns]
+    production["overlap_rows"] = int(_row_keys(test, columns).isin(set(_row_keys(reference, columns))).sum())
+    if task == "regression":
+        kind = "numerical"
+        current, past = pd.to_numeric(train[target], errors="coerce"), pd.to_numeric(reference[target], errors="coerce")
+    else:
+        kind = "categorical"
+        current, past = train[target].astype(str), reference[target].astype(str)
+    summary, html = target_drift_report(current, past, kind=kind, name=target, threshold=max_score)
+    drift = {"reference_run": pointer["run_id"], "method": summary["method"], "score": summary["score"],
+             "current_rows": int(current.notna().sum()), "reference_rows": int(past.notna().sum())}
+    drift |= {k: summary[k] for k in ("current_shares", "reference_shares", "current_mean", "reference_mean")
+              if k in summary}
+    return production, drift, html
+
+
 def gate_result(state, ctx, gate: dict | None = None) -> dict:
     """The declarative gate (pipeline/gate.py, configs/quality_gate.yaml) on this run: facts
-    measured from the cleaned, training and test tables and the training results."""
+    measured from the cleaned, training and test tables, the training results, and the family's
+    production model (against_production). The target drift report (Evidently HTML) is stored
+    next to gate.json."""
     s3 = ctx.s3()
+    gate = gate or load_gate()
     clean, train, test = (load_frame(s3, state[name]) for name in ("clean", "train", "test"))
-    facts = gate_facts(state, clean, train, test)
-    return evaluate_gate(gate or load_gate(), facts) | {"facts": facts}
+    production, drift, html = against_production(s3, state, train, test,
+                                                 gate["config"]["rules"]["target_drift"]["max_score"])
+    if html is not None:
+        drift["report"] = store_once(s3, REPORTS_BUCKET, f"qa/{state['run_id']}/target_drift.html", html.encode(),
+                                     {"run-id": state["run_id"]}, "text/html", readable=False)
+    facts = gate_facts(state, clean, train, test, production=production, drift=drift)
+    return evaluate_gate(gate, facts) | {"facts": facts}
 
 
 def _rule_line(rule: dict) -> str:

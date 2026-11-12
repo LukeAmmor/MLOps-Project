@@ -579,7 +579,9 @@ def test_a_failed_gate_rule_ends_the_run_at_the_gate(setup, monkeypatch):
     assert view["step"] == "gate" and [o["option"] for o in view["pending"]["payload"]["options"]] == ["stop_run"]
     facts = view["pending"]["payload"]["facts"]
     assert facts["passed"] is False
-    assert [r["passed"] for r in facts["rules"]] == [True, False, True, True, None]   # min_rows failed
+    passed = {r["rule"]: r["passed"] for r in facts["rules"]}
+    assert list(passed) == list(gate.RULES) and passed["min_rows"] is False and passed["beats_baseline"] is True
+    assert passed["no_worse_than_production"] is None and passed["target_drift"] is None   # a test run: no family pointer
     refused = decide_as(run, runner, "approve_registration", {})
     assert "unsupported request: 'approve_registration'" in refused["errors"][0]
 
@@ -603,7 +605,9 @@ def test_a_regression_dataset_goes_through_the_same_graph(setup):
     script = [("cleaning", "cleaning_plan", {
                   "row_operations": [{"tool": "drop_missing_target", "params": {"target": "price"}}],
                   "transforms": [{"tool": "encode", "params": {"columns": ["district"], "method": "onehot"}}]}),
-              ("split", "split", {}), ("model", "hist_gradient_boosting_regressor", {}),
+              # ridge: it accepts only the encoded district empty. A boosted model accepts every field empty,
+              # and blanking a tenth of rooms (which sets the price) fails the robustness rule (+110% RMSE).
+              ("split", "split", {}), ("model", "ridge", {}),
               ("train", "train_and_evaluate", {}), ("gate", "approve_registration", {}),
               ("registry", "register_candidate", {}), ("release", "deploy_canary", {}),
               ("promote", "promote_model", {})]
@@ -859,6 +863,45 @@ def test_the_model_step_says_which_fields_the_production_model_accepts_empty(set
     else:
         assert facts["new_family_if_chosen"] == {}
         assert "Here logistic_regression, random_forest, hist_gradient_boosting accept all of them." in summary
+
+
+def test_the_gate_compares_with_the_familys_production_model_on_the_same_test_rows(setup):
+    """Block P: the qa identity scores the family's production model on this run's test rows and
+    measures the target drift against its training rows; the drift report is stored next to gate.json."""
+    runner, runs, tmp_path = setup
+    run = request(runs, tmp_path, RUN_A, churn_csv())
+    watcher = Watcher(runner, runs, log=lambda *_: None)
+    watcher.resync()
+    run_script(watcher, run, runner, UNTIL_RELEASE)                      # RUN_A registered
+    production_pointer(runner, RUN_A)                                    # ...and in production
+    second = request(runs, tmp_path, RUN_B, churn_csv(seed=1))           # other rows, same fields: the same family
+    run_script(watcher, second, runner, SCRIPT[:5])
+    view = second.read("view.json")
+    assert view["step"] == "gate"
+    facts = view["pending"]["payload"]["facts"]
+    inner, rules = facts["facts"], {r["rule"]: r for r in facts["rules"]}
+    production = inner["production"]
+    assert production["run_id"] == RUN_A and production["family"] == "churn" and production["overlap_rows"] == 0
+    assert set(production["metrics"]) == {"roc_auc", "f1_macro", "balanced_accuracy"}
+    assert production["score"] == production["metrics"]["roc_auc"]
+    assert rules["no_worse_than_production"]["passed"] is (inner["model_score"] >= production["score"] - 0.01)
+    assert f"vs {production['score']} for the production model {RUN_A} (family churn)" in \
+        rules["no_worse_than_production"]["detail"]
+    drift = inner["target_drift"]
+    assert drift["reference_run"] == RUN_A and drift["method"] == "jensenshannon" and 0 <= drift["score"] < 1
+    assert set(drift["current_shares"]) == {"no", "yes"} and rules["target_drift"]["value"] == drift["score"]
+    assert rules["target_drift"]["passed"] is None and rules["target_drift"]["detail"].startswith("off in the gate file")
+    assert drift["report"]["key"] == f"qa/{RUN_B}/target_drift.html" in runner.s3.keys("reports")
+    robustness = inner["robustness"]
+    assert robustness["metric"] == "roc_auc" and robustness["noise"]["columns"] == ["age", "income"]
+    assert sorted(robustness["missing"]["columns"]) == ["age", "city", "group", "plan_code"]   # imputed or encoded
+    assert ("advance", "qa") in runner.calls
+
+
+def test_the_same_row_in_two_tables_has_the_same_key():
+    a = pd.DataFrame({"x": [1, 2, 3], "y": ["u", "v", "w"], "z": [0, 0, 0]})
+    b = pd.DataFrame({"y": ["v", "q"], "x": ["2", "3"]})                 # columns in another order, numbers as text
+    assert steps._row_keys(a, ["x", "y"]).isin(set(steps._row_keys(b, ["x", "y"]))).tolist() == [False, True, False]
 
 
 def test_the_model_step_works_without_the_lookup(setup):

@@ -1,16 +1,19 @@
 """The quality gate for any dataset (Block L), declared in configs/quality_gate.yaml.
 
 The gate step (pipeline/steps.py, qa identity) computes the facts below from the cleaned,
-training and test tables and the training results, then evaluates each enabled rule. A
-failed rule makes the gate fail, and a failed gate is a hard floor: registration is not
-offered. The agent may explain the result; it never changes it.
+training and test tables, the training results (with the robustness scores the train step
+measured, pipeline/robustness.py) and, when the family has a model in production, that model's
+scores on the same test rows and the target drift against its training rows. Then it evaluates
+each enabled rule. A failed rule makes the gate fail, and a failed gate is a hard floor:
+registration is not offered. The agent may explain the result; it never changes it.
 
     gate = load_gate()                       # {"path", "sha256", "config"}, refused if malformed
-    facts = gate_facts(state, clean, train, test)
+    facts = gate_facts(state, clean, train, test, production=..., drift=...)
     result = evaluate(gate, facts)           # {"passed", "rules": [...], "gate": {"path", "sha256"}}
 
 Each rule in the result: {"rule", "enabled", "passed" (None when off or not applicable),
 "value", "limit", "detail"}: the number measured, the limit it was held to, in plain words.
+An off rule is still measured and shown.
 """
 import hashlib
 import math
@@ -25,7 +28,9 @@ ROOT = Path(__file__).resolve().parent.parent
 GATE_PATH = ROOT / "configs" / "quality_gate.yaml"
 TASKS = ("binary", "multiclass", "regression")
 PRIMARY = {"binary": "roc_auc", "multiclass": "roc_auc_macro", "regression": "rmse"}  # the task's main metric
-RULES = ("beats_baseline", "min_rows", "max_missing_rate", "target_present", "group_gap")
+RULES = ("beats_baseline", "no_worse_than_production", "robustness", "min_rows", "max_missing_rate",
+         "target_present", "group_gap", "target_drift")
+SEED = 2026   # the robustness perturbations
 
 
 class GateConfigError(ValueError):
@@ -46,9 +51,10 @@ def validate_config(config: dict) -> dict:
     rules = config["rules"]
     if not isinstance(rules, dict) or set(rules) != set(RULES):
         raise GateConfigError(f"rules: exactly {list(RULES)} (each may be switched off), got {sorted(rules or {})}")
-    expected = {"beats_baseline": {"enabled", "margin"}, "min_rows": {"enabled", "value"},
+    expected = {"beats_baseline": {"enabled", "margin"}, "no_worse_than_production": {"enabled", "margin"},
+                "robustness": {"enabled", "noise", "missing", "max_drop"}, "min_rows": {"enabled", "value"},
                 "max_missing_rate": {"enabled", "value"}, "target_present": {"enabled"},
-                "group_gap": {"enabled", "metric", "max_gap"}}
+                "group_gap": {"enabled", "metric", "max_gap"}, "target_drift": {"enabled", "max_score"}}
     for name, keys in expected.items():
         rule = rules[name]
         if not isinstance(rule, dict) or set(rule) != keys:
@@ -67,7 +73,17 @@ def validate_config(config: dict) -> dict:
             raise GateConfigError(f"group_gap.metric.{task}: one of {metric_names(task)}")
 
     _per_task(rules["beats_baseline"]["margin"], "beats_baseline.margin", fraction("beats_baseline.margin"))
+    _per_task(rules["no_worse_than_production"]["margin"], "no_worse_than_production.margin",
+              fraction("no_worse_than_production.margin"))
+    _per_task(rules["robustness"]["max_drop"], "robustness.max_drop", fraction("robustness.max_drop"))
     _per_task(rules["group_gap"]["metric"], "group_gap.metric", metric)
+    for key in ("noise", "missing"):
+        v = rules["robustness"][key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 1:
+            raise GateConfigError(f"robustness.{key}: a number above 0 and below 1")
+    v = rules["target_drift"]["max_score"]
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= 1:
+        raise GateConfigError("target_drift.max_score: a number above 0, at most 1")
     rows = rules["min_rows"]["value"]
     if isinstance(rows, bool) or not isinstance(rows, int) or rows < 1:
         raise GateConfigError("min_rows.value: a whole number, at least 1")
@@ -89,8 +105,36 @@ def load_gate(path: Path = GATE_PATH) -> dict:
     return {"path": shown, "sha256": hashlib.sha256(data).hexdigest(), "config": validate_config(config)}
 
 
-def gate_facts(state: dict, clean, train, test) -> dict:
-    """What the rules look at, measured deterministically (pandas)."""
+def robustness_settings(gate: dict) -> dict:
+    """What the train step perturbs (pipeline/robustness.py), from the gate file, with its hash so
+    the gate can check the scores were measured under the same file."""
+    rule = gate["config"]["rules"]["robustness"]
+    return {"noise": rule["noise"], "missing": rule["missing"], "seed": SEED, "gate_sha256": gate["sha256"]}
+
+
+def _group_gaps(groups: dict | None) -> dict:
+    """{metric: gap} between the best and the worst scored group: absolute (best minus worst) where
+    higher is better, relative (worst / best - 1) where lower is better."""
+    values: dict[str, list] = {}
+    for entry in ((groups or {}).get("groups") or {}).values():
+        for name, v in entry.items():
+            if name not in ("rows", "notes") and _number(v):
+                values.setdefault(name, []).append(v)
+    gaps = {}
+    for name, v in values.items():
+        if len(v) < 2:
+            gaps[name] = None
+        elif higher_is_better(name):
+            gaps[name] = round(max(v) - min(v), 6)
+        else:
+            gaps[name] = round(max(v) / min(v) - 1, 6) if min(v) > 0 else None
+    return gaps
+
+
+def gate_facts(state: dict, clean, train, test, production: dict | None = None, drift: dict | None = None) -> dict:
+    """What the rules look at, measured deterministically (pandas). production: the family's
+    production model scored on these test rows (pipeline/steps.py against_production), None for a
+    new family; drift: the target drift against its training rows, None for a new family."""
     task, target, training = state["task_type"], state["target"], state["training"]
     features = [c for c in training["schema"]["features"] if c in clean.columns]
     cells = len(clean) * len(features)
@@ -103,7 +147,10 @@ def gate_facts(state: dict, clean, train, test) -> dict:
         "missing_rate": round(float(clean[features].isna().sum().sum()) / cells, 6) if cells else 0.0,
         "target_column_present": present,
         "target_missing": int(clean[target].isna().sum()) if present else None,
-        "sensitive": state.get("sensitive"), "group_gap": (training.get("groups") or {}).get("gap"),
+        "sensitive": state.get("sensitive"), "group_gap": _group_gaps(training.get("groups")),
+        "model_metrics": {k: v for k, v in training["metrics"].items() if k != "notes"},
+        "test_rows": int(len(test)), "production": production, "robustness": training.get("robustness"),
+        "target_drift": drift,
     }
     if task != "regression" and present:
         labels = sorted(clean[target].dropna().astype(str).unique())
@@ -143,6 +190,9 @@ def evaluate(gate: dict, facts: dict) -> dict:
                          f"{metric} {model} vs {facts['baseline_model']} {base}: at most {limit} needed "
                          f"({round(margin * 100, 4)}% below the baseline)"))
 
+    out.append(_production_rule(rules["no_worse_than_production"], facts, task))
+    out.append(_robustness_rule(rules["robustness"], facts, task, gate["sha256"]))
+
     rule = rules["min_rows"]
     out.append(_rule("min_rows", rule["enabled"], facts["rows_after_cleaning"] >= rule["value"],
                      facts["rows_after_cleaning"], rule["value"],
@@ -168,15 +218,100 @@ def evaluate(gate: dict, facts: dict) -> dict:
     rule = rules["group_gap"]
     metric = rule["metric"][task]
     if not facts["sensitive"]:
-        out.append({"rule": "group_gap", "enabled": rule["enabled"], "passed": None, "value": None,
-                    "limit": rule["max_gap"], "detail": "no sensitive attribute chosen: not applicable"})
+        out.append(_not_applicable("group_gap", rule, None, rule["max_gap"], "no sensitive attribute chosen"))
     else:
         gap = (facts["group_gap"] or {}).get(metric)
+        how = "best minus worst group" if higher_is_better(metric) else "worst group relative to the best"
         out.append(_rule("group_gap", rule["enabled"], gap is not None and gap <= rule["max_gap"], gap, rule["max_gap"],
-                         f"{metric} gap between groups of {facts['sensitive']}: {gap}, at most {rule['max_gap']}"
+                         f"{metric} gap between groups of {facts['sensitive']} ({how}): {gap}, at most {rule['max_gap']}"
                          if gap is not None else f"{metric} gap between groups of {facts['sensitive']} could not be "
                                                  "computed (fewer than two scored groups)"))
+
+    out.append(_drift_rule(rules["target_drift"], facts))
 
     applied = [r for r in out if r["passed"] is not None]
     return {"passed": all(r["passed"] for r in applied), "rules": out,
             "gate": {"path": gate["path"], "sha256": gate["sha256"]}}
+
+
+def _not_applicable(name: str, rule: dict, value, limit, why: str) -> dict:
+    return {"rule": name, "enabled": rule["enabled"], "passed": None, "value": value, "limit": limit,
+            "detail": f"not applicable: {why}" if rule["enabled"] else f"off in the gate file (not applicable: {why})"}
+
+
+def _production_rule(rule: dict, facts: dict, task: str) -> dict:
+    name, margin, metric = "no_worse_than_production", rule["margin"][task], facts["metric"]
+    production, model = facts["production"], facts["model_score"]
+    if production is None:
+        return _not_applicable(name, rule, None, None, "no model of this family is in production (a new family), "
+                                                       "so there is nothing to compare with")
+    who = f"production model {production['run_id']} (family {production['family']})"
+    if production.get("error"):
+        return _not_applicable(name, rule, None, None, f"the {who} could not score these test rows: "
+                                                       f"{production['error']}")
+    score = production.get("score")
+    if not (_number(model) and _number(score)):
+        return _rule(name, rule["enabled"], False, model, None, f"{metric} could not be computed for the new model "
+                                                                f"or the {who}")
+    overlap = production.get("overlap_rows") or 0
+    seen = (f"; {overlap} of these {facts['test_rows']} test rows were in the production model's training rows, so "
+            "its score is optimistic" if overlap else "")
+    if higher_is_better(metric):
+        limit = round(score - margin, 6)
+        return _rule(name, rule["enabled"], model >= limit, model, limit,
+                     f"{metric} {model} vs {score} for the {who} on the same {facts['test_rows']} test rows: at least "
+                     f"{limit} needed (production - {margin}){seen}")
+    limit = round(score * (1 + margin), 6)
+    return _rule(name, rule["enabled"], model <= limit, model, limit,
+                 f"{metric} {model} vs {score} for the {who} on the same {facts['test_rows']} test rows: at most "
+                 f"{limit} needed ({round(margin * 100, 4)}% above production){seen}")
+
+
+def _drop_words(metric: str, drop) -> str:
+    """A drop in words: "drop 0.03" or "up 0.01" for ROC AUC, "12.5% higher" or "3.1% lower" for RMSE."""
+    if drop is None:
+        return "drop not computable"
+    if higher_is_better(metric):
+        return f"drop {drop}" if drop >= 0 else f"up {round(-drop, 6)}"
+    return f"{round(drop * 100, 4)}% higher" if drop >= 0 else f"{round(-drop * 100, 4)}% lower"
+
+
+def _robustness_rule(rule: dict, facts: dict, task: str, gate_sha256: str) -> dict:
+    name, limit, measured = "robustness", rule["max_drop"][task], facts["robustness"]
+    if not measured:
+        return _rule(name, rule["enabled"], False, None, limit, "not measured at the train step")
+    if measured["settings"]["gate_sha256"] != gate_sha256:
+        return _rule(name, rule["enabled"], False, None, limit,
+                     f"measured at the train step under another gate file ({measured['settings']['gate_sha256'][:12]})")
+    metric, parts, drops = measured["metric"], [], []
+    if measured.get("noise"):
+        n = measured["noise"]
+        parts.append(f"with noise ({n['share_of_std']} x std) on {len(n['columns'])} numeric columns {n['score']} "
+                     f"({_drop_words(metric, n['drop'])})")
+        drops.append(n["drop"])
+    if measured.get("missing"):
+        m = measured["missing"]
+        parts.append(f"with {m['share']} of the cells blanked in {len(m['columns'])} fields the model accepts empty "
+                     f"{m['score']} ({_drop_words(metric, m['drop'])})")
+        drops.append(m["drop"])
+    if not drops:
+        return _not_applicable(name, rule, None, limit, "no numeric feature to add noise to and no field the model "
+                                                        "accepts empty")
+    worst = None if any(d is None for d in drops) else max(drops)
+    allowed = f"at most {limit}" if higher_is_better(metric) else f"at most {round(limit * 100, 4)}% higher"
+    return _rule(name, rule["enabled"], worst is not None and worst <= limit, worst, limit,
+                 f"{metric} {measured['clean_score']} on the test rows; " + "; ".join(parts) +
+                 f"; worst {_drop_words(metric, worst)}, {allowed}")
+
+
+def _drift_rule(rule: dict, facts: dict) -> dict:
+    name, limit, drift = "target_drift", rule["max_score"], facts["target_drift"]
+    if drift is None:
+        return _not_applicable(name, rule, None, limit, "no model of this family is in production (a new family), "
+                                                        "so there are no training rows to compare with")
+    if drift.get("error"):
+        return _not_applicable(name, rule, None, limit, drift["error"])
+    score = drift["score"]
+    return _rule(name, rule["enabled"], _number(score) and score <= limit, score, limit,
+                 f"{drift['method']} between the target in these training rows and in the training rows of production "
+                 f"model {drift['reference_run']}: {score}, at most {limit}")
