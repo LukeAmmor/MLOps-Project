@@ -251,7 +251,7 @@ ingested them, in the `raw-data` bucket under their SHA-256. All three are used 
 | Dataset | Task | Rows × columns | License | Family / endpoint |
 |---|---|---|---|---|
 | Default of Credit Card Clients | binary classification (`default payment next month`) | 30,000 × 25 | CC BY 4.0 | `default-of-credit-card-clients`, localhost:8081 |
-| Breast Cancer Wisconsin (Diagnostic) | binary classification (`diagnosis`) | 569 × 32 | CC BY 4.0 at UCI (see the note) | `breastcancer`, localhost:8080 |
+| Breast Cancer Wisconsin (Diagnostic) | binary classification (`diagnosis`) | 569 × 32 | CC BY 4.0 (UCI source); copy used: Kaggle, CC BY-NC-SA 4.0 | `breastcancer`, localhost:8080 |
 | Bike Sharing, hourly (`hour.csv`) | regression (`cnt`) | 17,379 × 17 | CC BY 4.0 | `bike-sharing-hour`, localhost:8082 |
 
 - **Default of Credit Card Clients.** Yeh, I. (2009). *Default of Credit Card Clients* [Dataset]. UCI
@@ -264,10 +264,11 @@ ingested them, in the `raw-data` bucket under their SHA-256. All three are used 
   https://doi.org/10.24432/C5DW2B. Introductory paper: Street, W. N., Wolberg, W. H., & Mangasarian, O. L.
   (1993). Nuclear feature extraction for breast tumor diagnosis. In R. S. Acharya & D. B. Goldgof (Eds.),
   *Biomedical Image Processing and Biomedical Visualization* (Proc. SPIE 1905, pp. 861–870).
-  https://doi.org/10.1117/12.148698. **Note:** the file used in the demo runs is Kaggle's copy
-  (`uciml/breast-cancer-wisconsin-data`, with a header row and an empty trailing column). Kaggle labels
-  that copy **CC BY-NC-SA 4.0** (checked 2026-11-12), while the UCI original is CC BY 4.0. Academic,
-  non-commercial use fits both.
+  https://doi.org/10.1117/12.148698. **Source and copy:** the source cited is the UCI original
+  (CC BY 4.0). The file used in the demo runs is Kaggle's copy of it
+  (`uciml/breast-cancer-wisconsin-data`, with a header row and an empty trailing column), which Kaggle
+  labels **CC BY-NC-SA 4.0** (checked 2026-11-12). It is used here for academic, non-commercial purposes
+  only.
 - **Bike Sharing.** Fanaee-T, H. (2013). *Bike Sharing* [Dataset]. UCI Machine Learning Repository.
   https://doi.org/10.24432/C5W894. Introductory paper: Fanaee-T, H., & Gama, J. (2014). Event labeling
   combining ensemble detectors and background knowledge. *Progress in Artificial Intelligence, 2*(2–3),
@@ -330,8 +331,8 @@ Licenses and citations checked on the UCI pages (and Crossref for the papers) on
 | Path | Content |
 |---|---|
 | `pipeline/` | Code that runs in the step containers. `tasks.py`: entry point (`python -m pipeline.tasks <task>`). `flow.py`: the LangGraph graph and its checkpoints. `steps.py`: the nine steps (facts, options, checks, execution). `ingest.py`: read any CSV, refuse what cannot be read. `profiling.py`: the deterministic profile. `gate.py`: the quality gate. `smoke.py`: the smoke sample. `catalog/`: everything the pipeline may execute, with typed parameters (row operations, split, fitted transforms, models and Dummy baselines, metrics, each step's options) |
-| `agents/` | `recommend.py` (the recommender, validation, fail-safe, chat), `prompts/` (one file per step, versioned), `numbers.py` (number check), `consistency.py` (leakage-flag check), `llm.py` (Ollama client, fixed settings), `loop.py` (Phase 4 tool loop, unused by the step agents) |
-| `tools/` | Shared libraries: `storage` (S3, write-once, listing helpers), `datasets`, `run_record`, `audit` (one record per decision), `audit_summary`, `registry`, `approval`, `family`, `release` (canary, rollback, retire, restore, reports), `mailbox`, `model_file` (skops allow-list, prediction fingerprint), `evaluation` (Evidently drift, unused) |
+| `agents/` | `recommend.py` (the recommender, validation, fail-safe, chat), `prompts/` (one file per step, versioned), `numbers.py` (number check), `consistency.py` (leakage-flag check), `llm.py` (Ollama client, fixed settings) |
+| `tools/` | Shared libraries: `storage` (S3, write-once, listing helpers), `run_record`, `audit` (one record per decision), `audit_summary`, `registry`, `approval`, `family`, `release` (canary, rollback, retire, restore, reports), `mailbox`, `model_file` (skops allow-list, prediction fingerprint), `evaluation` (Evidently drift, unused) |
 | `host/` | Host side, standard library only, no credentials: `watcher.py`, `runs.py`, `decide.py`, `chat.py`, `mailbox.py`, `containers.py`, `release.py`, `approve.py`, `notify.py`, `preflight.py`, `demo_reset.py` (+ `demo_state.json`). Never copied into an image |
 | `approval_ui/` | Streamlit interface: `pages.py` (Runs, Decision, History), `view.py` (wording, cards), `editor.py` (parameter editor from the catalog), `agent_chat.py`, `store.py` (the mailbox, its only storage) |
 | `serving/` | FastAPI model API, its image (model baked in), deliberately broken variants for the failure scenarios (`faults/`) |
@@ -339,7 +340,7 @@ Licenses and citations checked on the UCI pages (and Crossref for the papers) on
 | `infra/` | Compose stack, images, IAM policies, bootstrap jobs, Kubernetes setup (`k8s/`) |
 | `.github/workflows/` | `tests.yml`, `pipeline.yml`, `release.yml`; every job for the owner only |
 | `tests/` | Unit tests (offline), interface page tests, access tests (live, every identity), workflow checks |
-| `experiments/` | History of the old direction: logs, results (the pipeline image copies only `canary_routing_probe.py`) |
+| `experiments/` | History of the old direction: logs, results, and `canary_routing_probe.py` (an operator diagnostic run on the host). Not in any image |
 | `docs/` | Phase 6 inventory, interface screenshots |
 
 ### Access model
@@ -446,9 +447,11 @@ GitHub secrets). No workflow approves anything: decisions are taken in the inter
 - **Recommending steps** (ingest, cleaning, split, model): one tool call `submit_recommendation` with an
   analysis and 2 to 3 options. **Explaining steps** (train, gate, registry, release, promote):
   `submit_explanation`.
-- **Validation**: each option is checked like a person's decision. When every option is refused, one
-  retry with the reasons. An LLM error, a timeout (retried once) or bad output leads to the fail-safe:
-  the full catalog, unranked, with the reason recorded.
+- **Validation**: each option is checked like a person's decision. When every option is refused, or the
+  answer cannot be read (plain text, malformed JSON, options that are not a list), one retry, telling the
+  model what was wrong; nothing is repaired. An LLM error, a timeout (retried once), or a second answer
+  that is unreadable or has no valid option leads to the fail-safe: the full catalog, unranked, with the
+  reason recorded.
 - **followed_agent** against the latest ranking (after chat) and against the first ranking (before chat):
   `yes`, `edited`, `no`, `no_recommendation`, `custom`.
 - **Prompts** are files with a version line; their SHA-256, the model digest, the raw answer and the
