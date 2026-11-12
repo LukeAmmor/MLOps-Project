@@ -341,7 +341,7 @@ Licenses and citations checked on the UCI pages (and Crossref for the papers) on
 | `.github/workflows/` | `tests.yml`, `pipeline.yml`, `release.yml`; every job for the owner only |
 | `tests/` | Unit tests (offline), interface page tests, access tests (live, every identity), workflow checks |
 | `experiments/` | History of the old direction: logs, results, and `canary_routing_probe.py` (an operator diagnostic run on the host). Not in any image |
-| `docs/` | Phase 6 inventory, interface screenshots |
+| `docs/` | Phase 6 inventory, interface screenshots, `stale_candidates.txt` (the 50 pre-redesign candidates the owner rejects, one run id per line) |
 
 ### Access model
 
