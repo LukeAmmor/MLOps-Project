@@ -167,3 +167,21 @@ def test_apply_needs_a_reason(capsys):
     with pytest.raises(SystemExit):
         demo_reset.main(["--apply"])
     assert "--apply needs --reason" in capsys.readouterr().err
+
+
+def test_by_from_the_command_line_reaches_the_actions(monkeypatch):
+    """The operator named with --by is the one in every deployment report (2026-11-12: the live reset
+    test was run without it, so its report named git user.name)."""
+    status = in_demo_state()
+    status["endpoints"][0]["stable"] = version(RUN_1_TEST, "breastcancer", revision=4)
+    monkeypatch.setattr(demo_reset, "load_state", lambda: demo())
+    monkeypatch.setattr(demo_reset, "read_status", lambda: status)
+    seen = {}
+
+    def apply(lines, *, reason, by, no_notify):
+        seen.update(reason=reason, by=by, actions=[a["command"] for line in lines for a in line["actions"]])
+        return []
+
+    monkeypatch.setattr(demo_reset, "apply", apply)
+    demo_reset.main(["--apply", "--reason", "before the recording", "--by", "Amine Ammor"])
+    assert seen == {"reason": "before the recording", "by": "Amine Ammor", "actions": ["restore"]}
