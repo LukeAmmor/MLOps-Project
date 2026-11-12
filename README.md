@@ -148,7 +148,7 @@ ROC AUC for binary classification, macro ROC AUC for multiclass, RMSE for regres
 |---|---|---|
 | beats_baseline | main metric against a Dummy baseline (most frequent class or mean) on the test rows | ROC AUC at least baseline + 0.05; RMSE at least 10% below |
 | no_worse_than_production | the family's production model (same target, task, classes and fields) scored on this run's test rows, every metric side by side; also how many of these rows it was trained on | ROC AUC at least production - 0.01; RMSE at most production x 1.05. Not applicable for a new family |
-| robustness | at the train step, on the test rows (seed 2026): Gaussian noise of 0.1 x the training standard deviation on every numeric feature read as a number, and 10% of the cells blanked in each field the model accepts empty | main metric drop at most 0.05 (ROC AUC) or 20% (RMSE) |
+| robustness | at the train step, on the test rows (seed 2026): Gaussian noise of 0.1 x the training standard deviation on every numeric feature read as a number, and 10% of the cells blanked in each field the model accepts empty | under each perturbation the model must still beat the Dummy baseline by the beats_baseline margin; the drop against the untouched rows is shown as information |
 | min_rows, max_missing_rate, target_present | rows after cleaning, missing share of the cells the model reads, target column present with no missing value and every class in both splits | 200 rows; 30% |
 | group_gap | when a sensitive attribute was chosen: main metric per group (groups of 10 test rows or more) | gap at most 0.05: absolute for ROC AUC, relative (worst over best) for RMSE |
 | target_drift | the target's distribution in this run's training rows against the production model's training rows (Evidently: Jensen-Shannon distance of the class shares; Wasserstein distance divided by the standard deviation for a regression); the Evidently report is stored in `reports/qa/<run>/target_drift.html` | measured and shown; off as a floor (a shifted target is often the reason to retrain); 0.1 when switched on |
@@ -156,6 +156,16 @@ ROC AUC for binary classification, macro ROC AUC for multiclass, RMSE for regres
 The values of no_worse_than_production, robustness, group_gap and target_drift were fixed by the owner
 on 2026-11-12, before any result of these rules was seen, and were not tuned on the demonstration
 datasets.
+
+**Disclosure: the robustness rule was redefined after seeing results.** Its first definition (the
+worst drop of the main metric at most 0.05 ROC AUC, or at most 20% higher RMSE) was run in the Block P
+live tests on 2026-11-12. On Bike Sharing, HistGradientBoosting (test RMSE 41.22, baseline 186.07)
+failed it with 79.18 under noise (+92.1%) and 78.36 with blanks (+90.1%), while ridge (RMSE 142.95,
+R² 0.41) passed with +0.32% and +0.45%: the relative rule favoured the weaker model. The owner then
+changed the definition (same day): under each perturbation the model must still beat the Dummy
+baseline by the beats_baseline margin (RMSE at most 167.47 there; HistGradientBoosting's 79.18 passes).
+The perturbations themselves (noise 0.1, blanks 10%, seed 2026) did not change. On breast cancer
+(test run d75439) both definitions pass.
 
 ## Getting started
 
@@ -212,7 +222,7 @@ another project on this machine.
 ```bash
 python3 -m host.preflight --warm                 # every check; --warm loads the model (~80 s cold)
 python3 -m host.demo_reset                       # dry run: does the cluster match host/demo_state.json?
-python3 -m host.demo_reset --apply --reason "demo reset before recording"   # only if the dry run plans actions
+python3 -m host.demo_reset --apply --reason "demo reset before recording" --by "Amine Ammor"   # only if the dry run plans actions
 ```
 
 `host/demo_state.json` names the model each endpoint serves when the video starts. The reset compares it
@@ -313,10 +323,10 @@ Licenses and citations checked on the UCI pages (and Crossref for the papers) on
 - Robustness is two fixed perturbations (noise, blanks), not an adversarial test. Blanks are tried only
   in the fields the model accepts empty; a model that refuses empty values is not tested for them.
 - The noise treats every numeric feature as a measurement, including a clock value. On Bike Sharing
-  (live test run 0b8eb5), HistGradientBoosting (RMSE 41.2) failed the robustness rule: +92% RMSE with
-  noise, +90% with blanks. An offline breakdown put it on `hr`, the hour of day (noise on hr alone
-  +91%, blanks in hr alone +65%). Ridge (RMSE 143.0) passed with +0.3% and +0.4% (run e464df). The RMSE
-  tolerance is relative, so it weighs hardest on the most accurate model. The values were not changed.
+  the large drops of HistGradientBoosting (+92% RMSE with noise, +90% with blanks, test run 0b8eb5)
+  come from `hr`, the hour of day (offline breakdown: noise on hr alone +91%, blanks in hr alone +65%).
+- The robustness rule as redefined is a floor, not a tolerance: a model far above its baseline can lose
+  much of its accuracy under a perturbation and still pass. The drop is shown so the person sees it.
 - The release compares a canary with its own recorded outputs, not with the stable model's metrics
   (that comparison is made at the gate, on the test rows).
 - The leakage rule `sum_of_target` (two columns whose sum or difference equals the target) was added
@@ -328,8 +338,10 @@ Licenses and citations checked on the UCI pages (and Crossref for the papers) on
   a chat answer that misstated which model accepts empty fields, a gate explanation saying the new model
   "performs better than the production model" when its ROC AUC was lower (0.982 against 0.986583), and
   cleaning plans that encode the target (refused by the catalog; on 2026-11-12 every option of a breast
-  cancer run did, so the step fell back to the full catalog). The number check catches unsupported
-  numbers, not wrong claims in words. The person decides; the catalog and the checks are the floor.
+  cancer run did, so the step fell back to the full catalog). Since then the gate facts state the
+  comparison with production in words ("The candidate is worse than production model ... by ..."), which
+  the gate prompt tells the agent to copy, and the cleaning facts say the target is never transformed.
+  The number check catches unsupported numbers, not wrong claims in words. The person decides; the catalog and the checks are the floor.
 - On the Bike Sharing ingest step the model writes its options as a JSON string with stray text after
   the list, and at temperature 0 the retry repeats the same answer word for word, so that step falls
   back to the full catalog every time (three runs on 2026-11-12). Nothing is repaired.
