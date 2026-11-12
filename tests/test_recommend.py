@@ -1,6 +1,6 @@
 """The step agents (agents/recommend.py) and the number check (agents/numbers.py), with a fake
-LLM: valid output, partly invalid options, all invalid, malformed output, a timeout, and an
-explanation with an invented number."""
+LLM: valid output, partly invalid options, all invalid, malformed output (one retry, then the
+fail-safe path), a timeout, and an explanation with an invented number."""
 import json
 
 import pytest
@@ -164,12 +164,85 @@ def test_a_failed_retry_falls_back_with_the_reason():
     assert rec["retry"]["dropped"] and result["agent"]["first_attempt"]["error"] is None
 
 
-def test_no_retry_when_an_option_survives_or_the_answer_is_unreadable():
+def test_no_retry_when_an_option_survives_or_none_is_proposed():
     partly = Answers(GOOD | {"options": BAD["options"] + GOOD["options"][:1]})
     assert run(partly)["recommendation"]["retry"] is None and len(partly.sent) == 1
-    unreadable = FakeLLM({"analysis": "x", "options": []})
-    rec = run(unreadable)["recommendation"]
-    assert rec["retry"] is None and rec["fallback_reason"] == "no option proposed" and len(unreadable.sent) == 1
+    empty = FakeLLM({"analysis": "x", "options": []})
+    rec = run(empty)["recommendation"]
+    assert rec["retry"] is None and rec["fallback_reason"] == "no option proposed" and len(empty.sent) == 1
+
+
+class Replies(FakeLLM):
+    """Answers each call with the next scripted message (a tool call or plain text)."""
+
+    def __init__(self, *messages):
+        super().__init__()
+        self.messages = list(messages)
+
+    def __call__(self, messages, tools, timeout):
+        self.sent.append({"messages": messages, "tools": tools, "timeout": timeout})
+        return {"message": {"role": "assistant", "content": ""} | self.messages.pop(0), "prompt_tokens": 900,
+                "output_tokens": 120, "done_reason": "stop", "load_s": 0.0}
+
+
+def tool_call(arguments, name="submit_recommendation"):
+    return {"tool_calls": [{"function": {"name": name, "arguments": arguments}}]}
+
+
+# Seen live (run 8c5d30, ingest): options written as a JSON string, the list followed by stray text.
+BROKEN = GOOD | {"options": json.dumps(GOOD["options"]) + ', "options"}]'}
+
+
+def test_an_answer_that_cannot_be_read_gets_the_one_retry_with_what_was_wrong():
+    llm = Answers(BROKEN, GOOD)
+    result = run(llm)
+    rec, agent = result["recommendation"], result["agent"]
+    assert rec["source"] == "agent" and [o["params"]["test_size"] for o in rec["ranked"]] == [0.2, 0.25]
+    assert len(llm.sent) == 2 and rec["fallback_reason"] is None
+    retry = rec["retry"]
+    assert retry["reason"] == "the first answer could not be read: options: not a list"
+    assert retry["dropped"] == [] and retry["analysis"] is None
+    assert retry["message"].startswith("Your answer could not be read: options: not a list. Call submit_recommendation")
+    assert '"options" as a JSON list (not a string)' in retry["message"]
+    second = llm.sent[1]["messages"]
+    assert [m["role"] for m in second] == ["system", "user", "assistant", "tool"] and second[3]["content"] == retry["message"]
+    assert agent["first_attempt"]["error"] == "invalid output: options: not a list" and agent["error"] is None
+    assert agent["first_attempt"]["raw_response"]["tool_calls"][0]["function"]["arguments"] == BROKEN
+
+
+def test_a_second_answer_that_cannot_be_read_falls_back():
+    llm = FakeLLM(BROKEN)
+    result = run(llm)
+    rec = result["recommendation"]
+    assert len(llm.sent) == 2 and rec["source"] == "fail_safe"
+    assert rec["fallback_reason"] == "the retry failed: options: not a list"
+    assert result["agent"]["error"] == "invalid output: options: not a list" and rec["retry"]["dropped"] == []
+
+
+def test_a_plain_text_answer_is_told_why_as_the_persons_word():
+    llm = Replies({"content": "I recommend a test size of 0.2."}, tool_call(GOOD))
+    rec = run(llm)["recommendation"]
+    assert rec["source"] == "agent" and "plain text" in rec["retry"]["reason"]
+    assert [m["role"] for m in llm.sent[1]["messages"]] == ["system", "user", "assistant", "user"]
+
+
+def test_an_explanation_that_cannot_be_read_gets_the_retry_too():
+    llm = Replies(tool_call({"explanation": ""}, "submit_explanation"),
+                  tool_call({"explanation": "The model beats the baseline."}, "submit_explanation"))
+    rec = run(llm, step="train")["recommendation"]
+    assert rec["source"] == "agent" and rec["analysis"] == "The model beats the baseline."
+    assert rec["retry"]["reason"] == "the first answer could not be read: explanation: missing or not text"
+    assert '"explanation" as plain text' in rec["retry"]["message"]
+
+
+@pytest.mark.parametrize("first, second, reason", [
+    (BAD, BROKEN, "the retry failed: options: not a list"),
+    (BROKEN, BAD, "no valid option after one retry: the 2 proposed were all dropped"),
+])
+def test_there_is_only_one_retry_whatever_its_reason(first, second, reason):
+    llm = Answers(first, second)
+    rec = run(llm)["recommendation"]
+    assert len(llm.sent) == 2 and rec["source"] == "fail_safe" and rec["fallback_reason"] == reason
 
 
 @pytest.mark.parametrize("llm, reason", [

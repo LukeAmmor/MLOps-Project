@@ -79,7 +79,8 @@ def test_the_story_sentences():
     record = {"step": "model", "decision": {"by": "A. Person", "option": "random_forest", "params": {}},
               "followed_agent": "yes", "chosen_rank": 1, "ranking_source": "chat",
               "first_ranking": {"followed_agent": "no", "chosen_rank": None},
-              "recommendation": {"source": "agent", "mode": "rank", "ranked": [{}, {}], "retry": {"reason": "x"}},
+              "recommendation": {"source": "agent", "mode": "rank", "ranked": [{}, {}],
+                                 "retry": {"reason": "x", "analysis": "a", "dropped": [{}], "message": "m"}},
               "result": {"summary": {"model": "random_forest", "params": {"n_estimators": 200}}}}
     assert view.choice_sentence(record) == (
         "A. Person chose “random forest”: followed the agent (its option 1), as re-ranked in the chat; in the "
@@ -91,6 +92,11 @@ def test_the_story_sentences():
     assert view.choice_sentence(explained) == \
         "A. Person chose “train and evaluate”: confirmed after the agent's explanation (nothing to rank)."
     assert view.agent_sentence(record) == "The agent proposed 2 options after one retry (its first options were all refused)."
+    record["recommendation"]["retry"] |= {"analysis": None, "dropped": []}
+    assert view.agent_sentence(record) == "The agent proposed 2 options after one retry (its first answer could not be read)."
+    explained_again = {"recommendation": {"source": "agent", "mode": "explain", "retry": record["recommendation"]["retry"]}}
+    assert view.agent_sentence(explained_again) == ("The agent explained the facts after one retry (its first answer could "
+                                                    "not be read); the options were to go on or stop.")
     assert view.result_lines(record) == ['random_forest {"n_estimators": 200}']
     fail_safe = {"recommendation": {"source": "fail_safe", "fallback_reason": "Ollama timed out"}}
     assert view.agent_sentence(fail_safe).startswith("The agent gave no recommendation (Ollama timed out)")

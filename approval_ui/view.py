@@ -344,10 +344,13 @@ def agent_sentence(record: dict) -> str:
     rec = record["recommendation"]
     if rec["source"] == "fail_safe":
         return f"The agent gave no recommendation ({rec['fallback_reason']}); the full catalog was shown unranked."
+    retry = ""
+    if rec.get("retry"):
+        retry = (" after one retry (its first options were all refused)" if rec["retry"]["dropped"]
+                 else " after one retry (its first answer could not be read)")
     if rec["mode"] == "explain":
-        return "The agent explained the facts; the options were to go on or stop."
+        return f"The agent explained the facts{retry}; the options were to go on or stop."
     count = len(rec["ranked"])
-    retry = " after one retry (its first options were all refused)" if rec.get("retry") else ""
     return f"The agent proposed {count} option{'s' if count != 1 else ''}{retry}."
 
 

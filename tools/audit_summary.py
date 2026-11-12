@@ -15,7 +15,8 @@ One row per step, then all steps together. Counts of decisions, with their share
                       promote, by design), and at a recommending step on the fail-safe path
   Fail-safe           the agent failed (timeout, invalid output, every option refused twice): the
                       full catalog was shown unranked and the person decided alone
-  Retries             the one retry, after every option of the agent's first answer was refused
+  Retries             the one retry, after every option of the agent's first answer was refused, or
+                      (from schema 7) after a first answer that could not be read
   Custom requests     requests in the person's own words that no catalog tool does (logged, never run)
   Chat turns          questions the person asked the agent at the pause
   Followed, first ranking   "yes" judged against the agent's ranking before any chat (a chat may

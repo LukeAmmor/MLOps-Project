@@ -487,8 +487,8 @@ def recommendation_section(s3, state, payload, did, by, locked) -> None:
         st.warning("**Numbers to check** (not found in the facts the agent was given):\n"
                    + "\n".join(f"- {view.flag_text(f)}" for f in rec["number_flags"]))
     if rec.get("retry"):
-        st.caption(f"The agent's first options were refused ({rec['retry']['reason']}); it was sent the reasons and "
-                   "answered again, once.")
+        first = "options were refused" if rec["retry"]["dropped"] else "answer could not be read"
+        st.caption(f"The agent's first {first} ({rec['retry']['reason']}); it was told why and answered again, once.")
     for rank, option in enumerate(rec["ranked"], 1):
         option_card(s3, state, payload, did, by, rank, option, locked)
     if rec.get("dropped"):

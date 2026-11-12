@@ -12,10 +12,13 @@ Every proposed option is validated against the catalog and the data (the validat
 the flow passes): an invalid one is dropped and recorded with why. When every option of a
 recommendation is dropped, the agent gets one retry (Block L review): the refusal reasons go
 back to it as the tool's answer, and it may submit again once; the first attempt, the reasons
-sent and the second call are recorded (recommendation.retry, agent.first_attempt). A call that
-times out is sent once more, and the timed-out attempt is recorded (agent.timed_out_attempts).
-No other retry: a second timeout, an LLM error or an unreadable answer goes straight to the
-fail-safe path.
+sent and the second call are recorded (recommendation.retry, agent.first_attempt). An answer that
+cannot be read (plain text, another tool, arguments or options that are not valid JSON of the
+right shape, a missing analysis) gets the same single retry, with what was wrong (live, run
+8c5d30: options written as a JSON string with stray text after the list); nothing is repaired.
+A call that times out is sent once more, and the timed-out attempt is recorded
+(agent.timed_out_attempts). No other retry: a second timeout, an LLM error, or a second answer
+that cannot be read or has no valid option goes straight to the fail-safe path.
 Every number in the agent's text is checked against what it was given (agents/numbers.py);
 unsupported numbers are flagged to the person. If the LLM is unavailable, times out, answers
 badly, or no option survives, the step falls back to the fail-safe path (the full catalog,
@@ -207,6 +210,19 @@ AGENTS_OFF = "agents are off for this run (no LLM configured)"
 
 def _call(llm_factory, mode: str, messages: list[dict], names: list[str], system: dict):
     """(arguments or None, agent record or None when no call was made, error or None)."""
+    reply, agent, error = _ask(llm_factory, mode, messages, names, system)
+    if error:
+        return None, agent, error
+    try:
+        return _arguments(reply, tool_schema(mode, names)["function"]["name"]), agent, None
+    except BadOutput as e:
+        agent["error"] = f"invalid output: {e}"
+        return None, agent, agent["error"]
+
+
+def _ask(llm_factory, mode: str, messages: list[dict], names: list[str], system: dict):
+    """(the LLM's reply or None, agent record or None when no call was made, error or None): the call
+    itself, with its one resend after a timeout; reading the answer is the caller's part."""
     if llm_factory is None:
         return None, None, AGENTS_OFF
     agent = {"model": None, "model_digest": None, "ollama_version": None, "settings": None,
@@ -233,14 +249,12 @@ def _call(llm_factory, mode: str, messages: list[dict], names: list[str], system
                 agent["latency_s"] = round(time.monotonic() - started, 3)
         agent.update(load_s=reply["load_s"], prompt_tokens=reply["prompt_tokens"],
                      output_tokens=reply["output_tokens"], raw_response=reply["message"])
-        return _arguments(reply, tool["function"]["name"]), agent, None
+        return reply, agent, None
     except LLMError as e:
         if e.reply:
             agent.update(raw_response=e.reply.get("message"), prompt_tokens=e.reply.get("prompt_tokens"),
                          output_tokens=e.reply.get("output_tokens"))
         agent["error"] = f"LLM failed: {e}"
-    except BadOutput as e:
-        agent["error"] = f"invalid output: {e}"
     return None, agent, agent["error"]
 
 
@@ -321,6 +335,28 @@ def retry_message(dropped: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def unreadable_message(mode: str, problem: str) -> str:
+    """The answer to an answer that could not be read: what was wrong, and the shape expected (sent once)."""
+    if mode == "explain":
+        shape = 'with "explanation" as plain text'
+    else:
+        shape = ('with "analysis" as plain text and "options" as a JSON list (not a string) of 2 to 3 objects, '
+                 'each with "option", "params" and "reason", and nothing after the list')
+    return (f"Your answer could not be read: {problem}. Call {tool_schema(mode, [])['function']['name']} again "
+            f"{shape} (same rules as before).")
+
+
+def _read(mode: str, reply: dict, names: list[str], validate: Validator) -> tuple[str, list[dict], list[dict]]:
+    """(analysis or explanation, valid options, dropped options) of one answer; BadOutput when it
+    cannot be read."""
+    arguments = _arguments(reply, tool_schema(mode, names)["function"]["name"])
+    if mode == "explain":
+        return _text(arguments, "explanation"), [], []
+    analysis = _text(arguments, "analysis")
+    ranked, dropped = check_options(arguments.get("options"), validate)
+    return analysis, ranked, dropped
+
+
 def _assistant(message) -> dict:
     """The model's message as it goes back into the conversation (agents/loop.py does the same)."""
     message = message if isinstance(message, dict) else {}
@@ -340,38 +376,47 @@ def recommend(step: str, context: dict, llm_factory, validate: Validator, facts:
     names = [o["name"] for o in context["options"]]
     given = [message]
     messages = [{"role": "system", "content": system["text"]}, {"role": "user", "content": message}]
-    arguments, agent, error = _call(llm_factory, mode, messages, names, system)
+    reply, agent, error = _ask(llm_factory, mode, messages, names, system)
     recommendation = {"source": "agent", "mode": mode, "analysis": None, "ranked": [], "dropped": [],
                       "number_flags": [], "leakage_flags": [], "fallback_reason": None, "note": None, "retry": None}
     try:
-        if error:
+        if error:   # no answer at all (agents off, LLM error, a second timeout): no retry
             raise BadOutput(error)
-        if mode == "explain":
-            recommendation["analysis"] = _text(arguments, "explanation")
-        else:
-            recommendation["analysis"] = _text(arguments, "analysis")
-            ranked, dropped = check_options(arguments.get("options"), validate)
-            if not ranked and dropped:   # every option refused: one retry with the reasons
+        try:
+            analysis, ranked, dropped = _read(mode, reply, names, validate)
+            problem = None
+        except BadOutput as e:
+            agent["error"] = f"invalid output: {e}"
+            problem, analysis, ranked, dropped = str(e), None, [], []
+        if problem or (mode == "rank" and not ranked and dropped):   # one retry, with what was wrong
+            if problem:
+                feedback = unreadable_message(mode, problem)
+                reason = f"the first answer could not be read: {problem}"
+            else:
                 feedback = retry_message(dropped)
-                recommendation["retry"] = {"reason": f"the {len(dropped)} proposed options were all dropped",
-                                           "analysis": recommendation["analysis"], "dropped": dropped,
-                                           "message": feedback}
-                first = agent
-                messages = messages + [_assistant(first["raw_response"]),
-                                       {"role": "tool", "tool_name": tool_schema(mode, names)["function"]["name"],
-                                        "content": feedback}]
-                given.append(feedback)
-                arguments, agent, error = _call(llm_factory, mode, messages, names, system)
-                agent["first_attempt"] = {k: first[k] for k in RETRY_ATTEMPT_FIELDS}
-                if error:
-                    raise BadOutput(f"the retry failed: {error}")
-                recommendation["analysis"] = _text(arguments, "analysis")
-                ranked, dropped = check_options(arguments.get("options"), validate)
-            recommendation.update(ranked=ranked, dropped=dropped)
-            if not ranked:
-                after = " after one retry" if recommendation["retry"] else ""
-                raise BadOutput(f"no valid option{after}: the {len(dropped)} proposed were all dropped" if dropped
-                                else f"no option proposed{after}")
+                reason = f"the {len(dropped)} proposed options were all dropped"
+            recommendation["retry"] = {"reason": reason, "analysis": analysis, "dropped": dropped, "message": feedback}
+            first = agent
+            # the answer goes back as the tool's result after a tool call, as the person's word after plain text
+            called = bool((first["raw_response"] or {}).get("tool_calls"))
+            back = ({"role": "tool", "tool_name": tool_schema(mode, names)["function"]["name"], "content": feedback}
+                    if called else {"role": "user", "content": feedback})
+            messages = messages + [_assistant(first["raw_response"]), back]
+            given.append(feedback)
+            reply, agent, error = _ask(llm_factory, mode, messages, names, system)
+            agent["first_attempt"] = {k: first[k] for k in RETRY_ATTEMPT_FIELDS}
+            if error:
+                raise BadOutput(f"the retry failed: {error}")
+            try:
+                analysis, ranked, dropped = _read(mode, reply, names, validate)
+            except BadOutput as e:
+                agent["error"] = f"invalid output: {e}"
+                raise BadOutput(f"the retry failed: {e}") from None
+        recommendation.update(analysis=analysis, ranked=ranked, dropped=dropped)
+        if mode == "rank" and not ranked:
+            after = " after one retry" if recommendation["retry"] else ""
+            raise BadOutput(f"no valid option{after}: the {len(dropped)} proposed were all dropped" if dropped
+                            else f"no option proposed{after}")
         recommendation["number_flags"] = _flags(given, recommendation["analysis"], recommendation["ranked"],
                                                 "explanation" if mode == "explain" else "analysis")
         recommendation["leakage_flags"] = leakage_flags(facts, recommendation["ranked"])

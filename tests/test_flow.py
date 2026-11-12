@@ -1096,7 +1096,7 @@ def test_a_cleaning_option_that_keeps_a_leakage_flagged_column_is_flagged_not_re
     drain(watcher)
     record = run.read("view.json")["audit"][1]
     assert record["step"] == "cleaning" and record["followed_agent"] == "yes"
-    assert record["recommendation"]["leakage_flags"] == rec["leakage_flags"] and record["schema_version"] == 6
+    assert record["recommendation"]["leakage_flags"] == rec["leakage_flags"] and record["schema_version"] == 7
 
 
 def test_agents_recommend_and_the_record_says_whether_the_person_followed(setup):

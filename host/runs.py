@@ -271,8 +271,7 @@ def show(run: RunDir) -> str:
             lines.append(f"  {i}. {option['option']} {json.dumps(option['params'], ensure_ascii=False)}")
             lines.append(f"     {option['reason']}")
         if rec.get("retry"):
-            lines.append(f"  (first answer refused, {rec['retry']['reason']}; the agent was sent the reasons and "
-                         "answered again once)")
+            lines.append(f"  (one retry: {rec['retry']['reason']}; the agent was told why and answered again once)")
         for d in rec["dropped"]:
             lines.append(f"  (an invalid option was dropped: {d.get('option')} - {'; '.join(d['errors'])[:300]})")
         for flag in rec["number_flags"]:

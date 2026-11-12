@@ -18,7 +18,7 @@ RUN = "agentic-20261106T090000Z-a1a1a1"
 def record(**changes) -> dict:
     facts = {"rows": 10}
     base = {
-        "schema_version": 6, "run_id": RUN, "is_test": True, "seq": 1, "step": "ingest", "identity": "data",
+        "schema_version": 7, "run_id": RUN, "is_test": True, "seq": 1, "step": "ingest", "identity": "data",
         "profile": {"ref": None, "sha256": audit.facts_sha256(facts), "facts": facts},
         "options": [{"option": "choose_target", "kind": "action", "description": "d"},
                     {"option": "stop_run", "kind": "action", "description": "d"}],
@@ -64,6 +64,19 @@ def test_a_retry_is_recorded_with_the_first_answer():
     for bad in ({}, RETRY | {"dropped": []}, {k: v for k, v in RETRY.items() if k != "message"}):
         with pytest.raises(audit.AuditError, match="retry"):
             audit.validate(agent_record(**{"recommendation.retry": bad}))
+
+
+UNREADABLE = {"reason": "the first answer could not be read: options: not a list", "analysis": None, "dropped": [],
+              "message": "Your answer could not be read: options: not a list. Call submit_recommendation again"}
+
+
+def test_a_retry_after_an_answer_that_could_not_be_read():
+    assert audit.validate(agent_record(**{"recommendation.retry": UNREADABLE}))
+    assert audit.validate(record(**{"recommendation.retry": UNREADABLE}))                 # then the fail-safe
+    assert audit.validate(record(**{"recommendation.mode": "explain", "recommendation.retry": UNREADABLE}))
+    for mode, bad in (("explain", RETRY), ("rank", UNREADABLE | {"analysis": "a"}), ("rank", UNREADABLE | {"reason": " "})):
+        with pytest.raises(audit.AuditError, match="retry"):   # refused options exist only when ranking
+            audit.validate(record(**{"recommendation.mode": mode, "recommendation.retry": bad}))
 
 
 def test_a_good_record_validates():

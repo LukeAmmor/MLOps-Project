@@ -21,7 +21,8 @@ The format check is standard library only, so the host can import it as well.
 
 Fields (validate() enforces them):
   schema_version    SCHEMA_VERSION (1: Block K; 2: is_test added; 3: Block L agents; 4: first_ranking;
-                    5: recommendation.retry; 6: recommendation.leakage_flags)
+                    5: recommendation.retry; 6: recommendation.leakage_flags; 7: the retry also follows
+                    an answer that could not be read, with "dropped" empty, in either mode)
   run_id, seq       the run, and 1, 2, ... in the order of the run's decisions
   is_test           true for a test run (from the run's trigger)
   step, identity    the step (ingest ... release) and the identity that ran it
@@ -35,9 +36,10 @@ Fields (validate() enforces them):
                     of the agent's text found in nothing it was given, "leakage_flags": [{"rank", "where",
                     "columns", "message"}] the agent's cleaning plans that keep a column the profiler
                     flagged as leakage (agents/consistency.py; a warning, not a refusal), "fallback_reason": why the
-                    fail-safe path was taken, "note", "retry": None, or when every option of the
-                    first answer was refused, the one retry: {"reason", "analysis" and "dropped" of
-                    the first answer, "message": the refusal reasons sent back to the agent}}
+                    fail-safe path was taken, "note", "retry": None, or the one retry, when every option
+                    of the first answer was refused (rank mode) or the first answer could not be read:
+                    {"reason", "analysis" and "dropped" of the first answer (None and empty when it
+                    could not be read), "message": what was sent back to the agent}}
   agent             the LLM call (agents/recommend.py): model, model_digest, ollama_version,
                     settings, prompt {sha256, files, versions}, latency_s, load_s, tokens,
                     raw_response, error; after a retry, the second call, with "first_attempt"
@@ -65,7 +67,7 @@ import json
 import re
 import sys
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 BUCKET = "reports"
 EXPERIMENT = "pipeline-audit"
 STEPS = ("ingest", "cleaning", "split", "model", "train", "gate", "registry", "release", "promote")
@@ -135,10 +137,11 @@ def validate(record: dict) -> dict:
         isinstance(f, dict) and set(f) == {"rank", "where", "columns", "message"} for f in rec["leakage_flags"]),
         "leakage_flags entries")
     retry = rec["retry"]
-    _require(retry is None or (isinstance(retry, dict) and set(retry) == RETRY and rec["mode"] == "rank"
-                               and isinstance(retry["dropped"], list) and retry["dropped"]
-                               and isinstance(retry["message"], str)),
-             "retry: None, or the first answer's dropped options and the message sent back (rank mode)")
+    _require(retry is None or (isinstance(retry, dict) and set(retry) == RETRY and isinstance(retry["dropped"], list)
+                               and isinstance(retry["message"], str) and str(retry["reason"]).strip() != ""
+                               and (rec["mode"] == "rank" if retry["dropped"] else retry["analysis"] is None)),
+             "retry: None, or the first answer's dropped options (rank mode) or nothing when it could not be read, "
+             "and the message sent back")
     if rec["source"] == "fail_safe":
         _require(rec["ranked"] == [] and isinstance(rec["fallback_reason"], str),
                  "fail_safe: nothing ranked, a fallback reason")
