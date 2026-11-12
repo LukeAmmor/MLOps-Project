@@ -197,7 +197,8 @@ def test_ollama_reachable_for_the_chat():
         assert json.load(r)["version"]
 
 
-@pytest.mark.parametrize("path", ["experiments/datasets.yaml", "experiments/manifests", "experiments/scenarios.md"])
+@pytest.mark.parametrize("path", ["experiments", "experiments/datasets.yaml", "experiments/manifests",
+                                  "experiments/scenarios.md"])
 def test_scenario_mapping_not_visible(path):
     assert not (Path("/app") / path).exists()
 

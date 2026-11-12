@@ -75,11 +75,12 @@ def test_the_dirty_tree_check_covers_everything_the_pipeline_image_copies():
     dockerfile = (ROOT / "infra" / "pipeline" / "Dockerfile").read_text()
     stage = dockerfile.split(" AS pipeline\n", 1)[1].split("\nFROM ", 1)[0]  # the step images' code (release adds kubectl)
     copied = re.findall(r"^COPY (?!--)(\S+?)/? ", stage, re.M)
-    assert {"tools", "pipeline", "agents", "serving", "configs", "experiments", "tests"} <= set(copied)
+    assert {"tools", "pipeline", "agents", "serving", "configs", "tests"} <= set(copied)
     for path in copied:
         if not path.startswith("infra/"):
             assert path in containers.IMAGE_PATHS, f"{path} is in the image but not in the dirty-tree check"
     assert "host" not in copied  # host code runs on the host, never in a step container
+    assert "experiments" not in copied  # logs, results and the Phase 5 scenario mapping stay on the host
 
 
 CI_ENV = {"CI": "true", "GITHUB_ACTOR": "LukeAmmor", "GITHUB_SERVER_URL": "https://github.com",

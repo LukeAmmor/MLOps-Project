@@ -51,7 +51,6 @@ COPY pipeline/ pipeline/
 COPY agents/ agents/
 COPY serving/ serving/
 COPY configs/ configs/
-COPY experiments/ experiments/
 COPY tests/ tests/
 
 # Commit the code was built from, set by host/containers.py and host/release.py

@@ -7,7 +7,6 @@
 !agents/
 !serving/
 !configs/
-!experiments/
 !tests/
 !infra/pipeline/requirements.lock.txt
 !approval_ui/
@@ -16,10 +15,5 @@
 
 **/__pycache__
 **/*.py[cod]
-experiments/results/
-# Blinding: nothing that maps upload ids to scenarios enters the image, so no
-# pipeline step (classic or agentic) can read it. The setup and unit-test
-# containers mount experiments/ from the host instead (infra/docker-compose.yml).
-experiments/datasets.yaml
-experiments/manifests/
-experiments/*.md
+# experiments/ (Phase 1-5 logs and results, the Phase 5 upload -> scenario mapping, the host-side
+# canary routing probe) is not in the allow-list: no container sees it.

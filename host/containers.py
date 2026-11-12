@@ -36,9 +36,7 @@ TASKS_MODULE = "pipeline.tasks"
 TASK_TIMEOUT_S = 1800
 # What the pipeline image contains (infra/pipeline/Dockerfile, .dockerignore): uncommitted
 # changes here would make the recorded commit lie about the code that ran.
-IMAGE_PATHS = ["pytest.ini", "tools", "pipeline", "agents", "serving", "configs",
-               "experiments", "tests", "infra/pipeline", ":(exclude)experiments/results", ":(exclude)experiments/manifests",
-               ":(exclude)experiments/datasets.yaml", ":(exclude)experiments/*.md"]
+IMAGE_PATHS = ["pytest.ini", "tools", "pipeline", "agents", "serving", "configs", "tests", "infra/pipeline"]
 
 
 class PipelineError(RuntimeError):

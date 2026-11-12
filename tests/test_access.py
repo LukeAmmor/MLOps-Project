@@ -277,8 +277,8 @@ def test_only_setup_writes_approval_corrections(s3):
 # --- blinding ------------------------------------------------------------------
 
 # Which upload is which scenario is experimenter knowledge (experiments/datasets.yaml,
-# manifests, scenarios.md). It is kept out of the image, and steps get no mount of it.
-SCENARIO_MAPPING = ["experiments/datasets.yaml", "experiments/manifests", "experiments/scenarios.md"]
+# manifests, scenarios.md). experiments/ is kept out of the image, and steps get no mount of it.
+SCENARIO_MAPPING = ["experiments", "experiments/datasets.yaml", "experiments/manifests", "experiments/scenarios.md"]
 
 
 @pytest.mark.parametrize("path", SCENARIO_MAPPING)
